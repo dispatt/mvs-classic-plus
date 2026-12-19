@@ -36,6 +36,7 @@
 # The secrets (the repo's Settings, then "Secrets and variables", then "Actions"):
 #   - EOS_CREDENTIALS: the text of eos.json, as it is. The game reads it to sign in to Epic's online services; it
 #     goes into both game zips as resources/eos.json. Its clientId and clientSecret are hidden in the logs.
+#     (the fork's own) Optional: without it the zips hold no EOS files and the game plays online on relays only.
 #   - MVS_PAK_KEY: the paks' AES key, 64 hex digits. It is not packed: the guard searches every zip for it, and a
 #     zip that holds it in any form is refused.
 # Either one missing stops the release, by name.
@@ -271,8 +272,14 @@ jobs:
           EOS_CREDENTIALS: ${{ secrets.EOS_CREDENTIALS }}
           MVS_PAK_KEY: ${{ secrets.MVS_PAK_KEY }}
         run: |
-          [ -n "$EOS_CREDENTIALS" ] || { echo "::error::the secret EOS_CREDENTIALS is empty or not set (the text of eos.json)"; exit 1; }
           [ -n "$MVS_PAK_KEY" ] || { echo "::error::the secret MVS_PAK_KEY is empty or not set (the paks' key, 64 hex digits)"; exit 1; }
+          # (the fork's own) No EOS_CREDENTIALS: a release without EOS (relays only).
+          if [ -z "$EOS_CREDENTIALS" ]; then
+            echo "no EOS_CREDENTIALS: the zips hold no EOS files"
+            echo "MVS_DIST_EOS=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "MVS_DIST_EOS=--eos" >> "$GITHUB_ENV"
           umask 077
           file="$RUNNER_TEMP/eos/eos.json"
           mkdir -p "$RUNNER_TEMP/eos"
@@ -297,7 +304,7 @@ jobs:
         run: |
           a="$RUNNER_TEMP/artifacts"
           "$a/mvs-dist/mvs-dist" build --version "$version" \
-            --feed "https://api.github.com/repos/$REPO/releases/latest" --eos \
+            --feed "https://api.github.com/repos/$REPO/releases/latest" $MVS_DIST_EOS \
             --programs "$a/windows" --game-linux "$RUNNER_TEMP/linux-release" --relay-linux "$a/relay-linux/mvs-relay" \
             --self-check self-check.json --out dist 2>&1 | tee "$RUNNER_TEMP/dist.log"
           {
