@@ -206,7 +206,8 @@ jobs:
       # On pushes to the default branch only: a branch's builds are tries, not candidates. One path per line; the
       # spaces in the names need no quotes, since each line is read whole as one path.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        # (the fork's own) Not while the repo is private: GitHub attests a personal account's public repos only.
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true' && !github.event.repository.private
         with:
           subject-path: |
             target/linux-release/MVSC Launcher
@@ -392,7 +393,8 @@ jobs:
           if-no-files-found: error
       # On pushes to the default branch only (see the linux job).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        # (the fork's own) Not while the repo is private: GitHub attests a personal account's public repos only.
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true' && !github.event.repository.private
         with:
           subject-path: |
             target/xwin/x86_64-pc-windows-msvc/release/mvs.exe
@@ -498,7 +500,8 @@ jobs:
           if-no-files-found: error
       # On pushes to the default branch only (see the linux job). mvs-dist is not attested: it ships in no release.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        # (the fork's own) Not while the repo is private: GitHub attests a personal account's public repos only.
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true' && !github.event.repository.private
         with:
           subject-path: target/x86_64-unknown-linux-musl/release/mvs-relay
 

@@ -19,7 +19,9 @@ use super::widgets::controls::interactor::{batch_set_context, batch_set_scroll_b
 use super::widgets::controls::{bind, find};
 use super::widgets::nav::{GlobalNav, live};
 use super::widgets::social::SocialPanel;
-use super::window_look::{self as look, Column, FACE, GREY, HEAD_FACE, Row, WHITE, Window, YELLOW, cell, fill_words, words};
+use super::window_look::{
+    self as look, Column, FACE, GREY, HEAD_FACE, Row, WHITE, Window, YELLOW, cell, fill_words, words,
+};
 use crate::slate::{HAlign, WidgetId};
 
 /// The screen's class (drawn on WBP_CustomGame's tree, `view.rs` TREE_OF) and its modal id.

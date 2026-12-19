@@ -503,7 +503,9 @@ mod tests {
         tie.fighters.insert("c_finn".into(), 2);
         tie.fighters.insert("c_jake".into(), 2);
         assert_eq!(tie.main_fighter(), "c_finn");
-        let old: Totals = serde_json::from_str(r#"{"name":"A","wins":1,"losses":0,"draws":0,"ringouts":0,"damage":0,"last":0}"#).unwrap();
+        let old: Totals =
+            serde_json::from_str(r#"{"name":"A","wins":1,"losses":0,"draws":0,"ringouts":0,"damage":0,"last":0}"#)
+                .unwrap();
         assert_eq!(old.main_fighter(), "");
     }
 

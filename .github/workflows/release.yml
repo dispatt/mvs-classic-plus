@@ -330,6 +330,7 @@ jobs:
           run: ${{ steps.build.outputs.run }}
           branch: ${{ steps.build.outputs.branch }}
           on_default: ${{ steps.build.outputs.on_default }}
+          private: ${{ github.event.repository.private }}
           version: ${{ steps.version.outputs.version }}
           tag: ${{ steps.version.outputs.tag }}
         run: |
@@ -341,14 +342,22 @@ jobs:
             echo "- \`MVS-Classic-Relay-$version.zip\`: the relay, for Windows (\`mvs-relay.exe\`) and Linux servers (\`mvs-relay\`)."
             echo "- \`*.sha256\`, \`SHA256SUMS\`: checksums."
             echo
+            # (the fork's own) A private repo's release is not attested: GitHub attests a personal account's public
+            # repos only.
+            if [ "$private" = true ]; then
+              echo "To check a download: \`sha256sum -c <file>.sha256\`. Made while the repo was private: not attested."
+            else
             echo "To check a download: \`sha256sum -c <file>.sha256\`, and that it was made by this repo's release workflow:"
             echo
             echo '```'
             echo "gh attestation verify <file> --repo $REPO \\"
             echo "  --signer-workflow $REPO/.github/workflows/release.yml --source-ref refs/tags/$tag"
             echo '```'
+            fi
             echo
-            if [ "$on_default" = true ]; then
+            if [ "$private" = true ]; then
+              :
+            elif [ "$on_default" = true ]; then
               echo "The programs inside are attested too (built for a push to the default branch), by build.yml:"
               echo
               echo '```'
@@ -403,6 +412,8 @@ jobs:
 
       # Each zip's attestation: anyone can check that it was made here, from this commit, by this workflow.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        # (the fork's own) Not while the repo is private (see Notes).
+        if: ${{ !github.event.repository.private }}
         with:
           subject-path: dist/*.zip
 

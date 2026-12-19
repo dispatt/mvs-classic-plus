@@ -295,7 +295,8 @@ pub const RELAY_HELD_PARTY: &str = "Leave the party to change relay";
 pub const RELAY_WINDOW_TITLE: &str = "RELAYS";
 pub const RELAY_WINDOW_TOP: &str = "Saved relays";
 pub const RELAY_WINDOW_COLUMNS: [&str; 2] = ["Address", "Status"];
-pub const RELAY_WINDOW_NOTE: &str = "Pick a relay to play on it. Add or remove relays in the launcher's Online settings.";
+pub const RELAY_WINDOW_NOTE: &str =
+    "Pick a relay to play on it. Add or remove relays in the launcher's Online settings.";
 pub const RELAY_WINDOW_EMPTY: &str = "No relays saved. Add them in the launcher's Online settings.";
 /// (the fork's own) The switch's Random choice: another background each time the main menu opens. Its tip names the
 /// one shown after it, in brackets.

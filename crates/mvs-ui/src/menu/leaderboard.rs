@@ -251,7 +251,8 @@ impl Modal for LeaderboardScreen {
 
 impl Controller for LeaderboardScreen {
     fn on_initialized(&mut self, cx: &mut Cx<'_>) {
-        let columns = custom_text::LEADERBOARD_COLUMNS.map(|title| Column { title, width: STAT_W, align: HAlign::Right });
+        let columns =
+            custom_text::LEADERBOARD_COLUMNS.map(|title| Column { title, width: STAT_W, align: HAlign::Right });
         let top = custom_text::leaderboard_top(LEADERBOARD_LIMIT);
         self.window = Some(look::build(
             cx,
