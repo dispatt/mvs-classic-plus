@@ -1,0 +1,1415 @@
+//! The custom lobby driven by the mouse and the keys as a player does: a click in the chat's box gives it the keys,
+//! the chat's hint goes while the box has them or holds text, and each of the lobby's modals opens after another one
+//! closed. Needs the dev store; without one each test says so and passes.
+
+use std::sync::Arc;
+
+use mvs_protocol::lobby_rules::{LobbyData, LobbyPlayer, LobbyRules, LobbyStyle};
+use mvs_protocol::messages::{ClientMessage, ServerMessage};
+use mvs_protocol::online::{PmBegin, PmKind};
+use mvs_protocol::weather::{SkyPick, TimePick, Weather};
+use mvs_settings::Settings;
+use mvs_ui::Bundle;
+use mvs_ui::bindings::Bindings;
+use mvs_ui::element::ElementList;
+use mvs_ui::menu::controller::MenuRun;
+use mvs_ui::menu::input::Pointer;
+use mvs_ui::menu::online::{
+    LocalReason, OfflineWhy, OnlineCmd, OnlineEvent, OnlineLine, OnlineView, SessionLink, SessionView,
+};
+use mvs_ui::menu::screens::stage_select::{StageInteractors, StageSelect};
+use mvs_ui::menu::widgets::controls::bar_buttons::P_ID;
+use mvs_ui::menu::widgets::controls::drop_menu::DropMenu;
+use mvs_ui::menu::{Manager, MenuInput, MenuScreen, MenuView, NoSound};
+use mvs_ui::slate::{Vis, WidgetId};
+use mvs_ui::text::{Fonts, GameText};
+
+struct Env {
+    bundle: Arc<Bundle>,
+    text: Arc<GameText>,
+    fonts: Fonts,
+    prefs: Settings,
+    bindings: Bindings,
+    sink: NoSound,
+    pointer: Pointer,
+}
+
+fn env() -> Option<Env> {
+    let store = match mvs_store::Store::open(mvs_store::dev_store_dir()) {
+        Ok(s) if s.version("font").is_some() && s.version("ui").is_some() => s,
+        _ => {
+            eprintln!("no dev store with the font and ui kinds: skipped");
+            return None;
+        }
+    };
+    let bundle = match Bundle::load(&store, "menu") {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no menu bundle ({e}): skipped");
+            return None;
+        }
+    };
+    let fonts = Fonts::new(&store, &bundle).unwrap();
+    let text = GameText::load(&store).unwrap_or_default();
+    Some(Env {
+        bundle: Arc::new(bundle),
+        text: Arc::new(text),
+        fonts,
+        prefs: Settings::default(),
+        bindings: Bindings::default(),
+        sink: NoSound,
+        pointer: Pointer::default(),
+    })
+}
+
+impl Env {
+    fn run(&mut self) -> MenuRun<'_> {
+        MenuRun {
+            fonts: &mut self.fonts,
+            prefs: &mut self.prefs,
+            bindings: &mut self.bindings,
+            sink: &mut self.sink,
+            pointer: &mut self.pointer,
+            lab: None,
+            pause: None,
+            tutorial: None,
+        }
+    }
+}
+
+const SIZE: [u32; 2] = [1920, 1080];
+
+/// The menu's size: `STAGE_SELECT_SIZE=<w>x<h>` for the stage select screen's picture, else `SIZE`.
+fn view_size() -> [u32; 2] {
+    let size = std::env::var("STAGE_SELECT_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some([w.parse().ok()?, h.parse().ok()?])
+    });
+    size.unwrap_or(SIZE)
+}
+
+fn me() -> LobbyPlayer {
+    LobbyPlayer {
+        account_id: "local".into(),
+        username: "Tester".into(),
+        is_bot: false,
+        character: "shaggy".into(),
+        skin: String::new(),
+        difficulty: 0,
+        icon: String::new(),
+        sits_out: false,
+    }
+}
+
+/// The lobby a new session answers with: this player alone, its leader.
+fn started() -> OnlineEvent {
+    let data = LobbyData { leader_id: "local".into(), teams: vec![vec![me()], Vec::new()], ..LobbyRules::new().data() };
+    OnlineEvent::Server(Box::new(ServerMessage::LobbyState { id: "L1".into(), ev: "started".into(), data, who: None }))
+}
+
+fn online(events: Vec<OnlineEvent>) -> OnlineView {
+    let session = SessionView {
+        code: "L1".into(),
+        me: "local".into(),
+        host: false,
+        chosen: true,
+        lobby: None,
+        queued: false,
+        link: Some(SessionLink::Relay),
+    };
+    OnlineView {
+        connected: true,
+        can_join: true,
+        me: "local".into(),
+        name: "Tester".into(),
+        session: Some(session),
+        events,
+        ..OnlineView::default()
+    }
+}
+
+struct Lobby {
+    env: Env,
+    screen: MenuScreen,
+    out: ElementList,
+    /// The frames of the menu's clock.
+    n: u32,
+    /// Online play's clock (`OnlineView::now`), ms: it runs with the frames and on when the menu's clock starts again.
+    online_ms: f64,
+}
+
+impl Lobby {
+    /// The custom game over an online lobby (so it has its chat), a second of frames after it is up.
+    fn new(env: Option<Env>) -> Option<Lobby> {
+        Some(Lobby::open(env?, 0.0, vec![OnlineEvent::Opened, started()]))
+    }
+
+    /// The custom game shown on a new menu (its clock starts) with online play's clock at `online_ms`, a second of
+    /// frames after it is up; `events`: the session's first.
+    fn open(mut env: Env, online_ms: f64, events: Vec<OnlineEvent>) -> Lobby {
+        let view = MenuView::new(env.bundle.clone(), env.text.clone(), view_size());
+        let mut screen = MenuScreen::new(view, &mut env.run());
+        // (the app's scroll bars: a scroll box takes the wheel)
+        screen.view.set_parts(
+            Box::new(mvs_ui::menu::scroll::ScrollBars::new(env.bundle.clone())),
+            Box::new(mvs_ui::menu::rich_text::RichTexts::new(env.bundle.clone())),
+        );
+        screen.view.session.online = online(Vec::new());
+        screen.with_cx(&mut env.run(), |cx| Manager::show_modal(cx, "WBP_CustomGame", "customGame", "", ""));
+        let mut l = Lobby { env, screen, out: ElementList::default(), n: 0, online_ms };
+        l.screen.view.session.online = online(events);
+        l.frames(60, &[]);
+        l
+    }
+
+    fn frames(&mut self, count: u32, input: &[MenuInput]) {
+        for i in 0..count {
+            self.n += 1;
+            let now = 1.0 + f64::from(self.n) / 60.0;
+            let input = if i == 0 { input } else { &[] };
+            self.online_ms += 1000.0 / 60.0;
+            self.screen.view.session.online.now = self.online_ms;
+            self.screen.frame(&mut self.env.run(), input, now, &mut self.out);
+            // (the server's messages come once)
+            self.screen.view.session.online.events.clear();
+        }
+    }
+
+    /// The widget `name` under the modal `id`.
+    fn find(&self, id: &str, name: &str) -> WidgetId {
+        let v = &self.screen.view;
+        let m = v.manager.get_modal(id).unwrap_or_else(|| panic!("the modal {id} is up"));
+        v.tree().find_in(m, name)
+    }
+
+    /// The centre of `w` as last painted, in device pixels.
+    fn centre(&self, w: WidgetId) -> (f64, f64) {
+        let p = self.screen.view.tree().painted(w).expect("painted");
+        let (x, y) = (p.size[0] / 2.0, p.size[1] / 2.0);
+        let m = p.transform;
+        (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+    }
+
+    /// A left click at the centre of `w`: a move, the button down, the button up, a few frames apart.
+    fn click(&mut self, w: WidgetId) {
+        let (x, y) = self.centre(w);
+        self.frames(3, &[MenuInput::MouseMove { x, y }]);
+        self.frames(3, &[MenuInput::MouseButton { button: 0, down: true }]);
+        self.frames(10, &[MenuInput::MouseButton { button: 0, down: false }]);
+    }
+
+    fn key(&mut self, key: &'static str) {
+        self.frames(2, &[MenuInput::Key { key, down: true, repeat: false, player: 0, keyboard: 0 }]);
+        self.frames(10, &[MenuInput::Key { key, down: false, repeat: false, player: 0, keyboard: 0 }]);
+    }
+
+    fn up(&self, id: &str) -> bool {
+        self.screen.view.manager.get_modal(id).is_some()
+    }
+
+    fn chat_box(&self) -> WidgetId {
+        let input = self.screen.view.tree().find_in(self.find("customGame", "LobbyChatInputRow"), "UI_TextInput");
+        self.screen.view.tree().find_in(input, "TextBox")
+    }
+
+    fn typing(&self) -> bool {
+        self.screen.view.has_keyboard_focus(self.chat_box())
+    }
+
+    /// A line typed in the chat's box and committed with Enter.
+    fn say(&mut self, line: &str) {
+        if !self.typing() {
+            self.key("Enter");
+        }
+        self.frames(2, &line.chars().map(MenuInput::Char).collect::<Vec<_>>());
+        self.key("Enter");
+    }
+
+    /// The chat lines the page sent since the last call.
+    fn chat_sent(&mut self) -> Vec<String> {
+        let sent = self.screen.view.take_online_cmds().into_iter().filter_map(|c| match c {
+            OnlineCmd::Send(m) => match *m {
+                ClientMessage::Chat { text, .. } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        });
+        sent.collect()
+    }
+
+    fn hint_shown(&self) -> bool {
+        self.screen.view.tree().widget(self.find("customGame", "LobbyChatHint")).vis != Vis::Collapsed
+    }
+}
+
+#[test]
+fn a_click_in_the_chat_box_gives_it_the_keys() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    assert!(!l.typing(), "the chat box starts without the keys");
+    let b = l.chat_box();
+    l.click(b);
+    assert!(l.typing(), "the clicked chat box has the keys");
+    assert!(!l.hint_shown(), "the hint goes with the click");
+    l.frames(5, &[MenuInput::Char('h'), MenuInput::Char('i')]);
+    let tb = l.chat_box();
+    let text = l.screen.view.tree().widget(tb).children[0];
+    assert_eq!(l.screen.view.tree().widget(text).text, "hi", "the keys typed go in the clicked box");
+}
+
+#[test]
+fn the_chat_hint_shows_only_on_an_empty_box_without_the_keys() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    assert!(l.hint_shown(), "the hint is up at first");
+    l.key("Enter");
+    assert!(l.typing(), "Enter opens the chat");
+    assert!(!l.hint_shown(), "the hint goes while the box has the keys");
+    l.frames(1, &[MenuInput::Char('h'), MenuInput::Char('i')]);
+    l.frames(5, &[]);
+    l.key("Escape");
+    assert!(!l.typing(), "Escape leaves the box");
+    assert!(!l.hint_shown(), "the hint stays off over the text");
+    l.key("Enter");
+    l.frames(1, &[MenuInput::Key { key: "BackSpace", down: true, repeat: false, player: 0, keyboard: 0 }]);
+    l.frames(1, &[MenuInput::Key { key: "BackSpace", down: false, repeat: false, player: 0, keyboard: 0 }]);
+    l.frames(1, &[MenuInput::Key { key: "BackSpace", down: true, repeat: false, player: 0, keyboard: 0 }]);
+    l.frames(5, &[MenuInput::Key { key: "BackSpace", down: false, repeat: false, player: 0, keyboard: 0 }]);
+    l.key("Escape");
+    assert!(!l.typing(), "Escape leaves the box");
+    assert!(l.hint_shown(), "the hint is back on the empty box without the keys");
+}
+
+#[test]
+fn a_click_on_the_social_tab_opens_the_panel() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let panel = l.find("customGame", "UI_SocialPanel_CustomGame");
+    let (tab, small) = {
+        let t = l.screen.view.tree();
+        (t.find_in(panel, "hoverBox"), t.find_in(panel, "headerSmall"))
+    };
+    assert_ne!(l.screen.view.tree().widget(small).vis, Vis::Collapsed, "the panel starts small");
+    l.click(tab);
+    // (the page over the panel took this click while the slot's ZOrder 1 was not kept, and the panel had no context)
+    assert_eq!(l.screen.view.tree().widget(small).vis, Vis::Collapsed, "the clicked tab opens the panel");
+}
+
+/// The painted box of `w` as (top, bottom), in device pixels.
+/// The Experimental page's list scrolled to its end by the mouse wheel.
+fn scroll_to_end(l: &mut Lobby) {
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    for _ in 0..20 {
+        l.frames(2, &[MenuInput::Wheel { notches: -3.0 }]);
+    }
+    l.frames(20, &[]);
+}
+
+fn top_bottom(l: &Lobby, w: WidgetId) -> Option<(f64, f64)> {
+    let p = l.screen.view.tree().painted(w)?;
+    let m = p.transform;
+    let (a, b) = (m[5], m[3] * p.size[1] + m[5]);
+    Some((a.min(b), a.max(b)))
+}
+
+#[test]
+fn the_experimental_settings_lists_stay_on_screen() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    assert!(l.up("customGameExperimental"));
+    // (the rows in view without a scroll: the first group's)
+    let rows: Vec<WidgetId> = {
+        let t = l.screen.view.tree();
+        let parent = l.find("customGameExperimental", "SettingsRows");
+        let (_, fold) = top_bottom(&l, l.find("customGameExperimental", "SettingsScroll")).expect("the list");
+        t.widget(parent)
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| t.user_class(c) == Some("UI_DropMenuRework") && t.widget(c).vis != Vis::Collapsed)
+            .filter(|&c| top_bottom(&l, c).is_some_and(|(_, b)| b <= fold))
+            .collect()
+    };
+    assert!(rows.len() >= 3, "the page shows its first rows");
+    for (k, row) in rows.into_iter().enumerate() {
+        let open = l.screen.view.tree().find_in(row, "mainInteractor");
+        l.click(open);
+        l.frames(30, &[]);
+        let t = l.screen.view.tree();
+        let menus: Vec<WidgetId> = t
+            .ids()
+            .filter(|&w| t.user_class(w) == Some("UI_ContextMenu") && t.widget(w).parent.is_some())
+            .map(|w| t.find_in(w, "menu"))
+            .collect();
+        assert_eq!(menus.len(), 1, "row {k} opens its list");
+        let (top, bottom) = top_bottom(&l, menus[0]).expect("the list is painted");
+        assert!(top >= 0.0 && bottom <= f64::from(SIZE[1]), "row {k}'s list spans {top}..{bottom}");
+        l.key("Escape");
+        l.frames(20, &[]);
+    }
+}
+
+#[test]
+fn each_lobby_modal_opens_after_another_closed() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let close = |l: &mut Lobby, id: &str| {
+        let b = l.find(id, "buttonClose");
+        l.click(b);
+        assert!(!l.up(id), "{id} closed by its button");
+    };
+    let maps = |l: &mut Lobby| {
+        let b = l.find("customGame", "SelectMapsButton");
+        l.click(b);
+        assert!(l.up("mapSelector"), "Select Maps opens the stage select screen");
+        let b = l.stages().back;
+        l.click(b);
+        assert!(!l.up("mapSelector"), "the stage select screen closed by its Back");
+    };
+    // Experimental Settings, then Select Maps
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    assert!(l.up("customGameExperimental"), "the experimental settings open");
+    close(&mut l, "customGameExperimental");
+    maps(&mut l);
+    // Room Settings, then Select Maps, then Experimental Settings again
+    let b = l.find("customGame", "LobbySettingsButton");
+    l.click(b);
+    assert!(l.up("customGameSettings"), "the room settings open");
+    close(&mut l, "customGameSettings");
+    maps(&mut l);
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    assert!(l.up("customGameExperimental"), "the experimental settings open again");
+    close(&mut l, "customGameExperimental");
+    let b = l.find("customGame", "LobbySettingsButton");
+    l.click(b);
+    assert!(l.up("customGameSettings"), "the room settings open again");
+}
+
+/// Two profile icons of the catalogue that have a picture and are not the empty icon's stand-in (the gizmo icon
+/// SetDefaultProfileIcon replaces): their asset names and their pictures.
+fn two_icons(e: &Env) -> Option<[(String, String, String); 2]> {
+    let c = mvs_ui::menu::hydra::cosmetics_in(&e.bundle)?;
+    let mut it = c.profile_icon.iter().filter_map(|i| {
+        let tex = mvs_ui::menu::hydra::picture_name(i.icon.as_deref()?)?;
+        (!i.slug.eq_ignore_ascii_case("profile_icon_amb_gre_gizmo_1") && e.bundle.textures.contains_key(&tex))
+            .then(|| (i.slug.clone(), i.path.clone(), tex))
+    });
+    Some([it.next()?, it.nth(3)?])
+}
+
+/// The picture of the IconButton in the player row titled `name`.
+fn row_icon(l: &Lobby, name: &str) -> Option<String> {
+    let t = l.screen.view.tree();
+    let m = l.screen.view.manager.get_modal("customGame")?;
+    let title = t.post_order(m).into_iter().find(|&w| t.widget(w).name == "PlayerTitle" && t.widget(w).text == name)?;
+    let mut w = t.widget(title).parent;
+    while let Some(x) = w {
+        if let Some(b) = t.find_opt(x, "IconButton") {
+            return t.widget(t.find_in(b, "iconImage")).tex.clone();
+        }
+        w = t.widget(x).parent;
+    }
+    None
+}
+
+#[test]
+fn the_lobby_rows_show_the_players_profile_icons() {
+    let Some(mut e) = env() else { return };
+    let Some([(slug, path, mine), (_, other_path, other)]) = two_icons(&e) else {
+        eprintln!("no profile icon catalogue in the menu bundle: skipped");
+        return;
+    };
+    e.prefs.hydra.profile_icon = mvs_settings::AssetRef { slug, path };
+    let Some(mut l) = Lobby::new(Some(e)) else { return };
+    // another player joins with the icon the server hands on (its asset name)
+    let asset = mvs_ui::menu::lobby::loadout::asset_name(&other_path).to_string();
+    let velma = LobbyPlayer { account_id: "velma".into(), username: "Velma".into(), icon: asset, ..me() };
+    let data =
+        LobbyData { leader_id: "local".into(), teams: vec![vec![me()], vec![velma]], ..LobbyRules::new().data() };
+    l.screen.view.session.online.events = vec![OnlineEvent::Server(Box::new(ServerMessage::LobbyState {
+        id: "L1".into(),
+        ev: "teams".into(),
+        data,
+        who: None,
+    }))];
+    l.frames(30, &[]);
+    assert_eq!(row_icon(&l, "Tester").as_deref(), Some(mine.as_str()), "the own row shows the stored icon");
+    assert_eq!(row_icon(&l, "Velma").as_deref(), Some(other.as_str()), "another's row shows the icon it carries");
+}
+
+/// The lobby and its chat budget are kept across a match, and the menu after the match has a clock that starts
+/// again: the budget is timed by online play's clock, so a line still goes out there.
+#[test]
+fn the_chat_sends_in_the_lobby_come_back_to_after_a_match() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    // ten minutes in the lobby, then a line
+    l.n += 60 * 600;
+    l.online_ms += 600_000.0;
+    l.say("one");
+    assert_eq!(l.chat_sent(), ["one"]);
+    // the match starts: the page hands the lobby on, kept for the menu after the match
+    let pm = PmBegin {
+        id: "pm1".into(),
+        kind: PmKind::Lobby,
+        mode: None,
+        team_style: 0,
+        map: String::new(),
+        players: Vec::new(),
+        me: 0,
+        rematch: None,
+        watcher: None,
+    };
+    l.screen.view.session.online.events = vec![OnlineEvent::Server(Box::new(ServerMessage::PmBegin(pm)))];
+    l.frames(90, &[]);
+    assert!(!l.up("customGame"), "the lobby's page went with the match's start");
+    // the menu after a two minute match: a new screen, its clock at the start again
+    let Lobby { env, online_ms, .. } = l;
+    let mut l = Lobby::open(env, online_ms + 120_000.0, Vec::new());
+    l.say("two");
+    assert_eq!(l.chat_sent(), ["two"]);
+}
+
+/// A line typed past the chat box's width stays in the box: the text is cut to the box and scrolled left so its end
+/// (the caret) is in view; the caret is drawn.
+#[test]
+fn a_long_chat_line_stays_in_its_box() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    l.key("Enter");
+    assert!(l.typing(), "Enter opens the chat");
+    let line = "W".repeat(80);
+    l.frames(2, &line.chars().map(MenuInput::Char).collect::<Vec<_>>());
+    let tb = l.chat_box();
+    let t = l.screen.view.tree();
+    let text = t.widget(tb).children[0];
+    assert_eq!(t.widget(text).caret, line.chars().count() as i32, "the caret is at the end of the text");
+    let boxp = t.painted(tb).expect("the box painted");
+    let textp = t.painted(text).expect("the text painted");
+    let left = boxp.transform[4];
+    let right = left + boxp.size[0] * boxp.transform[0];
+    assert!(textp.transform[4] < left, "the text is scrolled left");
+    // every element of the text is cut to the box
+    let cut: Vec<_> = l
+        .out
+        .elements
+        .iter()
+        .filter(|p| matches!(&p.element, mvs_ui::element::Element::Text(e) if e.geometry.transform[4] == textp.transform[4]))
+        .collect();
+    assert!(!cut.is_empty(), "the text is drawn");
+    for p in cut {
+        let c = p.clip.expect("a clip");
+        assert!(c[0] >= left - 0.5 && c[2] <= right + 0.5, "clip {c:?} in the box {left}..{right}");
+    }
+    l.key("Escape");
+    assert_eq!(l.screen.view.tree().widget(text).caret, -1, "no caret without the keys");
+}
+
+/// The lobby's chat drawn to a PNG for a look (`LOBBY_CHAT_SHOT=<file.png> cargo test --test custom_lobby_clicks --
+/// --ignored`): another player's line with emoji in the log and a long line with emoji being typed.
+#[test]
+#[ignore]
+fn draw_the_lobby_chat() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let out = std::env::var("LOBBY_CHAT_SHOT").unwrap_or_else(|_| "lobby_chat.png".into());
+    let velma = LobbyPlayer { account_id: "velma".into(), username: "Velma".into(), ..me() };
+    let data =
+        LobbyData { leader_id: "local".into(), teams: vec![vec![me()], vec![velma]], ..LobbyRules::new().data() };
+    l.screen.view.session.online.events = vec![
+        OnlineEvent::Server(Box::new(ServerMessage::LobbyState {
+            id: "L1".into(),
+            ev: "teams".into(),
+            data,
+            who: None,
+        })),
+        OnlineEvent::Server(Box::new(ServerMessage::Chat {
+            from: "velma".into(),
+            to: mvs_protocol::messages::ChatTo::Lobby,
+            text: "gg \u{1F600}\u{1F525} one more? \u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \u{1F1FA}\u{1F1F8}".into(),
+        })),
+    ];
+    l.frames(30, &[]);
+    l.key("Enter");
+    let typed: Vec<MenuInput> =
+        "SURE \u{1F602} BUT THIS TIME I AM PICKING A FIGHTER YOU HAVE NEVER SEEN ME PLAY BEFORE \u{1F60E}"
+            .chars()
+            .map(MenuInput::Char)
+            .collect();
+    l.frames(2, &typed);
+    l.frames(1, &[]);
+    draw(&mut l, &out);
+}
+
+/// The lobby screen as last painted, drawn to the PNG `out`.
+fn draw(l: &mut Lobby, out: &str) {
+    use mvs_d3d::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    use mvs_render::gpu::{Gpu, Subresource, TexDesc, TexKind, TexViews};
+    let gpu = Gpu::new(None, false).unwrap();
+    let store = mvs_store::Store::open(mvs_store::dev_store_dir()).unwrap();
+    let assets = mvs_render::Assets::open(store, &gpu).unwrap();
+    let [w, h] = SIZE;
+    let black = [0u8, 0, 0, 0xff].repeat((w * h) as usize);
+    let target = gpu
+        .texture(
+            &TexDesc {
+                kind: TexKind::D2,
+                size: [w, h, 1],
+                mips: 1,
+                format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                views: TexViews { srv: true, rtv: true, ..Default::default() },
+            },
+            &[Subresource { data: &black, row_pitch: w * 4, slice_pitch: 0 }],
+        )
+        .unwrap();
+    let mut ui = mvs_ui::element::Ui::new(&gpu, &assets).unwrap();
+    ui.time = Some(1.0 + f64::from(l.n) / 60.0);
+    ui.draw(&gpu, &assets, &mut l.env.fonts, &l.out, &target).unwrap();
+    let px = gpu.read_texture(&target).unwrap();
+    mvs_render::image::write_png(std::path::Path::new(out), w, h, &px).unwrap();
+    eprintln!("{} elements, {out}", l.out.elements.len());
+}
+
+/// The Experimental page drawn to PNGs for a look (`EXPERIMENTAL_SHOT=<folder>` cargo test --test
+/// custom_lobby_clicks -- --ignored draw_the_experimental): top.png, scrolled.png three notches down and end.png.
+#[test]
+#[ignore]
+fn draw_the_experimental_pages() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let dir = std::env::var("EXPERIMENTAL_SHOT").unwrap_or_else(|_| ".".into());
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    draw(&mut l, &format!("{dir}/top.png"));
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    l.frames(30, &[MenuInput::Wheel { notches: -3.0 }]);
+    draw(&mut l, &format!("{dir}/scrolled.png"));
+    scroll_to_end(&mut l);
+    draw(&mut l, &format!("{dir}/end.png"));
+    // the dodge meter's switch on Custom shows its rows
+    let row = l.find("customGameExperimental", "Option_Dodge");
+    let (x, y) = l.centre(l.find("customGameExperimental", "SettingsScroll"));
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    for _ in 0..20 {
+        l.frames(2, &[MenuInput::Wheel { notches: 3.0 }]);
+    }
+    l.frames(20, &[]);
+    let open = l.screen.view.tree().find_in(row, "mainInteractor");
+    l.click(open);
+    l.frames(30, &[]);
+    let custom = {
+        let t = l.screen.view.tree();
+        t.ids()
+            .filter(|&w| t.user_class(w) == Some("UI_ContextButton") && t.widget(w).parent.is_some())
+            .find(|&w| t.widget(t.find_in(w, "label")).text.ends_with(mvs_ui::menu::custom_text::DODGE_CUSTOM))
+            .expect("the Custom row")
+    };
+    l.click(custom);
+    l.frames(30, &[]);
+    draw(&mut l, &format!("{dir}/custom.png"));
+}
+
+impl Lobby {
+    /// The stage select screen's interactors.
+    fn stages(&mut self) -> StageInteractors {
+        let m = self.screen.view.manager.get_modal("mapSelector").expect("the stage select screen is up");
+        self.screen
+            .with_cx(&mut self.env.run(), |cx| cx.visit::<StageSelect, _>(m, |s, _| s.interactors()))
+            .flatten()
+            .expect("the screen's widgets")
+    }
+
+    /// The maps the screen has ticked.
+    fn ticked(&mut self) -> Vec<String> {
+        let m = self.screen.view.manager.get_modal("mapSelector").expect("the stage select screen is up");
+        self.screen
+            .with_cx(&mut self.env.run(), |cx| cx.visit::<StageSelect, _>(m, |s, _| s.board().map(|b| b.picks())))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The text of the screen's Accept hint.
+    /// A click on card `k` (0 the Random card): the pointer over it, the card grown into focus, then the click.
+    fn click_card(&mut self, k: usize) {
+        let w = self.stages().cards[k];
+        let (x, y) = self.centre(w);
+        self.frames(40, &[MenuInput::MouseMove { x, y }]);
+        self.click(w);
+    }
+
+    /// The maps the page sent the lobby since the last call, each with its weather pick.
+    fn maps_sent(&mut self) -> Vec<Vec<(String, Weather)>> {
+        let sent = self.screen.view.take_online_cmds().into_iter().filter_map(|c| match c {
+            OnlineCmd::Send(m) => match *m {
+                ClientMessage::LobbySetMaps { maps, weathers } => {
+                    let weathers = weathers.unwrap_or_default();
+                    assert_eq!(weathers.len(), maps.len(), "a weather for each map");
+                    Some(maps.into_iter().zip(weathers).collect())
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        sent.collect()
+    }
+}
+
+/// (the port's own) The stage select screen picks the lobby's rotation: a click on a card ticks its stage's layout on
+/// show and a second unticks it, the Random card ticks every stage and then none, Confirm sends the picks to the
+/// lobby.
+#[test]
+fn the_stage_select_screen_ticks_the_lobbys_rotation() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "SelectMapsButton");
+    l.click(b);
+    assert!(l.up("mapSelector"), "Select Maps opens the stage select screen");
+    l.frames(30, &[]);
+    let kept = l.ticked();
+    assert!(!kept.is_empty(), "the lobby's maps are ticked: {kept:?}");
+    let cards = l.stages().cards.len();
+    assert!(cards >= 3, "a Random card and the stages: {cards}");
+    // the Random card ticks every stage, a second click none
+    l.click_card(0);
+    let all = l.ticked().len();
+    assert!(all > kept.len(), "Random ticks every stage: {all}");
+    l.click_card(0);
+    assert!(l.ticked().is_empty(), "and then none");
+    l.click_card(1);
+    l.click_card(2);
+    assert_eq!(l.ticked().len(), 2, "two cards, two picks");
+    l.click_card(1);
+    assert_eq!(l.ticked().len(), 1, "a second click unticks");
+    let picks = l.ticked();
+    // the picked stage's time and weather: the focus on its card, E the next time it takes, J the next weather
+    l.key("D");
+    l.key("E");
+    l.key("J");
+    let want: Vec<(String, Weather)> = picks
+        .iter()
+        .map(|m| {
+            let stage = l.screen.view.map(m).and_then(|i| i.stage).expect("the map's stage");
+            (m.clone(), l.env.prefs.weather.of(&stage))
+        })
+        .collect();
+    assert!(want.iter().all(|(_, w)| w.time != TimePick::Default && w.sky != SkyPick::Default), "{want:?}");
+    let _ = l.maps_sent();
+    l.key("V");
+    l.frames(10, &[]);
+    assert!(!l.up("mapSelector"), "Confirm closes the screen");
+    assert_eq!(l.maps_sent(), [want], "the picks to the lobby, each with its stage's weather");
+}
+
+/// (the port's own) The stage select screen's Back keeps the lobby's rotation, stages ticked or none: nothing is sent
+/// and the screen opens again on the lobby's maps. Confirm with nothing ticked does nothing.
+#[test]
+fn back_keeps_the_rotation() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "SelectMapsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    let _ = l.maps_sent();
+    let kept = l.ticked();
+    l.click_card(0);
+    assert!(l.ticked().len() > kept.len(), "Random ticks every stage");
+    l.key("Escape");
+    l.frames(10, &[]);
+    assert!(!l.up("mapSelector"), "Back closes the screen");
+    assert!(l.maps_sent().is_empty(), "and sends nothing");
+    l.click(b);
+    l.frames(30, &[]);
+    assert_eq!(l.ticked(), kept, "the lobby's maps as they were");
+    // Select All, then Clear All
+    l.key("F");
+    l.key("F");
+    assert!(l.ticked().is_empty(), "nothing ticked");
+    l.key("V");
+    l.frames(10, &[]);
+    assert!(l.up("mapSelector"), "Confirm with nothing ticked: the screen stays");
+    l.key("Escape");
+    l.frames(10, &[]);
+    assert!(!l.up("mapSelector"), "Back closes the screen");
+    assert!(l.maps_sent().is_empty(), "and sends nothing");
+}
+
+/// (the port's own) The time and weather kept for a map of the lobby's rotation reach the lobby without its maps
+/// picked again: a new lobby's first map with the pick kept from before, and a pick changed on the stage select
+/// screen that Back then left. Each list is sent once.
+#[test]
+fn the_lobby_takes_the_kept_weather_of_its_maps() {
+    let Some(mut e) = env() else { return };
+    let map = LobbyRules::new().data().enabled_maps[0].clone();
+    let view = MenuView::new(e.bundle.clone(), e.text.clone(), view_size());
+    let stage = view.map(&map).and_then(|i| i.stage).unwrap_or_else(|| map.clone());
+    drop(view);
+    let pick = Weather::new(TimePick::Day, SkyPick::Snow);
+    assert!(mvs_ui::menu::weather::takes(&stage, pick), "{stage} takes a snowy day");
+    e.prefs.weather.set(&stage, pick);
+    let mut l = Lobby::open(e, 0.0, vec![OnlineEvent::Opened, started()]);
+    assert_eq!(l.maps_sent(), [vec![(map.clone(), pick)]], "the new lobby's map with its kept pick, once");
+    // another pick made on the screen, which Back leaves
+    let b = l.find("customGame", "SelectMapsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    let night = Weather::new(TimePick::Night, SkyPick::Default);
+    assert!(mvs_ui::menu::weather::takes(&stage, night), "{stage} takes a night");
+    l.env.prefs.weather.set(&stage, night);
+    l.key("Escape");
+    l.frames(10, &[]);
+    assert!(!l.up("mapSelector"), "Back closes the screen");
+    assert_eq!(l.maps_sent(), [vec![(map, night)]], "the changed pick, the maps as they were");
+    l.click(b);
+    l.frames(30, &[]);
+    l.key("Escape");
+    l.frames(10, &[]);
+    assert!(l.maps_sent().is_empty(), "nothing changed: nothing sent");
+}
+
+/// (the port's own) The stage select screen drawn to a PNG for a look (`STAGE_SELECT_SHOT=<file.png> cargo test
+/// --test custom_lobby_clicks -- --ignored draw_the_stage_select`, `STAGE_SELECT_SIZE=<w>x<h>` for another size than
+/// 1920x1080): the lobby's rotation, Sky Arena's layouts in focus, Day and Rain picked and Snow shown as no stage's.
+#[test]
+#[ignore]
+fn draw_the_stage_select() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let out = std::env::var("STAGE_SELECT_SHOT").unwrap_or_else(|_| "stage_select.png".into());
+    let b = l.find("customGame", "SelectMapsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    let m = l.screen.view.manager.get_modal("mapSelector").unwrap();
+    // the focus on the place with the most layouts, its second time and weather picked, one weather shut
+    let (sky, at, n) = l
+        .screen
+        .with_cx(&mut l.env.run(), |cx| {
+            cx.visit::<StageSelect, _>(m, |s, cx| {
+                s.shut_skies(cx, &[SkyPick::Snow]);
+                let b = s.board()?;
+                let sky = (0..b.places.len()).max_by_key(|&i| b.places[i].variants.len())? + 1;
+                Some((sky, b.focus, b.cards()))
+            })
+        })
+        .flatten()
+        .expect("the screen's board");
+    for _ in 0..(sky + n - at) % n {
+        l.key("D");
+    }
+    l.key("E");
+    l.key("J");
+    l.frames(120, &[]);
+    let n = l.n;
+    l.shot(&out, n);
+}
+
+impl Lobby {
+    /// The frame last drawn, to `out`.
+    fn shot(&mut self, out: &str, n: u32) {
+        use mvs_d3d::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+        use mvs_render::gpu::{Gpu, Subresource, TexDesc, TexKind, TexViews};
+        let gpu = Gpu::new(None, false).unwrap();
+        let store = mvs_store::Store::open(mvs_store::dev_store_dir()).unwrap();
+        let assets = mvs_render::Assets::open(store, &gpu).unwrap();
+        let [w, h] = view_size();
+        let black = [0u8, 0, 0, 0xff].repeat((w * h) as usize);
+        let target = gpu
+            .texture(
+                &TexDesc {
+                    kind: TexKind::D2,
+                    size: [w, h, 1],
+                    mips: 1,
+                    format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    views: TexViews { srv: true, rtv: true, ..Default::default() },
+                },
+                &[Subresource { data: &black, row_pitch: w * 4, slice_pitch: 0 }],
+            )
+            .unwrap();
+        let mut ui = mvs_ui::element::Ui::new(&gpu, &assets).unwrap();
+        ui.time = Some(1.0 + f64::from(n) / 60.0);
+        ui.draw(&gpu, &assets, &mut self.env.fonts, &self.out, &target).unwrap();
+        let px = gpu.read_texture(&target).unwrap();
+        mvs_render::image::write_png(std::path::Path::new(out), w, h, &px).unwrap();
+        eprintln!("{} elements, {out}", self.out.elements.len());
+    }
+}
+
+/// The experimental page's Mutators row is a checklist: each click on a row of its list asks the lobby for the set
+/// with one more ticked (the second from the page's own copy, before the lobby answers the first), and the list stays
+/// up for the next.
+#[test]
+fn the_mutators_list_ticks_more_than_one() {
+    use mvs_protocol::messages::{ClientMessage, OptionWire};
+    use mvs_ui::menu::custom_text;
+    use mvs_ui::menu::online::OnlineCmd;
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    assert!(l.up("customGameExperimental"));
+    scroll_to_end(&mut l);
+    let row = l.find("customGameExperimental", "Option_Mutators");
+    let open = l.screen.view.tree().find_in(row, "mainInteractor");
+    l.click(open);
+    l.frames(30, &[]);
+    let _ = l.screen.view.take_online_cmds();
+    let rows = |l: &Lobby| -> Vec<(WidgetId, String)> {
+        let t = l.screen.view.tree();
+        t.ids()
+            .filter(|&w| t.user_class(w) == Some("UI_ContextButton") && t.widget(w).parent.is_some())
+            .map(|w| (w, t.widget(t.find_in(w, "label")).text.clone()))
+            .collect()
+    };
+    let mut sent = Vec::new();
+    for k in [2, 6] {
+        let (w, _) = rows(&l).into_iter().find(|(_, t)| t.ends_with(custom_text::MUTATORS[k])).expect("the row");
+        l.click(w);
+        l.frames(20, &[]);
+        for c in l.screen.view.take_online_cmds() {
+            if let OnlineCmd::Send(m) = c
+                && let ClientMessage::LobbySetOption { key, value: OptionWire::Number(n) } = *m
+            {
+                sent.push((key, n));
+            }
+        }
+        assert_eq!(rows(&l).len(), custom_text::MUTATORS.len(), "the list stays up after a tick");
+    }
+    assert_eq!(sent, [("mutators".to_string(), 1 << 2), ("mutators".to_string(), (1 << 2) | (1 << 6))]);
+}
+
+/// The Chaos Wheel's first row on the Experimental page (scrolled to) asks the lobby for the option `wheel` with
+/// the wheel on and the rest of its choices kept.
+#[test]
+fn the_wheel_row_asks_for_the_option() {
+    use mvs_protocol::messages::{ClientMessage, OptionWire};
+    use mvs_ui::menu::custom_text;
+    use mvs_ui::menu::online::OnlineCmd;
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    assert!(l.up("customGameExperimental"));
+    let row = l.find("customGameExperimental", "Option_Wheel");
+    // the list scrolls: the wheel's rows are under the fold
+    scroll_to_end(&mut l);
+    let (_, bottom) = top_bottom(&l, row).expect("the row is painted");
+    let (_, fold) = top_bottom(&l, l.find("customGameExperimental", "SettingsScroll")).expect("the list");
+    assert!(bottom <= fold + 0.5, "the wheel's row is scrolled into view ({bottom} over {fold})");
+    let open = l.screen.view.tree().find_in(row, "mainInteractor");
+    l.click(open);
+    l.frames(30, &[]);
+    let _ = l.screen.view.take_online_cmds();
+    let on = {
+        let t = l.screen.view.tree();
+        t.ids()
+            .filter(|&w| t.user_class(w) == Some("UI_ContextButton") && t.widget(w).parent.is_some())
+            .find(|&w| t.widget(t.find_in(w, "label")).text.ends_with(custom_text::ON))
+            .expect("the On row")
+    };
+    l.click(on);
+    l.frames(20, &[]);
+    let sent: Vec<(String, mvs_protocol::lobby_rules::WheelOptions)> = l
+        .screen
+        .view
+        .take_online_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            OnlineCmd::Send(m) => match *m {
+                ClientMessage::LobbySetOption { key, value: OptionWire::Wheel(o) } => Some((key, o)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let on = mvs_protocol::lobby_rules::WheelOptions { on: true, ..Default::default() };
+    assert_eq!(sent, [("wheel".to_string(), on)]);
+}
+
+impl Lobby {
+    /// The page's widget `name`; the connection line's are in the page's header (WBP_MenuHeader).
+    fn page_w(&self, name: &str) -> WidgetId {
+        if name.starts_with("LobbyConnection") {
+            let header = self.find("customGame", "WBP_MenuHeader");
+            return self.screen.view.tree().find_in(header, name);
+        }
+        self.find("customGame", name)
+    }
+
+    fn text(&self, name: &str) -> String {
+        self.screen.view.tree().widget(self.page_w(name)).text.clone()
+    }
+
+    fn color(&self, name: &str) -> [f64; 4] {
+        self.screen.view.tree().widget(self.page_w(name)).color
+    }
+
+    fn shown(&self, name: &str) -> bool {
+        self.screen.view.tree().widget(self.page_w(name)).vis != Vis::Collapsed
+    }
+
+    /// The button `w`'s interactor takes clicks.
+    fn takes_clicks(&self, w: WidgetId) -> bool {
+        let i = self.screen.view.tree().find_in(w, "UI_Interactor");
+        self.screen.view.manager.interactor(i).expect("an interactor").enabled
+    }
+
+    /// Every empty slot's invite button takes clicks.
+    fn invites_take_clicks(&self) -> Vec<bool> {
+        let t = self.screen.view.tree();
+        let mut out = Vec::new();
+        for team in ["WBP_CustomGameTeam", "WBP_CustomGameTeam_1", "WBP_CustomGameTeam_ffa"] {
+            let team = self.find("customGame", team);
+            for n in 1..=4 {
+                let slot = t.find_in(team, &format!("EmptySlot{n}"));
+                out.push(self.takes_clicks(t.find_in(slot, "btn_InvitePlayer")));
+            }
+        }
+        out
+    }
+
+    /// The session's link becomes `link` (the next frames' view).
+    fn link(&mut self, link: SessionLink) {
+        if let Some(s) = self.screen.view.session.online.session.as_mut() {
+            s.link = Some(link);
+        }
+        self.frames(2, &[]);
+    }
+}
+
+/// (the port's own) The connection line under the page's title says how the lobby is connected, its state word in the
+/// state's colour and no round trip (the top-right ping line's); a local lobby says why with what to do as its tip,
+/// and keeps its code's and settings' buttons in view, greyed, with its invites off; online again gives them back.
+#[test]
+fn the_connection_line_says_the_link_and_greys_a_local_lobby() {
+    use mvs_ui::hud::ping::GREEN;
+    use mvs_ui::menu::custom_text as t;
+    // the title's cream (WBP_MenuHeader txt_PageTitle)
+    const CREAM: [f64; 4] = [0.89627, 0.973446, 0.871367, 1.0];
+    let Some(mut l) = Lobby::new(env()) else { return };
+    assert!(l.shown("LobbyConnection"));
+    assert_eq!(l.text("LobbyConnectionHead"), "ONLINE");
+    assert_eq!(l.color("LobbyConnectionHead"), GREEN);
+    assert_eq!(l.text("LobbyConnectionDetail"), "via Relay");
+    assert_eq!(l.color("LobbyConnectionDetail"), CREAM);
+    assert!(!l.shown("LobbyConnectionTip"));
+    let header = l.find("customGame", "WBP_MenuHeader");
+    assert_eq!(l.screen.view.tree().find_opt(header, "LobbyConnectionPing"), None, "the line has no round trip");
+    let (code, settings) = (l.find("customGame", "LobbyCodeButton"), l.find("customGame", "LobbySettingsButton"));
+    assert!(l.takes_clicks(code) && l.takes_clicks(settings));
+    assert!(l.invites_take_clicks().iter().all(|&b| b));
+    assert!(l.shown("LobbyCodeView"));
+
+    l.link(SessionLink::Epic);
+    assert_eq!(l.text("LobbyConnectionHead"), "ONLINE");
+    assert_eq!(l.text("LobbyConnectionDetail"), "via Epic");
+    l.link(SessionLink::Lan { at: "192.168.1.5:7777".into() });
+    assert_eq!(l.text("LobbyConnectionHead"), "LAN");
+    assert_eq!(l.text("LobbyConnectionDetail"), "192.168.1.5:7777");
+
+    l.link(SessionLink::Local(LocalReason::Offline(OfflineWhy::NotReached)));
+    assert_eq!(l.text("LobbyConnectionHead"), "OFFLINE");
+    assert_ne!(l.color("LobbyConnectionHead"), GREEN);
+    assert_eq!(l.text("LobbyConnectionDetail"), t::WHY_NOT_REACHED);
+    assert!(l.shown("LobbyConnectionTip"), "what to do is the line's tip");
+    assert!(l.shown("LobbyCodeButton") && l.shown("LobbySettingsButton"), "greyed, not hidden");
+    assert!(!l.takes_clicks(code) && !l.takes_clicks(settings));
+    assert!(l.invites_take_clicks().iter().all(|&b| !b));
+    assert!(!l.shown("LobbyCodeView"), "a local lobby has no code to show");
+    l.link(SessionLink::Local(LocalReason::MadeOffline));
+    assert_eq!(l.text("LobbyConnectionDetail"), t::LOBBY_LOCAL_MADE_OFFLINE);
+    l.link(SessionLink::Local(LocalReason::CannotHost));
+    assert_eq!(l.text("LobbyConnectionDetail"), t::LOBBY_LOCAL_CANNOT_HOST);
+
+    l.link(SessionLink::Relay);
+    assert!(l.takes_clicks(code) && l.takes_clicks(settings));
+    assert!(l.invites_take_clicks().iter().all(|&b| b));
+    assert!(!l.shown("LobbyConnectionTip"));
+    for name in ["LobbyConnectionHead", "LobbyConnectionDetail"] {
+        assert!(!l.text(name).contains('\u{b7}'), "no separator dot: {name}");
+    }
+}
+
+/// (the port's own) A run with no net service at all makes a UI-only local lobby: its line is local for the menus'
+/// reason.
+#[test]
+fn a_lobby_with_no_net_service_says_why_it_is_local() {
+    let Some(mut env) = env() else { return };
+    let view = MenuView::new(env.bundle.clone(), env.text.clone(), SIZE);
+    let mut screen = MenuScreen::new(view, &mut env.run());
+    screen.view.session.online =
+        OnlineView { line: OnlineLine::Offline(OfflineWhy::TurnedOff), ..OnlineView::default() };
+    screen.with_cx(&mut env.run(), |cx| Manager::show_modal(cx, "WBP_CustomGame", "customGame", "", ""));
+    let mut l = Lobby { env, screen, out: ElementList::default(), n: 0, online_ms: 0.0 };
+    l.frames(30, &[]);
+    assert_eq!(l.text("LobbyConnectionHead"), "OFFLINE");
+    assert_eq!(l.text("LobbyConnectionDetail"), mvs_ui::menu::custom_text::WHY_TURNED_OFF);
+    let code = l.find("customGame", "LobbyCodeButton");
+    assert!(l.shown("LobbyCodeButton") && !l.takes_clicks(code));
+}
+
+/// The Versus lobby shows its eight places, and still does after Versus is picked again from the Game Mode drop (a
+/// pick the lobby does not answer: the empty slots keep the last count of free places).
+#[test]
+fn a_versus_lobby_keeps_its_eight_places() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let open = |l: &Lobby, team: &str| {
+        let t = l.find("customGame", team);
+        (1..=8)
+            .filter_map(|n| l.screen.view.tree().find_opt(t, &format!("EmptySlot{n}")))
+            .filter(|&s| l.screen.view.tree().widget(s).vis != Vis::Collapsed)
+            .count()
+    };
+    let places = |l: &Lobby| (open(l, "WBP_CustomGameTeam"), open(l, "WBP_CustomGameTeam_1"));
+    assert_eq!(places(&l), (3, 4));
+    // (the drop's click event as its list's Versus row fires it)
+    let drop = l.find("customGame", "UI_DropGameMode");
+    l.screen.with_cx(&mut l.env.run(), |cx| {
+        cx.visit::<DropMenu, _>(drop, |m, cx| cx.emit(m, |c| &c.on_click, &(0, "versus".to_string())));
+    });
+    l.frames(10, &[]);
+    assert_eq!(places(&l), (3, 4));
+}
+
+/// A bot of the lobby's answers.
+fn bot(n: usize) -> LobbyPlayer {
+    LobbyPlayer { account_id: format!("bot{n}"), username: format!("Bot {n}"), is_bot: true, difficulty: 4, ..me() }
+}
+
+/// The lobby's answer with `teams` and `style`.
+fn lobby_with(teams: Vec<Vec<LobbyPlayer>>, style: LobbyStyle) -> OnlineEvent {
+    let data = LobbyData { leader_id: "local".into(), teams, team_style: style, ..LobbyRules::new().data() };
+    OnlineEvent::Server(Box::new(ServerMessage::LobbyState { id: "L1".into(), ev: "teams".into(), data, who: None }))
+}
+
+/// The shown cells (player rows and empty slots) of the column `team`, with their painted (top, bottom).
+fn cells(l: &Lobby, team: &str) -> Vec<(f64, f64)> {
+    let t = l.screen.view.tree();
+    let col = l.find("customGame", team);
+    let shown = |w: WidgetId| {
+        let mut x = Some(w);
+        while let Some(y) = x {
+            if t.widget(y).vis == Vis::Collapsed || t.widget(y).vis == Vis::Hidden {
+                return false;
+            }
+            x = t.widget(y).parent;
+        }
+        true
+    };
+    t.post_order(col)
+        .into_iter()
+        .filter(|&w| t.user_class(w) == Some("WBP_CustomGamePlayer") && shown(w))
+        .filter_map(|w| top_bottom(l, w))
+        .collect()
+}
+
+/// The lobby always shows every place it has (two Versus columns of four, eight in Free For All), each above the
+/// chat, at every count of players.
+#[test]
+fn every_place_of_a_big_lobby_shows_above_the_chat() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let chat_top = |l: &Lobby| top_bottom(l, l.find("customGame", "LobbyChat")).expect("the chat painted").0;
+    let check = |l: &Lobby, team: &str, want: usize| {
+        let c = cells(l, team);
+        assert_eq!(c.len(), want, "{team} shows {want} places");
+        let top = chat_top(l);
+        let chat = top_bottom(l, l.find("customGame", "LobbyChat")).unwrap();
+        let start = top_bottom(l, l.find("customGame", "Btn_StartMatch")).unwrap();
+        // (the chat runs down beside the buttons, at most to their foot, the spectator block beside it: it keeps
+        // at least 80 of the height)
+        assert!(chat.1 <= start.1 && chat.1 - chat.0 >= 80.0, "the chat at {chat:?} keeps its room by {start:?}");
+        for (a, b) in c {
+            assert!(b <= top, "{team}: a place at {a}..{b} under the chat's top {top}");
+        }
+    };
+    check(&l, "WBP_CustomGameTeam", 4);
+    check(&l, "WBP_CustomGameTeam_1", 4);
+    let versus = vec![vec![me(), bot(1), bot(2), bot(3)], vec![bot(4), bot(5), bot(6), bot(7)]];
+    l.screen.view.session.online.events = vec![lobby_with(versus, LobbyStyle::Versus)];
+    l.frames(30, &[]);
+    check(&l, "WBP_CustomGameTeam", 4);
+    check(&l, "WBP_CustomGameTeam_1", 4);
+    let five = vec![vec![me(), bot(1), bot(2)], vec![bot(3), bot(4)]];
+    l.screen.view.session.online.events = vec![lobby_with(five, LobbyStyle::FreeForAll)];
+    l.frames(30, &[]);
+    check(&l, "WBP_CustomGameTeam_ffa", 8);
+    let ffa = vec![vec![me(), bot(1), bot(2), bot(3)], vec![bot(4), bot(5), bot(6), bot(7)]];
+    l.screen.view.session.online.events = vec![lobby_with(ffa, LobbyStyle::FreeForAll)];
+    l.frames(30, &[]);
+    check(&l, "WBP_CustomGameTeam_ffa", 8);
+}
+
+/// (the port's own) The ring-out drop offers 1 to 8 (the build's 1 to 4, then 5 to 8 for the lobbies of up to
+/// eight), and a pick of 8 is sent to the lobby.
+#[test]
+fn the_ringout_drop_offers_up_to_eight() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let drop = l.find("customGame", "UI_DropRingouts");
+    let items = l.screen.view.tree().props(drop).get("Items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let id = |i: &serde_json::Value| i.get(P_ID).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    assert_eq!(items.iter().map(id).collect::<Vec<_>>(), ["1", "2", "3", "4", "5", "6", "7", "8"]);
+    l.screen.view.take_online_cmds();
+    l.screen.with_cx(&mut l.env.run(), |cx| {
+        cx.visit::<DropMenu, _>(drop, |m, cx| cx.emit(m, |c| &c.on_click, &(7, "8".to_string())));
+    });
+    l.frames(2, &[]);
+    let sent: Vec<u32> = l
+        .screen
+        .view
+        .take_online_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            OnlineCmd::Send(m) => match *m {
+                ClientMessage::LobbySetNumRingoutsForWin { n } => Some(n),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [8]);
+}
+
+/// A spectator of the lobby's answers.
+fn spectator(n: usize) -> LobbyPlayer {
+    LobbyPlayer { account_id: format!("spec{n}"), username: format!("Watcher {n}"), ..me() }
+}
+
+/// The lobby's answer with `teams` and `spectators`, every human ready.
+fn lobby_watched(teams: Vec<Vec<LobbyPlayer>>, spectators: Vec<LobbyPlayer>) -> OnlineEvent {
+    let ready = teams.iter().flatten().chain(&spectators).filter(|p| !p.is_bot).map(|p| p.account_id.clone()).collect();
+    let data = LobbyData { leader_id: "local".into(), teams, spectators, ready, ..LobbyRules::new().data() };
+    OnlineEvent::Server(Box::new(ServerMessage::LobbyState { id: "L1".into(), ev: "teams".into(), data, who: None }))
+}
+
+impl Lobby {
+    /// The Start button takes a click.
+    fn start_on(&self) -> bool {
+        let i = self.screen.view.tree().find_in(self.find("customGame", "Btn_StartMatch"), "UI_Interactor");
+        self.screen.view.manager.interactor(i).is_some_and(|s| s.get_interactable())
+    }
+
+    /// The error line over the buttons, None while hidden.
+    fn error_line(&self) -> Option<String> {
+        let w = self.screen.view.tree().widget(self.find("customGame", "ErrorInfoText"));
+        (w.vis != Vis::Hidden && w.vis != Vis::Collapsed).then(|| w.text.clone())
+    }
+
+    /// The start requests the page sent since the last call.
+    fn starts_sent(&mut self) -> usize {
+        let cmds = self.screen.view.take_online_cmds();
+        cmds.iter()
+            .filter(|c| matches!(c, OnlineCmd::Send(m) if matches!(**m, ClientMessage::LobbyStartMatch { .. })))
+            .count()
+    }
+}
+
+/// Beside the chat, the spectator block's box starts at the chat's top and ends over the error line and the buttons,
+/// the switch and the slots in it; the chat's foot is the buttons' foot.
+#[test]
+fn the_spectator_box_lines_up_with_the_chat() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    l.screen.view.session.online.events =
+        vec![lobby_watched(vec![vec![me(), bot(1)], vec![bot(2), bot(3)]], vec![spectator(1), spectator(2)])];
+    l.frames(30, &[]);
+    let at = |l: &Lobby, n: &str| top_bottom(l, l.find("customGame", n)).unwrap_or_else(|| panic!("{n} painted"));
+    let (chat, log, panel) = (at(&l, "LobbyChat"), at(&l, "LobbyChatLog"), at(&l, "SpectatorPanel"));
+    let (switch, slots, error, start) =
+        (at(&l, "JoinSpectatorOrPlayer"), at(&l, "AddSpectatorsBox"), at(&l, "Overlay_87"), at(&l, "Btn_StartMatch"));
+    assert!((chat.1 - start.1).abs() < 0.5, "the chat's foot {chat:?} is the buttons' {start:?}");
+    assert!((panel.0 - log.0).abs() < 0.5, "the box's top {panel:?} is the chat's {log:?}");
+    assert!(panel.1 <= error.0 && error.1 <= start.0, "the box {panel:?} over the error line {error:?} and {start:?}");
+    for (n, w) in [("switch", switch), ("slots", slots)] {
+        assert!(w.0 >= panel.0 && w.1 <= panel.1, "the {n} at {w:?} in the box {panel:?}");
+    }
+    assert!(switch.1 <= slots.0, "the switch {switch:?} over the slots {slots:?}");
+}
+
+/// (the port's own) A lobby whose humans all joined the spectators has nobody to play its match: Start is off and
+/// the error line says why; a click sends no start. With a human back on a team it starts.
+#[test]
+fn a_lobby_of_spectators_and_bots_does_not_start() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    l.screen.view.session.online.events =
+        vec![lobby_watched(vec![vec![bot(1)], vec![bot(2)]], vec![me(), spectator(1)])];
+    l.frames(30, &[]);
+    assert!(!l.start_on(), "Start is off");
+    assert_eq!(l.error_line().as_deref(), Some(mvs_ui::menu::custom_text::BLOCKER_NO_PLAYER));
+    l.starts_sent();
+    let b = l.find("customGame", "Btn_StartMatch");
+    l.click(b);
+    assert_eq!(l.starts_sent(), 0, "no start went out");
+    assert_eq!(l.screen.view.manager.fader, 0.0, "the lobby did not fade out");
+    l.screen.view.session.online.events =
+        vec![lobby_watched(vec![vec![me(), bot(1)], vec![bot(2), bot(3)]], vec![spectator(1)])];
+    l.frames(30, &[]);
+    assert!(l.start_on(), "Start is on with a human playing");
+    assert_eq!(l.error_line(), None);
+}
+
+/// A start the lobby refuses at once (inside the fade out of the click) fades the lobby back in once that fade is
+/// over: the fade in was dropped while the fade out ran, which left the lobby black.
+#[test]
+fn a_start_refused_at_once_fades_the_lobby_back_in() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    l.screen.view.session.online.events =
+        vec![lobby_watched(vec![vec![me(), bot(1)], vec![bot(2), bot(3)]], Vec::new())];
+    l.frames(30, &[]);
+    assert!(l.start_on(), "Start is on");
+    l.starts_sent();
+    let b = l.find("customGame", "Btn_StartMatch");
+    let (x, y) = l.centre(b);
+    l.frames(3, &[MenuInput::MouseMove { x, y }]);
+    l.frames(3, &[MenuInput::MouseButton { button: 0, down: true }]);
+    l.frames(1, &[MenuInput::MouseButton { button: 0, down: false }]);
+    assert_eq!(l.starts_sent(), 1, "the start went out");
+    assert!(l.screen.view.manager.transition_running(), "the fade out runs");
+    l.screen.view.session.online.events = vec![OnlineEvent::Server(Box::new(ServerMessage::LobbyStartFailed))];
+    l.frames(1, &[]);
+    assert!(l.screen.view.manager.fader < 1.0, "the refusal came inside the fade out");
+    l.frames(60, &[]);
+    assert_eq!(l.screen.view.manager.fader, 0.0, "the lobby is back in view");
+    assert!(!l.screen.view.manager.is_transitioning());
+}
+
+/// (the port's own) A start the lobby never answers fades the lobby back in after a while, Start on again.
+#[test]
+fn an_unanswered_start_fades_the_lobby_back_in() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    l.screen.view.session.online.events =
+        vec![lobby_watched(vec![vec![me(), bot(1)], vec![bot(2), bot(3)]], Vec::new())];
+    l.frames(30, &[]);
+    l.starts_sent();
+    let b = l.find("customGame", "Btn_StartMatch");
+    l.click(b);
+    assert_eq!(l.starts_sent(), 1, "the start went out");
+    l.frames(60, &[]);
+    assert_eq!(l.screen.view.manager.fader, 1.0, "black while the start waits");
+    l.frames(11 * 60, &[]);
+    assert_eq!(l.screen.view.manager.fader, 0.0, "the lobby is back in view");
+    assert!(l.start_on(), "Start is on again");
+}
+
+/// A lobby state `ev` from the host core: this player alone and its leader, of `style` with `maps` enabled.
+fn state(ev: &str, style: LobbyStyle, maps: &[&str]) -> OnlineEvent {
+    let data = LobbyData {
+        leader_id: "local".into(),
+        teams: vec![vec![me()], Vec::new()],
+        team_style: style,
+        enabled_maps: maps.iter().map(|m| m.to_string()).collect(),
+        map_weathers: vec![Weather::DEFAULT; maps.len()],
+        ..LobbyRules::new().data()
+    };
+    OnlineEvent::Server(Box::new(ServerMessage::LobbyState { id: "L1".into(), ev: ev.into(), data, who: None }))
+}
+
+/// A Free For All lobby offers only CustomFreeForAll's maps (UI_LAB_MapSelector IsMapAvailable? on the
+/// lobby's SelectedRotation): Sky Arena's 1 vs 1 layouts, whose players 3 and 4 start past the floor's end, are
+/// shown closed and never ticked; a lobby that holds one when it turns Free For All has its leader's game send the
+/// maps without it, and the lobby's first map when none is left.
+#[test]
+fn a_free_for_all_lobby_takes_no_1v1_map() {
+    let Some(e) = env() else { return };
+    let small = ["map_m011_small", "map_m011_smallnoplat"];
+    if small.iter().any(|m| !mvs_ui::menu::widgets::custom_game::lobby_map_fits(&e.bundle, m, LobbyStyle::Versus)) {
+        eprintln!("the dev store's bundle has no Sky Arena 1 vs 1 map: skipped");
+        return;
+    }
+    let large = "map_m011_largenoplat";
+    let both = [small[0], large];
+    // a Free For All lobby made with a 1 vs 1 map: its leader's game sends the lobby's maps without it
+    let mut l = Lobby::open(e, 0.0, vec![OnlineEvent::Opened, state("started", LobbyStyle::FreeForAll, &both)]);
+    let sent: Vec<Vec<String>> = l.maps_sent().into_iter().map(|v| v.into_iter().map(|(m, _)| m).collect()).collect();
+    assert_eq!(sent.first().map(Vec::as_slice), Some(&[large.to_string()][..]), "{sent:?}");
+    // the picker: every custom map shown, the 1 vs 1 ones closed and not ticked
+    l.screen.view.session.online.events.push(state("enabledMaps", LobbyStyle::FreeForAll, &both));
+    l.frames(10, &[]);
+    let b = l.find("customGame", "SelectMapsButton");
+    l.click(b);
+    l.frames(30, &[]);
+    let m = l.screen.view.manager.get_modal("mapSelector").expect("the stage select screen is up");
+    let open: Vec<(String, bool)> = l
+        .screen
+        .with_cx(&mut l.env.run(), |cx| {
+            cx.visit::<StageSelect, _>(m, |s, _| {
+                let b = s.board().expect("the board");
+                b.places
+                    .iter()
+                    .flat_map(|p| p.variants.iter().map(|v| (v.map.name.clone(), v.open)))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap_or_default();
+    for name in small {
+        assert_eq!(open.iter().find(|(n, _)| n == name).map(|(_, o)| *o), Some(false), "{name} shown closed");
+    }
+    assert_eq!(open.iter().find(|(n, _)| n == large).map(|(_, o)| *o), Some(true), "{large} open");
+    assert!(!l.ticked().iter().any(|n| small.contains(&n.as_str())), "a 1 vs 1 map is not ticked");
+    l.click_card(0);
+    let all = l.ticked();
+    assert!(!all.is_empty() && !all.iter().any(|n| small.contains(&n.as_str())), "Random ticks no 1 vs 1 map");
+    l.key("Escape");
+    l.frames(10, &[]);
+    let _ = l.maps_sent();
+    // a Versus lobby on a 1 vs 1 map alone turns Free For All: the lobby's first map in its place
+    l.screen.view.session.online.events.push(state("enabledMaps", LobbyStyle::Versus, &small[..1]));
+    l.frames(10, &[]);
+    assert!(l.maps_sent().is_empty(), "Versus takes a 1 vs 1 map");
+    l.screen.view.session.online.events.push(state("teamStyle", LobbyStyle::FreeForAll, &small[..1]));
+    l.frames(10, &[]);
+    let sent: Vec<Vec<String>> = l.maps_sent().into_iter().map(|v| v.into_iter().map(|(m, _)| m).collect()).collect();
+    assert_eq!(sent, [vec![large.to_string()]], "the lobby's first map");
+}
+
+/// A match draws only the maps whose custom rotation holds its team style: a Free For All or teams never a
+/// 1 vs 1 map, a 1 vs 1 a 1 vs 1 map or (the port's Versus) a teams map.
+#[test]
+fn a_match_draws_only_the_maps_of_its_rotation() {
+    use mvs_protocol::lobby_rules::MatchShape;
+    use mvs_protocol::setup::{FREE_FOR_ALL, ONE_VS_ONE, TWO_VS_TWO};
+    use mvs_ui::menu::widgets::custom_game::map_plays;
+    let Some(e) = env() else { return };
+    let b = &e.bundle;
+    let shape = |team_style| MatchShape { team_style, big: false };
+    for m in ["map_m011_small", "map_m011_smallnoplat"] {
+        if b.menu.as_ref().is_none_or(|x| !x.maps.contains_key(m)) {
+            eprintln!("no {m} in the dev store's bundle: skipped");
+            return;
+        }
+        assert!(map_plays(b, m, shape(ONE_VS_ONE)), "{m} 1 vs 1");
+        assert!(!map_plays(b, m, shape(TWO_VS_TWO)), "{m} teams");
+        assert!(!map_plays(b, m, shape(FREE_FOR_ALL)), "{m} Free For All");
+    }
+    for s in [ONE_VS_ONE, TWO_VS_TWO, FREE_FOR_ALL] {
+        assert!(map_plays(b, "map_m011_largenoplat", shape(s)), "Sky Arena, style {s}");
+    }
+    // the lobby's start: a Free For All with both enabled draws Sky Arena alone
+    let mut r = LobbyRules::new();
+    r.add_player("local", "Tester", "");
+    for t in [0, 1, 1] {
+        r.add_bot(t, "finn", "", 3);
+    }
+    r.set_team_style(LobbyStyle::FreeForAll);
+    r.set_maps(&["map_m011_small".into(), "map_m011_largenoplat".into()]);
+    assert_eq!(r.match_maps(&|m, s| map_plays(b, m, s)), ["map_m011_largenoplat"]);
+}
+
+/// A pad on the Experimental page: its first press focuses the top row with the list at its top, the right stick
+/// scrolls the list.
+#[test]
+fn a_pad_starts_at_the_top_and_its_right_stick_scrolls() {
+    let Some(mut l) = Lobby::new(env()) else { return };
+    let b = l.find("customGame", "ResetToDefaultsButton");
+    l.click(b);
+    let sb = l.find("customGameExperimental", "SettingsScroll");
+    let offset = |l: &mut Lobby| mvs_ui::menu::scroll::scroll_offset(l.screen.view.tree_mut(), sb);
+    let press = |l: &mut Lobby, key: &'static str| {
+        l.frames(2, &[MenuInput::Key { key, down: true, repeat: false, player: 0, keyboard: 0 }]);
+        l.frames(20, &[MenuInput::Key { key, down: false, repeat: false, player: 0, keyboard: 0 }]);
+    };
+    press(&mut l, "Gamepad_DPad_Down");
+    let first = {
+        let t = l.screen.view.tree();
+        let rows = l.find("customGameExperimental", "SettingsRows");
+        let row = t.widget(rows).children.iter().copied().find(|&c| t.user_class(c) == Some("UI_DropMenuRework"));
+        row.map(|r| t.find_in(r, "mainInteractor"))
+    };
+    assert_eq!(l.screen.view.manager.get_currently_focused(0), first, "the first press focuses the top row");
+    assert_eq!(offset(&mut l), 0.0, "the list stays at its top");
+    for _ in 0..30 {
+        l.frames(1, &[MenuInput::Analog { key: "Gamepad_RightY", value: -1.0, player: 0 }]);
+    }
+    l.frames(1, &[MenuInput::Analog { key: "Gamepad_RightY", value: 0.0, player: 0 }]);
+    l.frames(30, &[]);
+    assert!(offset(&mut l) > 100.0, "the right stick scrolls the list down: {}", offset(&mut l));
+}

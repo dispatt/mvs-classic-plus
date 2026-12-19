@@ -1,0 +1,520 @@
+# Builds every push to every branch, and offers what it built as downloads (the run's "Artifacts"). Three jobs, side
+# by side:
+#   - linux:   the Linux game and its launcher, laid out as the release folder by tools/linux-build.sh release, in
+#              the Steam Runtime "sniper" container (tools/linux-build.sh);
+#   - windows: the Windows game, its launcher and the relay, cross-built on Linux (tools/windows-cross.sh) against an
+#              xwin copy of Microsoft's C runtime and Windows SDK, exactly as mvs-dist builds them for a release;
+#   - tools:   the relay for Linux servers (one static file) and mvs-dist, the program that packs a release.
+#
+# The tests are test.yml's, a workflow of its own: release.yml waits for this workflow only (docs/releasing.md
+# "Make a release" says what must have passed before a tag).
+#
+# release.yml packs a release from the programs this workflow built for the tagged commit, rather than building them
+# again. So every commit that may be tagged needs a build of its own: there is no path filter here (a commit that
+# changed only a document still gets its programs built), and no cancel-in-progress (a build cancelled by the next
+# push would leave its commit with nothing to release).
+#
+# Pull requests are not built: nothing a fork wrote becomes a download of this repo. test.yml checks them, and its
+# header says what such a run can and cannot reach.
+#
+# The caches. A cold build of the workspace takes most of an hour on a runner, so each job keeps its target dir
+# between runs and Cargo rebuilds only what a push changed. Every run restores the newest cache its job has; only
+# runs on the default branch save one, so a branch starts from the default branch's build and never fills the
+# repo's cache space with its own. Before a save, tools/ci-prune.sh removes what this run's builds no longer use.
+name: build
+
+on:
+  push:
+    # Branches only. A tag push goes to release.yml, which uses this workflow's artifacts.
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every `run:` in bash with pipefail. Without a shell named, GitHub runs `bash -e`, where a command that fails before a
+# pipe (the prune into `tee`, say) does not fail its step, and the cache would then be saved anyway.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # 'true' on a run of the default branch (a push to it, or a run started by hand on it), else 'false'. Only such
+  # runs save caches; only a push to it attests the programs.
+  ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+jobs:
+  # The Linux game and its launcher, built as tools/linux-build.sh release builds them on a desktop: inside the
+  # sniper container, so they run on a Steam Deck and on ordinary desktop distributions. At the release's version
+  # and with the update feed of this repo (the launcher opens a newer release's page). release.yml packs the Linux
+  # zip from this job's folder.
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      # The update feed the game and launcher check, built in as text (tools/linux-build.sh passes it on).
+      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+    steps:
+      # The runner has 14 GB of disk for the container image (about 4 GB) and the build: remove preinstalled
+      # toolchains this job never uses, for room to spare.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      # The whole history, for tools/ci-mtimes.sh (see test.yml's test job).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The commit's short name (12 characters in every job, so the artifacts of one run carry the same one) and the
+      # release's version, from crates/mvs-version/Cargo.toml.
+      - name: Names
+        id: names
+        run: |
+          version=$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' crates/mvs-version/Cargo.toml)
+          [ -n "$version" ] || { echo "::error::no version in crates/mvs-version/Cargo.toml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # DXVK-native, as in test.yml's test job (the same cache).
+      - name: DXVK and container
+        id: dxvk
+        run: |
+          tag=$(sed -n 's/^DXVK_TAG=//p' tools/linux-build.sh)
+          commit=$(sed -n 's/^DXVK_COMMIT=//p' tools/linux-build.sh)
+          image=$(sed -n 's/^IMAGE=//p' tools/linux-build.sh)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::DXVK_COMMIT in tools/linux-build.sh is not a commit"; exit 1; }
+          [[ "$image" =~ @sha256:([0-9a-f]{64})$ ]] || { echo "::error::IMAGE in tools/linux-build.sh is not pinned by digest"; exit 1; }
+          {
+            echo "tag=$tag"
+            echo "commit=${commit:0:12}"
+            echo "image=${BASH_REMATCH[1]:0:12}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dxvk-cache
+        with:
+          path: |
+            target/linux-deps/dxvk
+            target/linux-deps/src/LICENSE
+          key: dxvk-${{ steps.dxvk.outputs.tag }}-${{ steps.dxvk.outputs.commit }}-sniper-${{ steps.dxvk.outputs.image }}
+      - name: Build DXVK-native
+        if: steps.dxvk-cache.outputs.cache-hit != 'true'
+        run: tools/linux-build.sh deps
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.dxvk-cache.outputs.cache-hit != 'true' && env.ON_DEFAULT_BRANCH == 'true'
+        with:
+          path: |
+            target/linux-deps/dxvk
+            target/linux-deps/src/LICENSE
+          key: ${{ steps.dxvk-cache.outputs.cache-primary-key }}
+
+      # The release build, kept between runs as test.yml's test job keeps its builds (see there), under a key of its
+      # own: linux-build.sh builds into target/linux-sniper in every mode, so the two jobs cache the same dir, each
+      # with what it builds.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: target-cache
+        with:
+          path: target/linux-sniper
+          key: >-
+            linux-target-${{ hashFiles('rust-toolchain.toml') }}-sniper-${{ steps.dxvk.outputs.image }}-dxvk-${{
+            steps.dxvk.outputs.commit }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: >-
+            linux-target-${{ hashFiles('rust-toolchain.toml') }}-sniper-${{ steps.dxvk.outputs.image }}-dxvk-${{
+            steps.dxvk.outputs.commit }}-
+      - name: Cached build's file times
+        run: |
+          tools/ci-mtimes.sh target/linux-sniper
+          mkdir -p "$RUNNER_TEMP/units"
+
+      # The same build `release` runs, first on its own: `release` lists no units, and the prune needs them. Its build
+      # then finds every unit up to date and only lays out the folder.
+      - name: Build the programs
+        id: units
+        run: >-
+          tools/linux-build.sh cargo build --release --locked -p mvs-app --bin mvs --bin mvs-launcher
+          --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/release.json"
+      # The container's image is pinned by digest in tools/linux-build.sh; the summary names the one this run used.
+      - name: Build container's image
+        run: |
+          engine=$(command -v podman || command -v docker)
+          image=$(sed -n 's/^IMAGE=//p' tools/linux-build.sh)
+          {
+            echo "### Build container"
+            echo
+            echo "$image"
+            echo
+            "$engine" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The release folder, in target/linux-release: "MVSC Launcher" at the top, the game and its libraries in game/,
+      # and game/linux-build.json (the version, both programs' SHA-256), which mvs-dist checks the programs against.
+      - name: Build the release folder
+        id: release
+        run: tools/linux-build.sh release
+      # Each program must report the release's version (mvs-version's): release.yml holds a tag to that version.
+      # The programs run in the container the build used, not on the runner: the SDL3 library in game/ comes from
+      # the Steam Runtime and loads the sound and window-system libraries (PulseAudio, ALSA, X11, Wayland) that a
+      # desktop has and this runner does not. The image is already here from the build, under the same engine.
+      - name: Check the versions
+        env:
+          version: ${{ steps.names.outputs.version }}
+        run: |
+          engine=$(command -v podman || command -v docker)
+          image=$(sed -n 's/^IMAGE=//p' tools/linux-build.sh)
+          # (in single quotes: the container's bash expands the script, $version included)
+          # shellcheck disable=SC2016
+          "$engine" run --rm --security-opt label=disable -v "$PWD/target/linux-release:/r:ro" \
+            -e version "$image" bash -euc '
+              check() {
+                line=$("$1" --version | head -n 1)
+                case "$line" in
+                  "$2 $version" | "$2 $version "*) echo "$line" ;;
+                  *) echo "$1 says \"$line\", not \"$2 $version\"" >&2; exit 1 ;;
+                esac
+              }
+              check "/r/MVSC Launcher" mvs-launcher
+              check "/r/game/MVS Classic" mvs'
+          for p in "MVSC Launcher" "game/MVS Classic"; do
+            grep -a -q -F "$MVS_UPDATE_FEED" "target/linux-release/$p" ||
+              { echo "::error::$p was not built with the feed $MVS_UPDATE_FEED"; exit 1; }
+          done
+          sha256sum "target/linux-release/MVSC Launcher" "target/linux-release/game/MVS Classic"
+      # Packed with tar first because GitHub's artifact upload drops Unix file permissions, and a player needs the
+      # two programs ("MVSC Launcher" and game/"MVS Classic") marked executable to start them; a .tar.gz keeps
+      # that mark.
+      - name: Pack the folder
+        id: pack
+        env:
+          version: ${{ steps.names.outputs.version }}
+          short: ${{ steps.names.outputs.short }}
+        run: |
+          file="target/MVS-Classic-$version-linux-$short.tar.gz"
+          tar -czf "$file" -C target/linux-release "MVSC Launcher" game
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvs-classic-${{ steps.names.outputs.short }}-game-linux
+          path: ${{ steps.pack.outputs.file }}
+          if-no-files-found: error
+      # Attests both programs (where they were built, from which commit, by this workflow), so anyone can check that
+      # the programs in a release came from this repo's code:
+      #   gh attestation verify "MVS Classic" --repo <owner>/<repo> \
+      #     --signer-workflow <owner>/<repo>/.github/workflows/build.yml --source-ref refs/heads/<default branch>
+      # On pushes to the default branch only: a branch's builds are tries, not candidates. One path per line; the
+      # spaces in the names need no quotes, since each line is read whole as one path.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        with:
+          subject-path: |
+            target/linux-release/MVSC Launcher
+            target/linux-release/game/MVS Classic
+
+      # Saved when both builds succeeded, whatever the checks after them said (see test.yml's test job).
+      - name: Prune the cached build
+        id: prune
+        if: >-
+          always() && env.ON_DEFAULT_BRANCH == 'true' && steps.units.outcome == 'success'
+          && steps.release.outcome == 'success' && steps.target-cache.outputs.cache-hit != 'true'
+        run: |
+          git rev-parse HEAD > target/linux-sniper/.ci-commit
+          tools/ci-prune.sh target/linux-sniper "$RUNNER_TEMP"/units/*.json | tee "$RUNNER_TEMP/prune.log"
+          { echo "### Cached build"; echo; grep -E ' is [^ ]+ (before|after);' "$RUNNER_TEMP/prune.log"; } \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.prune.outcome == 'success'
+        with:
+          path: target/linux-sniper
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+
+  # The Windows programs (mvs.exe, mvs-launcher.exe, mvs-relay.exe), built on Linux for Windows: Cargo compiles for
+  # the x86_64-pc-windows-msvc target, clang-cl compiles mvs-freetype's C, lld-link links, and xwin supplies the
+  # Windows headers and libraries Microsoft's compiler would. tools/windows-cross.sh puts those together. The builds
+  # are exactly mvs-dist's for a release, at the release's version and with the update feed of this repo.
+  windows:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      # xwin, pinned to a release and to its tarball's SHA-256. To move to a newer one, check it, then change both.
+      XWIN_VERSION: 0.10.0
+      XWIN_SHA256: d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
+      # The Windows SDK and C runtime xwin fetches, named rather than left to xwin's defaults, so the cache keys
+      # below name what is really in them.
+      XWIN_SDK: 10.0.22621
+      XWIN_CRT: 14.44.17.14
+      XWIN_ARCH: x86_64
+      # The C runtime linked into each program, as mvs-dist builds them, so a player needs no Visual C++
+      # Redistributable. Every cross step below shares it: a change of flags makes Cargo rebuild everything.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # The update feed the game and launcher check, built in as text: this repo's latest release.
+      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+    steps:
+      # The whole history, for tools/ci-mtimes.sh (see test.yml's test job).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Names
+        id: names
+        run: echo "short=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # LLVM's clang-cl, lld-link and llvm-lib, under those plain names.
+      - name: Install LLVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld llvm
+      - name: Preflight
+        id: llvm
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          for tool in clang-cl lld-link llvm-lib; do
+            command -v "$tool" > /dev/null || fail "$tool is not on PATH after installing clang, lld and llvm"
+          done
+          {
+            echo "### Toolchain"
+            echo
+            clang-cl --version | head -n 1
+            lld-link --version | head -n 1
+            # (llvm-lib has no --version: it is llvm-ar under another name, from the same package)
+            echo "llvm-lib: $(readlink -f "$(command -v llvm-lib)"), $(llvm-ar --version | grep 'LLVM version')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The compiler's version, for the cache key below: it compiles mvs-freetype's C, which Cargo does not see
+          # (a cache key allows no comma, and nothing but this).
+          clang=$(clang-cl --version | sed -n '1s/.*clang version \([0-9][0-9A-Za-z.+~-]*\).*/\1/p')
+          [ -n "$clang" ] || fail "no version in clang-cl's --version"
+          echo "clang=$clang" >> "$GITHUB_OUTPUT"
+      # The compiler rust-toolchain.toml names (rustup reads the file), and the Windows target, which the file does
+      # not list.
+      - name: Rust
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Install xwin
+        run: |
+          set -euo pipefail
+          name="xwin-$XWIN_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/Jake-Shadle/xwin/releases/download/$XWIN_VERSION/$name.tar.gz"
+          # Checked before anything in it runs.
+          echo "$XWIN_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "$RUNNER_TEMP/$name/xwin" "$HOME/.local/bin/xwin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/xwin" --version
+      # The splat: the Windows SDK's and C runtime's headers and libraries, laid out where tools/windows-cross.sh
+      # looks. Cached under a key naming everything that decides its contents; made only when that cache is missing.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: splat-cache
+        with:
+          path: ~/.cache/xwin/splat
+          key: xwin-${{ env.XWIN_VERSION }}-sdk-${{ env.XWIN_SDK }}-crt-${{ env.XWIN_CRT }}-${{ env.XWIN_ARCH }}
+      # --accept-license accepts Microsoft's license terms for the SDK and C runtime, which xwin downloads. The
+      # maintainer has already accepted them, for these same files, by building the game on Windows with Visual
+      # Studio; a runner has no one to ask.
+      - name: Make the splat
+        if: steps.splat-cache.outputs.cache-hit != 'true'
+        run: >-
+          xwin --accept-license --arch "$XWIN_ARCH" --sdk-version "$XWIN_SDK" --crt-version "$XWIN_CRT"
+          splat --output ~/.cache/xwin/splat
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.splat-cache.outputs.cache-hit != 'true' && env.ON_DEFAULT_BRANCH == 'true'
+        with:
+          path: ~/.cache/xwin/splat
+          key: ${{ steps.splat-cache.outputs.cache-primary-key }}
+
+      # The builds, kept between runs as test.yml's test job keeps its builds (see there). Cargo does not see the splat
+      # or the C compiler, so the key names xwin's, the SDK's, the C runtime's and clang's versions.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: target-cache
+        with:
+          path: target/xwin
+          key: >-
+            windows-target-${{ hashFiles('rust-toolchain.toml') }}-xwin-${{ env.XWIN_VERSION }}-sdk-${{
+            env.XWIN_SDK }}-crt-${{ env.XWIN_CRT }}-clang-${{ steps.llvm.outputs.clang }}-${{
+            hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: >-
+            windows-target-${{ hashFiles('rust-toolchain.toml') }}-xwin-${{ env.XWIN_VERSION }}-sdk-${{
+            env.XWIN_SDK }}-crt-${{ env.XWIN_CRT }}-clang-${{ steps.llvm.outputs.clang }}-
+      - name: Cached build's file times
+        run: |
+          tools/ci-mtimes.sh target/xwin
+          mkdir -p "$RUNNER_TEMP/units"
+
+      # Clippy for Windows: code behind cfg(windows) is checked only here. Any warning is an error.
+      - name: Clippy
+        id: clippy
+        run: >-
+          tools/windows-cross.sh clippy --release --locked --workspace --all-targets --message-format=json-render-diagnostics
+          -- -D warnings > "$RUNNER_TEMP/units/clippy.json"
+      # One package a build, as mvs-dist builds them (crates/mvs-dist/src/pack.rs, build_command).
+      - name: Build the game and launcher
+        id: game
+        run: >-
+          tools/windows-cross.sh build --release --locked -p mvs-app --bin mvs --bin mvs-launcher
+          --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/game.json"
+      - name: Build the relay
+        id: relay
+        run: >-
+          tools/windows-cross.sh build --release --locked -p mvs-relay-server --bin mvs-relay
+          --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/relay.json"
+      # Each program is there and is a Windows program (it starts with "MZ"), and the game and the launcher hold the
+      # feed's URL as text. mvs-dist refuses programs without it when it packs the tag's release, and a release
+      # cannot rebuild them, so a program built without the feed is stopped here, at the push.
+      - name: Check the programs
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          dir=target/xwin/x86_64-pc-windows-msvc/release
+          for p in mvs mvs-launcher mvs-relay; do
+            [ -f "$dir/$p.exe" ] || fail "$dir/$p.exe was not built"
+            [ "$(head -c 2 "$dir/$p.exe")" = MZ ] || fail "$dir/$p.exe is not a Windows program"
+          done
+          for p in mvs mvs-launcher; do
+            grep -a -q -F "$MVS_UPDATE_FEED" "$dir/$p.exe" || fail "$dir/$p.exe was not built with the feed $MVS_UPDATE_FEED"
+          done
+          sha256sum "$dir/mvs.exe" "$dir/mvs-launcher.exe" "$dir/mvs-relay.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvs-classic-${{ steps.names.outputs.short }}-windows
+          path: |
+            target/xwin/x86_64-pc-windows-msvc/release/mvs.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-launcher.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-relay.exe
+          if-no-files-found: error
+      # On pushes to the default branch only (see the linux job).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        with:
+          subject-path: |
+            target/xwin/x86_64-pc-windows-msvc/release/mvs.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-launcher.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-relay.exe
+
+      # Saved when all three builds succeeded (see test.yml's test job).
+      - name: Prune the cached build
+        id: prune
+        if: >-
+          always() && env.ON_DEFAULT_BRANCH == 'true' && steps.clippy.outcome == 'success'
+          && steps.game.outcome == 'success' && steps.relay.outcome == 'success'
+          && steps.target-cache.outputs.cache-hit != 'true'
+        run: |
+          git rev-parse HEAD > target/xwin/.ci-commit
+          tools/ci-prune.sh target/xwin "$RUNNER_TEMP"/units/*.json | tee "$RUNNER_TEMP/prune.log"
+          { echo "### Cached build"; echo; grep -E ' is [^ ]+ (before|after);' "$RUNNER_TEMP/prune.log"; } \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.prune.outcome == 'success'
+        with:
+          path: target/xwin
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+
+  # The relay for Linux servers, and mvs-dist (the program release.yml packs a release with), on the runner itself.
+  tools:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # The whole history, for tools/ci-mtimes.sh (see test.yml's test job).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Names
+        id: names
+        run: |
+          version=$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' crates/mvs-version/Cargo.toml)
+          [ -n "$version" ] || { echo "::error::no version in crates/mvs-version/Cargo.toml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+      # The compiler rust-toolchain.toml names, and the musl target the relay is built for.
+      - name: Rust
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+
+      # Both builds, kept between runs as test.yml's test job keeps its builds (see there).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: target-cache
+        with:
+          path: target
+          key: tools-target-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: tools-target-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cached build's file times
+        run: |
+          tools/ci-mtimes.sh target
+          mkdir -p "$RUNNER_TEMP/units"
+
+      # One static file, as tools/relay-linux.ps1 builds it: musl, linked by rust-lld, no debug info, stripped. It
+      # runs on any Linux server, whatever its C library.
+      - name: Build the relay
+        id: relay
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: >-
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p mvs-relay-server
+          --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/relay.json"
+      # The relay must report the release's version (mvs-version's): release.yml holds a tag to that version.
+      - name: Check the relay's version
+        env:
+          version: ${{ steps.names.outputs.version }}
+        run: |
+          relay=target/x86_64-unknown-linux-musl/release/mvs-relay
+          line=$("$relay" --version | head -n 1)
+          case "$line" in
+            "mvs-relay $version" | "mvs-relay $version "*) echo "$line" ;;
+            *) echo "mvs-relay says \"$line\", not \"mvs-relay $version\"" >&2; exit 1 ;;
+          esac
+          sha256sum "$relay"
+      # The packer runs on this same runner image in release.yml.
+      - name: Build mvs-dist
+        id: dist
+        run: >-
+          cargo build --release --locked -p mvs-dist --message-format=json-render-diagnostics
+          > "$RUNNER_TEMP/units/dist.json"
+      # (GitHub's artifact upload drops the "executable" mark; release.yml sets it again on mvs-dist.)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvs-classic-${{ steps.names.outputs.short }}-relay-linux
+          path: target/x86_64-unknown-linux-musl/release/mvs-relay
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvs-classic-${{ steps.names.outputs.short }}-mvs-dist
+          path: target/release/mvs-dist
+          if-no-files-found: error
+      # On pushes to the default branch only (see the linux job). mvs-dist is not attested: it ships in no release.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'push' && env.ON_DEFAULT_BRANCH == 'true'
+        with:
+          subject-path: target/x86_64-unknown-linux-musl/release/mvs-relay
+
+      # Saved when both builds succeeded (see test.yml's test job).
+      - name: Prune the cached build
+        id: prune
+        if: >-
+          always() && env.ON_DEFAULT_BRANCH == 'true' && steps.relay.outcome == 'success'
+          && steps.dist.outcome == 'success' && steps.target-cache.outputs.cache-hit != 'true'
+        run: |
+          git rev-parse HEAD > target/.ci-commit
+          tools/ci-prune.sh target "$RUNNER_TEMP"/units/*.json | tee "$RUNNER_TEMP/prune.log"
+          { echo "### Cached build"; echo; grep -E ' is [^ ]+ (before|after);' "$RUNNER_TEMP/prune.log"; } \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.prune.outcome == 'success'
+        with:
+          path: target
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
