@@ -722,11 +722,12 @@ pub const REBUILD_TITLE: &str = "Rebuild the game?";
 pub const REBUILD_ASK: &str = "MVS Classic + builds the game again from your Open Beta. This takes several minutes, and PLAY waits until it is done.";
 pub const REBUILD_GO: &str = "Rebuild";
 pub const NOT_SET_UP: &str = "NOT SET UP";
-pub const STANDARD_MISSING: &str = "Standard is not set up yet";
-pub const STANDARD_NO_PROGRAM: &str = "The official game is not in the standard folder.";
-pub const STANDARD_NO_STORE: &str = "The official game has no game files of its own yet.";
-pub const STANDARD_MODDED_STORE: &str = "Its game files hold modded characters, which it cannot use.";
-pub const STANDARD_DETAIL: &str = "The official game: you meet everyone who plays it.";
+/// (the fork's own) Classic's line under "Ready to play": the same game, its mods and added characters off.
+pub const STANDARD_DETAIL: &str = "Your mods are off: the game as it was released";
+/// (the fork's own) Classic's line while the store still holds the mods: PLAY takes them out first.
+pub const STANDARD_PENDING: &str = "Your mods come out when you press PLAY";
+/// (the fork's own) The log's line as Classic takes the mods out.
+pub const TAKING_MODS_OUT: &str = "Taking the mods out for Classic";
 pub fn mode_not_saved(e: &str) -> String {
     format!("The choice of game could not be saved: {e}")
 }

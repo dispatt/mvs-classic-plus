@@ -234,7 +234,7 @@ fn brand(c: &mut Canvas, step: u32) {
         let (done, cur) = (n < step, n == step);
         let centre = [x + 14.0, y + 14.0];
         if k < 2 {
-            let col = if done { rgba(99, 214, 160, 0.7) } else { rgba(255, 255, 255, 0.35) };
+            let col = if done { rgba(55, 55, 55, 0.7) } else { rgba(255, 255, 255, 0.35) };
             c.solid([x + 13.0, y + 32.0, 2.0, li + 20.0 - 36.0], col, 1.0);
         }
         if cur {
@@ -745,7 +745,7 @@ fn relay_box(
             c.hline(x + 1.0, ry, wd - 2.0, LINE);
         }
         if r.on {
-            c.solid([row[0], ry + 1.0, row[2], ROW_H - 2.0], rgba(99, 214, 160, 0.09), 5.0);
+            c.solid([row[0], ry + 1.0, row[2], ROW_H - 2.0], rgba(55, 55, 55, 0.09), 5.0);
         } else if hover {
             c.solid([row[0], ry + 1.0, row[2], ROW_H - 2.0], rgba(0, 0, 0, 0.06), 5.0);
         }
@@ -956,16 +956,16 @@ fn beta(c: &mut Canvas, m: &Model, st: &mut PageState, r: [f32; 4], out: &mut Ve
                     }
                     let hover = s.usable && c.hover(row);
                     let (bg, border) = if chosen {
-                        (rgba(63, 224, 138, 0.08), rgba(63, 224, 138, 0.35))
+                        (rgba(55, 55, 55, 0.08), rgba(55, 55, 55, 0.35))
                     } else if hover {
-                        (rgba(0, 0, 0, 0.03), rgba(63, 224, 138, 0.3))
+                        (rgba(0, 0, 0, 0.03), rgba(55, 55, 55, 0.3))
                     } else {
                         (rgba(0, 0, 0, 0.03), LINE)
                     };
                     c.framed(row, Fill::Solid(bg), 1.0, border, RADIUS);
                     let ic = [r[0] + 15.0, y + (h - 38.0) * 0.5, 38.0, 38.0];
                     let (ibg, icol) =
-                        if s.usable { (rgba(63, 224, 138, 0.18), GOOD) } else { (rgba(0, 0, 0, 0.06), FAINT) };
+                        if s.usable { (rgba(55, 55, 55, 0.18), GOOD) } else { (rgba(0, 0, 0, 0.06), FAINT) };
                     c.solid(ic, ibg, RADIUS);
                     icon(c, ic[0] + 9.0, ic[1] + 9.0, 20.0, 2.4, icol, if s.usable { ICON_OK } else { ICON_NO });
                     let tx = ic[0] + 38.0 + 14.0;
@@ -1372,14 +1372,126 @@ fn rebuild_ask(c: &mut Canvas, st: &mut PageState, out: &mut Vec<Action>) {
 
 fn home(c: &mut Canvas, m: &Model, st: &mut PageState, stars: &[Star], out: &mut Vec<Action>) {
     let _ = stars;
-    // (the fork's own) the design's background of the mode; an `art` folder's picture still takes its place
-    let full = [0.0, 0.0, c.size[0], c.size[1]];
-    let look = Look::of(m);
-    if !c.picture(super::Art::home(m.home.mode).slot(), full, 0.0, 1.0, 1.0, None)
-        && !c.picture(HOME_ART + look.back.png, full, 0.0, 1.0, 1.0, None)
+    // (the fork's own) a mode switch slides the page out and the other mode's in: Classic to Classic + to the left,
+    // back to the right; nothing on either takes the pointer until it ends. The page left keeps its own Home as it
+    // was drawn last (its PLAY and lines), not the new mode's.
+    let now = m.home.mode;
+    if let Some((was, home)) = &st.shown
+        && *was != now
     {
-        sky::plain(c);
+        st.slide = (!st.mods).then(|| (home.clone(), c.t));
+        st.shown = Some((now, m.home.clone()));
     }
+    let Some((from, at)) = st.slide.clone() else {
+        st.shown = Some((now, m.home.clone()));
+        return home_page(c, m, st, out);
+    };
+    let t = (c.t - at) as f32;
+    if t >= SLIDE_SECONDS || st.mods {
+        st.slide = None;
+        st.shown = Some((now, m.home.clone()));
+        return home_page(c, m, st, out);
+    }
+    let dir = if now == Mode::Modded { -1.0 } else { 1.0 };
+    let (pointer, blocked) = (c.pointer, c.blocked);
+    c.pointer = Pointer { at: None, down: false, click: false, wheel: 0.0 };
+    c.blocked = true;
+    let mut left = m.clone();
+    left.home = from;
+    // the two backgrounds side by side, then each page's parts over both, the arriving page's last
+    let w = c.size[0];
+    let e = ease_in_out(t / SLIDE_BACK);
+    c.shift = [dir * e * w, 0.0];
+    home_back(c, &left);
+    c.shift = [dir * (e - 1.0) * w, 0.0];
+    home_back(c, m);
+    for (page, arriving) in [(&left, false), (m, true)] {
+        st.layers = Some(Layers { t, dir, arriving });
+        home_parts(c, page, st, &mut Vec::new());
+    }
+    st.layers = None;
+    c.shift = [0.0; 2];
+    c.xf = None;
+    c.clip(None);
+    (c.pointer, c.blocked) = (pointer, blocked);
+}
+
+/// (the fork's own) Home's mode slide, in seconds: all of it, and the backgrounds' part of it.
+const SLIDE_SECONDS: f32 = 1.05;
+const SLIDE_BACK: f32 = 0.8;
+/// When each of a page's parts (`Part`) starts to go, after the one before it, and how long its way takes; the
+/// arriving page's parts start after `SLIDE_ARRIVE`.
+const SLIDE_STAGGER: f32 = 0.06;
+const SLIDE_LEAVE: f32 = 0.42;
+const SLIDE_ARRIVE: f32 = 0.3;
+const SLIDE_LAND: f32 = 0.55;
+/// The fighter's lean on its way, at its most (radians).
+const SLIDE_LEAN: f32 = 0.14;
+
+/// (the fork's own) Where a slide is, for the page drawn now: the time since it started, its way (-1 to the left),
+/// and whether this page is the one arriving.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Layers {
+    t: f32,
+    dir: f32,
+    arriving: bool,
+}
+
+/// (the fork's own) Home's parts that move on their own in a slide, in the order they go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Title,
+    Fighter,
+    Play,
+    Notes,
+}
+
+/// (the fork's own) The shift (and the fighter's lean) of `part` in the slide going on, set on the canvas; none
+/// outside one. `pivot`: the point the fighter leans about.
+fn layer(c: &mut Canvas, st: &PageState, part: Part, pivot: [f32; 2]) {
+    c.xf = None;
+    let Some(l) = st.layers else {
+        c.shift = [0.0; 2];
+        return;
+    };
+    let w = c.size[0];
+    let k = part as usize as f32;
+    let (x, q) = if l.arriving {
+        let q = ((l.t - SLIDE_ARRIVE - k * SLIDE_STAGGER) / SLIDE_LAND).clamp(0.0, 1.0);
+        (-l.dir * w * (1.0 - ease_out_back(q)), q)
+    } else {
+        let q = ((l.t - k * SLIDE_STAGGER) / SLIDE_LEAVE).clamp(0.0, 1.0);
+        (l.dir * w * 1.2 * ease_in_back(q), q)
+    };
+    c.shift = [x, 0.0];
+    if part == Part::Fighter {
+        // (leaning into its way, most in the middle of it)
+        let a = l.dir * SLIDE_LEAN * (PI * q).sin();
+        let (s, co) = a.sin_cos();
+        c.xf = Some(([co, -s, s, co], pivot));
+    }
+}
+
+fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
+}
+
+/// Going back a little before it goes (CSS easeInBack).
+fn ease_in_back(t: f32) -> f32 {
+    let (c1, c3) = (1.70158, 2.70158);
+    c3 * t * t * t - c1 * t * t
+}
+
+/// Past its place a little before it settles (CSS easeOutBack).
+fn ease_out_back(t: f32) -> f32 {
+    let (c1, c3) = (1.70158, 2.70158);
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+/// Home in its mode: the background, then the logo, PLAY and the rest (or the Mods page in their place).
+fn home_page(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<Action>) {
+    home_back(c, m);
     // (the fork's own) the Mods page stands in the screen's place, under the buttons at the top
     if !st.mods {
         home_parts(c, m, st, out);
@@ -1393,7 +1505,6 @@ fn home(c: &mut Canvas, m: &Model, st: &mut PageState, stars: &[Star], out: &mut
 struct Look {
     back: Baked,
     fighter: Baked,
-    plus_glyph: Baked,
     /// Classic +'s + after CLASSIC.
     mark: Option<Baked>,
     /// PLAY!'s words and the more button's dots.
@@ -1408,7 +1519,6 @@ impl Look {
             Mode::Standard => Look {
                 back: art::BACK_CLASSIC,
                 fighter: art::FIGHTER_CLASSIC,
-                plus_glyph: art::MODE_PLUS_CLASSIC,
                 mark: None,
                 ink: DESIGN_INK,
                 bar: [hex(0x6b6b6b, 1.0), DESIGN_INK],
@@ -1416,7 +1526,6 @@ impl Look {
             Mode::Modded => Look {
                 back: art::BACK_PLUS,
                 fighter: art::FIGHTER_PLUS,
-                plus_glyph: art::MODE_PLUS_PLUS,
                 mark: Some(art::MARK_PLUS),
                 ink: DESIGN_ORANGE,
                 bar: [hex(0xffb070, 1.0), hex(0xff2a12, 1.0)],
@@ -1430,6 +1539,9 @@ const DESIGN_INK: Rgba = hex(0x373737, 1.0);
 const DESIGN_ORANGE: Rgba = hex(0xf29758, 1.0);
 /// The design's light face (PLAY!'s, the small buttons').
 const DESIGN_FACE: Rgba = hex(0xf9f7f3, 1.0);
+
+/// (the fork's own) The side of the mode button's two-arrows icon, page pixels.
+const MODE_ICON_SIDE: f32 = 36.0;
 
 /// (the fork's own) The painter's slot of a baked picture.
 const HOME_ART: u32 = super::HOME_ART;
@@ -1455,12 +1567,27 @@ fn on_line(c: &mut Canvas, f: Face, px: f32, x: f32, base: f32, text: &str, col:
     c.text_with(f, px, 0.0, x, base - a, a + d, text, Fill::Solid(col), None, opacity)
 }
 
-/// Home's logo, banners, PLAY and patch notes.
+/// (the fork's own) Home's background in its mode: the design's; an `art` folder's picture still takes its place.
+fn home_back(c: &mut Canvas, m: &Model) {
+    let full = [0.0, 0.0, c.size[0], c.size[1]];
+    let look = Look::of(m);
+    if !c.picture(super::Art::home(m.home.mode).slot(), full, 0.0, 1.0, 1.0, None)
+        && !c.picture(HOME_ART + look.back.png, full, 0.0, 1.0, 1.0, None)
+    {
+        sky::plain(c);
+    }
+}
+
+/// Home's logo, banners, PLAY and patch notes (each part where a mode slide has it, `layer`).
 fn home_parts(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<Action>) {
     let look = Look::of(m);
     // (the fork's own) the fighter at the right, under PLAY
-    baked(c, &look.fighter, corner(c), false);
+    let at = corner(c);
+    let f = look.fighter.r#box;
+    layer(c, st, Part::Fighter, [f[0] + at[0] + f[2] * 0.5, f[1] + at[1] + f[3]]);
+    baked(c, &look.fighter, at, false);
     // (the fork's own) a problem's line stands right of the logo, no wider than the room there
+    layer(c, st, Part::Title, [0.0; 2]);
     let left = title(c, &look, m.home.mode) + 28.0;
     let room = (c.size[0] - left - 24.0).min(640.0);
     let h = &m.home;
@@ -1473,8 +1600,12 @@ fn home_parts(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<Actio
     {
         out.push(Action::PlayWithoutMods);
     }
+    layer(c, st, Part::Play, [0.0; 2]);
     play_zone(c, m, st, &look, out);
+    layer(c, st, Part::Notes, [0.0; 2]);
     patch_notes::cards(c, m, st);
+    c.shift = [0.0; 2];
+    c.xf = None;
 }
 
 /// The Mods and settings buttons at the top right.
@@ -1665,7 +1796,7 @@ fn play_zone(c: &mut Canvas, m: &Model, st: &mut PageState, look: &Look, out: &m
         HomeState::Updating => (w::UPDATING, DESIGN_INK, 0.55),
         HomeState::Problem => (w::FIX_IT, hex(0xb42318, 1.0), 1.0),
         HomeState::Unavailable => (w::NOT_SET_UP, DESIGN_INK, 0.55),
-        HomeState::Running => (w::RUNNING, hex(0x166534, 1.0), 1.0),
+        HomeState::Running => (w::RUNNING, GOOD, 1.0),
     };
     // (the design's 78 px TT Bluescreens ExtraBold Italic, centred on the face; a longer word made smaller to fit;
     // drawn at 79.5, as FreeType's hinting draws its 78 a little narrower than the design's)
@@ -1697,9 +1828,18 @@ fn play_zone(c: &mut Canvas, m: &Model, st: &mut PageState, look: &Look, out: &m
     baked(c, &art::MODE_LEDGE, right, true);
     baked(c, &art::MODE_BASE, at, false);
     baked(c, &art::MODE_FACE, at, false);
-    let glyph = [look.plus_glyph.r#box[0] + at[0], look.plus_glyph.r#box[1] + at[1]];
-    let g = look.plus_glyph;
-    c.baked(HOME_ART + g.png, [glyph[0], glyph[1], g.r#box[2], g.r#box[3]], if busy { 0.45 } else { 1.0 }, false);
+    // (the game's two-arrows icon, the main menu's background switch's, in the look's ink where the design had
+    // its +; before the game is built, two arrows drawn alike)
+    let g = art::MODE_PLUS_CLASSIC.r#box;
+    let centre = [g[0] + g[2] * 0.5 + at[0], g[1] + g[3] * 0.5 + at[1]];
+    let opacity = if busy { 0.45 } else { 1.0 };
+    let swap = [centre[0] - MODE_ICON_SIDE * 0.5, centre[1] - MODE_ICON_SIDE * 0.5, MODE_ICON_SIDE, MODE_ICON_SIDE];
+    if !c.tinted(super::MODE_ICON, swap, look.ink, opacity, false) {
+        let ink = [look.ink[0], look.ink[1], look.ink[2], look.ink[3] * opacity];
+        let [x, y] = centre;
+        c.path(&[[x - 10.0, y - 5.0], [x + 10.0, y - 5.0], [x + 5.0, y - 10.0]], 3.0, ink);
+        c.path(&[[x + 10.0, y + 5.0], [x - 10.0, y + 5.0], [x - 5.0, y + 10.0]], 3.0, ink);
+    }
     if free && !c.blocked && c.clicked(mode_r) {
         out.push(Action::SetMode(match h.mode {
             Mode::Standard => Mode::Modded,

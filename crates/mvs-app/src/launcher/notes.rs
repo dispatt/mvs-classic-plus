@@ -1,13 +1,13 @@
 //! (the port's own) The launcher's patch notes: the text of the repository's releases, the same a release's page
-//! on GitHub shows. The GitHub API's list of releases beside the update feed is read off the frame's thread when
-//! the launcher opens and kept in the data folder (`patch-notes.json`), so the next start shows the notes at once
-//! and a start with no network still shows them. A build without an update feed asks nothing and shows what it
-//! kept.
+//! on GitHub shows. The GitHub API's list of releases is read off the frame's thread when the launcher opens and
+//! kept in the data folder (`patch-notes.json`), so the next start shows the notes at once and a start with no
+//! network still shows them. (the fork's own) The releases are the original MVS Classic's
+//! (`ORIGINAL_NOTES`), in every build.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use mvs_release::{NOTES_KEPT, ReleaseNotes, newer, notes_feed, notes_from_github, parse_version};
+use mvs_release::{NOTES_KEPT, ReleaseNotes, newer, notes_from_github, parse_version};
 use mvs_ui::launcher::notes::{self as ui, NoteAge, PatchNote};
 use mvs_ui::launcher::words as w;
 
@@ -22,10 +22,13 @@ pub const FEED_ENV: &str = "MVS_NOTES_FEED";
 /// The list's answer is a few KB a release: one that answers more is not it.
 const LIST_MAX: usize = 1024 * 1024;
 
-/// Where the releases' list is read: beside this build's update feed, or where a developer's run says. None:
-/// never read.
+/// (the fork's own) The releases whose notes the launcher shows: the original MVS Classic's (the user's
+/// choice; the fork's own repository is not read for them), whatever this build's update feed is.
+pub const ORIGINAL_NOTES: &str = "https://api.github.com/repos/Toxcious/mvs-classic/releases?per_page=10";
+
+/// Where the releases' list is read: the original project's (`ORIGINAL_NOTES`), or where a developer's run says.
 pub fn feed() -> Option<String> {
-    std::env::var(FEED_ENV).ok().filter(|f| !f.is_empty()).or_else(|| mvs_release::FEED.and_then(notes_feed))
+    std::env::var(FEED_ENV).ok().filter(|f| !f.is_empty()).or_else(|| Some(ORIGINAL_NOTES.to_owned()))
 }
 
 /// The list kept in `data` (none, or one that does not read: empty).
@@ -75,8 +78,10 @@ pub fn fetch(url: String, data: PathBuf) -> Option<Receiver<Result<Vec<ReleaseNo
     std::thread::Builder::new().name("patch notes".into()).spawn(run).ok().map(|_| rx)
 }
 
-/// The launcher's notes of `list` (the latest first) for a build of `version`.
+/// The launcher's notes of `list` (the latest first) for a build of `version`. (the fork's own) A fork's version
+/// (`0.3.1-plus.1`) is the original's it is built on (`0.3.1`) here: the notes are the original's.
 pub fn model(list: &[ReleaseNotes], version: &str) -> Vec<PatchNote> {
+    let version = version.split_once('-').map_or(version, |(base, _)| base);
     let releases: Vec<([u32; 3], Option<usize>)> =
         list.iter().map(|n| (parse_version(&n.version).unwrap_or_default(), ui::named_picture(&n.body))).collect();
     list.iter()
@@ -115,6 +120,9 @@ mod tests {
         ];
         let m = model(&list, "0.1.9");
         assert_eq!(m.iter().map(|n| n.age).collect::<Vec<_>>(), [NoteAge::New, NoteAge::Current, NoteAge::Old]);
+        // (the fork's version reads as the original's it is built on)
+        let fork = model(&list, "0.1.9-plus.1");
+        assert_eq!(fork.iter().map(|n| n.age).collect::<Vec<_>>(), [NoteAge::New, NoteAge::Current, NoteAge::Old]);
         assert_eq!(m[0].title, "MVS Classic 0.2.0");
         assert_eq!(m[0].date, w::note_day(2026, 3, 5));
         assert_eq!(m[0].blocks.len(), 2);

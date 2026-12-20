@@ -267,6 +267,9 @@ float4 MainPS(V v) : SV_Target {
         }
         // (an sRGB picture samples linear: encoded again, the page blends encoded values)
         if (s.p.x > 0) c.rgb = c.rgb <= 0.0031308 ? c.rgb * 12.92 : 1.055 * pow(abs(c.rgb), 1 / 2.4) - 0.055;
+        // (the fork's own) a picture with a fill is a mask: its shape in the fill's colour
+        float4 tint = fill_color(s, p);
+        if (tint.a > 0) c.rgb = tint.rgb;
         float k = smoothstep(s.fade.x, s.fade.y, uv.x) * (1 - smoothstep(s.fade.z, s.fade.w, uv.y));
         c.a *= k * saturate(1 - rect_sdf(p, s.rect, s.misc.x));
     } else if (s.misc.w == 3) {

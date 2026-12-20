@@ -133,10 +133,9 @@ pub struct Launcher {
     /// The paks the last apply that ended well was built from, and the ones of the apply going on (file, size,
     /// time): Play starts the game on a layer built from the paks as they are now even when the state still calls it
     /// stale (a mod whose files all failed), so Play never applies in a loop; any change since applies again.
-    mods_built: Option<mods::Stamp>,
-    mods_applying: Option<mods::Stamp>,
+    mods_built: Option<(Mode, mods::Stamp)>,
+    mods_applying: Option<(Mode, mods::Stamp)>,
     /// (the fork's own) The official game as last looked for, and the custom fighters the fork's store holds.
-    standard: std::result::Result<standard::Standard, standard::Missing>,
     characters: Vec<&'static str>,
 }
 
@@ -222,13 +221,11 @@ impl Launcher {
             mods: mods::Mods::new(&host.data),
             mods_built: None,
             mods_applying: None,
-            standard: Err(standard::Missing::Program),
             characters: Vec::new(),
         };
         l.online.saved = crate::online::saved_relays::SavedRelays::read(&host.data);
         l.load_art(host);
         l.m.home.mode = standard::mode(&host.data);
-        l.look_for_standard(host);
         host.window.accept_drops();
         l.mods.read_report(&Self::store(host));
         l.log(w::LAUNCHER_OPENED, Tone::Plain, w::EM_STARTED);
@@ -277,7 +274,7 @@ impl Launcher {
         }
     }
 
-    /// (the fork's own) The launcher's release folder: `standard` and `art` are in it.
+    /// (the fork's own) The launcher's release folder: the `art` folder is in it.
     fn app_dir() -> PathBuf {
         let exe = std::env::current_exe().unwrap_or_default();
         exe.parent().map(mvs_release::app_root).unwrap_or_default()
@@ -305,8 +302,14 @@ impl Launcher {
         }
     }
 
-    fn look_for_standard(&mut self, host: &Host) {
-        self.standard = standard::find(&Self::app_dir(), &Self::root(host), &host.game);
+    /// (the fork's own) The mod layer the mode plays: Classic + the mods and packages on, Classic none (the game as
+    /// it was released: the same program and store, its mods and added characters taken out).
+    fn wanted(&self) -> (Vec<PathBuf>, Vec<String>, Vec<(PathBuf, String)>) {
+        if self.m.home.mode == Mode::Standard {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let (paks, names) = self.mods.paks();
+        (paks, names, self.mods.active_packages())
     }
 
     fn root(host: &Host) -> PathBuf {
@@ -321,8 +324,8 @@ impl Launcher {
     fn request(&self, host: &Host) -> ImportRequest {
         ImportRequest {
             data_root: Self::root(host),
-            mods: self.mods.paks().0,
-            packages: self.mods.active_packages(),
+            mods: self.wanted().0,
+            packages: self.wanted().2,
             ..Default::default()
         }
     }
@@ -344,8 +347,9 @@ impl Launcher {
         // (`--store`: a store imported already, played as it is: setup holds and every kind is current)
         if let Some(store) = &host.store {
             // (its layer against the mods on, as the state op answers it for the data root's store)
-            let mods_stale = !mvs_import::mods::packages_current(store, &self.mods.active_packages())
-                || !mvs_import::mods::mods_current(store, &self.mods.paks().0);
+            let (paks, _, packages) = self.wanted();
+            let mods_stale =
+                !mvs_import::mods::packages_current(store, &packages) || !mvs_import::mods::mods_current(store, &paks);
             self.mods.answered(self.mods.changes());
             self.state = Some(ImportState { setup: true, current: true, mods_stale, ..Default::default() });
             self.facts(host);
@@ -719,7 +723,6 @@ impl Launcher {
         let mods_pending = self.mods_pending(host);
         let available = self.update.available().map(str::to_owned);
         let running = self.game.is_some();
-        let missing = self.standard.as_ref().err().copied();
         let h = &mut self.m.home;
         let standard = h.mode == Mode::Standard;
         h.state = if running {
@@ -728,8 +731,6 @@ impl Launcher {
             HomeState::Rebuild
         } else if self.updating {
             HomeState::Updating
-        } else if standard && available.is_none() {
-            if missing.is_some() { HomeState::Unavailable } else { HomeState::Ready }
         } else if !s.setup {
             HomeState::Problem
         } else if available.is_some() {
@@ -743,23 +744,21 @@ impl Launcher {
         h.progress_label = w::downloading(&version);
         let stale = !s.stale.is_empty() || s.new_build;
         h.status = match h.state {
-            HomeState::Ready if standard => (Tone::Plain, w::READY_TO_PLAY.into(), w::STANDARD_DETAIL.into()),
-            HomeState::Unavailable => {
-                let why = match missing {
-                    Some(standard::Missing::Store) => w::STANDARD_NO_STORE,
-                    Some(standard::Missing::Modded) => w::STANDARD_MODDED_STORE,
-                    _ => w::STANDARD_NO_PROGRAM,
-                };
-                (Tone::Warn, w::STANDARD_MISSING.into(), why.into())
-            }
+            HomeState::Unavailable => (Tone::Warn, w::NOT_READY.into(), String::new()),
             HomeState::Ready if stale => (
                 Tone::Warn,
                 w::READY.into(),
                 if s.new_build { w::REBUILT_FIRST.into() } else { w::parts_rebuilt_first(s.stale.len()) },
             ),
             // Deviation: no version after "Ready to play" (launcher.ts's status line).
+            HomeState::Ready if mods_pending && standard && self.update_note.is_empty() => {
+                (Tone::Plain, w::READY_TO_PLAY.into(), w::STANDARD_PENDING.into())
+            }
             HomeState::Ready if mods_pending && self.update_note.is_empty() => {
                 (Tone::Plain, w::READY_TO_PLAY.into(), w::MODS_PENDING.into())
+            }
+            HomeState::Ready if standard && self.update_note.is_empty() => {
+                (Tone::Plain, w::READY_TO_PLAY.into(), w::STANDARD_DETAIL.into())
             }
             // (the fork's own) Modded says what it is, as Standard does, unless an update note has the line
             HomeState::Ready if self.update_note.is_empty() => {
@@ -784,8 +783,8 @@ impl Launcher {
         self.load_game_fonts(host);
     }
 
-    /// (the fork's own) The design's faces from the game's own fonts once the store is built (read once: a store
-    /// without them keeps the bundled stand-ins).
+    /// (the fork's own) The design's faces from the game's own fonts and the mode button's icon once the store is
+    /// built (read once: a store without them keeps the bundled stand-ins).
     fn load_game_fonts(&mut self, host: &Host) {
         let Some(s) = &self.state else { return };
         if self.game_fonts || !s.setup || self.run.is_some() || s.new_build {
@@ -796,6 +795,16 @@ impl Launcher {
             Ok(store) => {
                 for (face, bytes) in mvs_ui::launcher::fonts::game_fonts(&store) {
                     self.ui.set_game_font(face, bytes);
+                }
+                // (the fork's own) the game's two-arrows icon for Home's mode button
+                let path = mvs_ui::launcher::MODE_ICON_PATH;
+                let icon =
+                    store.kind("texture").and_then(|k| k.bytes(path)).map_err(|e| e.to_string()).and_then(|b| {
+                        mvs_render::assets::upload_texture(&host.gpu, &b, path).map_err(|e| e.to_string())
+                    });
+                match icon {
+                    Ok(t) => self.ui.set_mode_icon(Some(std::sync::Arc::new(t))),
+                    Err(e) => eprintln!("mvs-launcher: the mode button's icon: {e}"),
                 }
             }
             Err(e) => eprintln!("mvs-launcher: the game's fonts: {e}"),
@@ -909,22 +918,14 @@ impl Launcher {
             }
             return false;
         }
-        // (the fork's own) Standard: the official program on its own store, none of the fork's mods in it
-        if self.m.home.mode == Mode::Standard {
-            self.look_for_standard(host);
-            let Ok(s) = self.standard.clone() else {
-                self.home(host);
-                return false;
-            };
-            return self.start_game(host, &s.args, &s.store);
-        }
         if !self.ready() {
             self.log(w::NOT_READY, Tone::Warn, "");
             self.ask_state(host, Then::Route);
             return false;
         }
         // (the port's own) the mods on are the layer's, else it is built first and Play goes on after it: the game
-        // never starts silently on a layer of other mods
+        // never starts silently on a layer of other mods. (the fork's own) Classic's layer is none: its mods and
+        // packages are taken out first, and put back when Classic + plays
         if self.mods_pending(host) {
             self.start_mods(host, true);
             return false;
@@ -954,17 +955,20 @@ impl Launcher {
     /// state says so; not when the last apply was built from the paks on as they are now, nor with no mods on and no
     /// layer to take out.
     fn mods_pending(&self, host: &Host) -> bool {
-        let (paks, _) = self.mods.paks();
+        let (paks, _, packages) = self.wanted();
         let store = Self::store(host);
-        let packages = self.mods.active_packages();
         if paks.is_empty()
             && !mvs_import::mods::layer_dir(&store).exists()
             && mvs_import::mods::packages_current(&store, &packages)
         {
             return false;
         }
-        if self.mods_built.as_ref().is_some_and(|b| *b == self.mods.stamp()) {
+        if self.mods_built.as_ref().is_some_and(|b| *b == (self.m.home.mode, self.mods.stamp())) {
             return false;
+        }
+        if self.m.home.mode == Mode::Standard {
+            // (a layer or a package in the store, none wanted)
+            return true;
         }
         self.mods.dirty() || self.state.as_ref().is_some_and(|s| s.mods_stale)
     }
@@ -980,17 +984,21 @@ impl Launcher {
             self.log(w::GAME_RUNNING, Tone::Warn, "");
             return;
         }
-        let (paks, names) = self.mods.paks();
+        let (paks, names, packages) = self.wanted();
         let root = Self::root(host);
         self.mods.failed = None;
-        self.mods_applying = Some(self.mods.stamp());
-        self.log(&w::applying(&names), Tone::Plain, w::MODS);
+        self.mods_applying = Some((self.m.home.mode, self.mods.stamp()));
+        if self.m.home.mode == Mode::Standard {
+            self.log(w::TAKING_MODS_OUT, Tone::Plain, w::MODS);
+        } else {
+            self.log(&w::applying(&names), Tone::Plain, w::MODS);
+        }
         let view = ImportView::mods(names, then_play, Some(root.clone()), self.now());
         let req = ImportRequest {
             data_root: root,
             then_play,
             mods: paks,
-            packages: self.mods.active_packages(),
+            packages,
             store: host.store.clone(),
             ..Default::default()
         };
@@ -1023,8 +1031,7 @@ impl Launcher {
 
     /// Play, through a rebuild when the store has stale kinds (launcher.ts playOrRebuild).
     fn play_or_rebuild(&mut self, host: &mut Host) -> bool {
-        let stale =
-            self.m.home.mode == Mode::Modded && self.state.as_ref().is_some_and(|s| !s.stale.is_empty() || s.new_build);
+        let stale = self.state.as_ref().is_some_and(|s| !s.stale.is_empty() || s.new_build);
         if stale && self.run.is_none() && !self.game_running(host) {
             self.start_run(host, false, true, false);
             false
@@ -1417,8 +1424,8 @@ impl Launcher {
                 if let Err(e) = standard::save_mode(&host.data, mode) {
                     self.log(&w::mode_not_saved(&e.to_string()), Tone::Warn, "");
                 }
-                self.look_for_standard(host);
-                self.home(host);
+                // (the state asked again: the store's layer against the mode's)
+                self.ask_state(host, Then::Home);
             }
             Action::RemoveMod(file) => {
                 self.mods.remove(&file);

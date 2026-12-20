@@ -25,7 +25,8 @@ pub const ORANGE_2: Rgba = hex(0xfdba74, 1.0);
 pub const CYAN: Rgba = hex(0x666666, 1.0);
 /// The keyboard's focus ring and the selected marks: the text's near black.
 pub const GOLD: Rgba = hex(0x373737, 1.0);
-pub const GOOD: Rgba = hex(0x15803d, 1.0);
+/// (the fork's own) Done, chosen and working marks: the design's dark grey (the setup's), not a green.
+pub const GOOD: Rgba = hex(0x373737, 1.0);
 pub const WARN: Rgba = hex(0xb45309, 1.0);
 pub const BAD: Rgba = hex(0xdc2626, 1.0);
 pub const WHITE: Rgba = hex(0x373737, 1.0);
@@ -71,6 +72,8 @@ pub struct Canvas<'a> {
     pub blocked: bool,
     /// The transform the shapes that follow take (a 2x2 about an origin, page pixels).
     pub xf: Option<([f32; 4], [f32; 2])>,
+    /// (the fork's own) Page pixels every shape that follows is moved by (Home's mode slide).
+    pub shift: [f32; 2],
     /// The left button went down this frame.
     pub pressed: bool,
     /// The scroll bar the pointer holds, kept by the page between frames.
@@ -108,6 +111,31 @@ impl Canvas<'_> {
             sh.xform = m;
             sh.origin = o;
         }
+        if self.shift != [0.0; 2] {
+            let [dx, dy] = self.shift;
+            sh.rect[0] += dx;
+            sh.rect[1] += dy;
+            sh.origin = [sh.origin[0] + dx, sh.origin[1] + dy];
+            if sh.kind == Kind::Segment {
+                sh.p = [sh.p[0] + dx, sh.p[1] + dy, sh.p[2] + dx, sh.p[3] + dy];
+            }
+            if sh.clip[0] > -1e5 {
+                sh.clip = [sh.clip[0] + dx, sh.clip[1] + dy, sh.clip[2] + dx, sh.clip[3] + dy];
+            }
+            sh.fill = match sh.fill {
+                Fill::Linear { grad, from, to, repeat, shift } => Fill::Linear {
+                    grad,
+                    from: [from[0] + dx, from[1] + dy],
+                    to: [to[0] + dx, to[1] + dy],
+                    repeat,
+                    shift,
+                },
+                Fill::Radial { grad, centre, radii } => {
+                    Fill::Radial { grad, centre: [centre[0] + dx, centre[1] + dy], radii }
+                }
+                f => f,
+            };
+        }
         sh.rect = sh.rect.map(|v| v * s);
         sh.radius *= s;
         sh.border *= s;
@@ -134,7 +162,10 @@ impl Canvas<'_> {
     /// The clip of the shapes that follow (page pixels; None: none).
     pub fn clip(&mut self, r: Option<[f32; 4]>) {
         self.p.clip = match r {
-            Some([x, y, w, h]) => [x * self.s, y * self.s, (x + w) * self.s, (y + h) * self.s],
+            Some([x, y, w, h]) => {
+                let (x, y) = (x + self.shift[0], y + self.shift[1]);
+                [x * self.s, y * self.s, (x + w) * self.s, (y + h) * self.s]
+            }
             None => [-1e6, -1e6, 1e6, 1e6],
         };
     }
@@ -211,8 +242,13 @@ impl Canvas<'_> {
     /// (the fork's own) The picture of `slot` stretched over `r` whole (a baked part of a design, drawn at its own
     /// box), laid over the page or `add`ed to it. False when the slot holds no picture.
     pub fn baked(&mut self, slot: u32, r: [f32; 4], opacity: f32, add: bool) -> bool {
+        self.tinted(slot, r, CLEAR, opacity, add)
+    }
+
+    /// (the fork's own) As `baked`, the picture's shape in `tint` (CLEAR: its own colours).
+    pub fn tinted(&mut self, slot: u32, r: [f32; 4], tint: Rgba, opacity: f32, add: bool) -> bool {
         let Some([tw, th]) = self.p.picture_size(slot) else { return false };
-        let mut s = Shape::new(Kind::Image, r, Fill::Solid(CLEAR));
+        let mut s = Shape::new(Kind::Image, r, Fill::Solid(tint));
         s.picture = slot;
         s.opacity = opacity;
         s.add = add;

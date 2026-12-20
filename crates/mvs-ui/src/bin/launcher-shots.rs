@@ -347,6 +347,11 @@ fn pictures(gpu: &Gpu, store: &Path, ui: &mut LauncherUi) -> Result<(), String> 
             Err(e) => eprintln!("launcher-shots: note picture {name}: {e}"),
         }
     }
+    // (the fork's own) the game's two-arrows icon on Home's mode button
+    match assets.texture(mvs_ui::launcher::MODE_ICON_PATH) {
+        Ok(t) => ui.set_mode_icon(Some(t)),
+        Err(e) => eprintln!("launcher-shots: the mode button's icon: {e}"),
+    }
     // (the design's faces from the game's own fonts, as the launcher takes them)
     for (face, bytes) in mvs_ui::launcher::fonts::game_fonts(&Store::open(store).map_err(|e| e.to_string())?) {
         ui.set_game_font(face, bytes);
@@ -412,12 +417,11 @@ fn main() -> Result<(), String> {
             none,
         ),
         (
-            "home-standard-missing",
+            "home-standard-pending",
             |m| {
                 m.screen = Screen::Home;
                 m.home.mode = Mode::Standard;
-                m.home.state = HomeState::Unavailable;
-                m.home.status = (Tone::Warn, w::STANDARD_MISSING.into(), w::STANDARD_NO_PROGRAM.into());
+                m.home.status = (Tone::Plain, w::READY_TO_PLAY.into(), w::STANDARD_PENDING.into());
             },
             none,
         ),
@@ -734,6 +738,32 @@ fn main() -> Result<(), String> {
             }
         }
         ui.frame(&gpu, &target, &m, pointer, &[], &[], a.time).map_err(|e| e.to_string())?;
+        let px = gpu.read_texture(&target).map_err(|e| e.to_string())?;
+        let file = a.out.join(format!("launcher-{name}.png"));
+        write_png(&file, a.size[0], a.size[1], &px)?;
+        println!("{}", file.display());
+    }
+    // (the fork's own) Home's slide from Classic (not set up) to Classic + (ready), a tenth of a second apart
+    for k in 1..=10 {
+        let name = format!("home-slide-{k:02}");
+        if !name.starts_with(a.only.as_str()) {
+            continue;
+        }
+        let mut ui = LauncherUi::new(&gpu).map_err(|e| e.to_string())?;
+        if let Some(s) = &a.store {
+            pictures(&gpu, s, &mut ui)?;
+        }
+        let mut m = base.clone();
+        m.screen = Screen::Home;
+        m.home.mode = Mode::Standard;
+        let ready = m.home.state;
+        m.home.state = HomeState::Unavailable;
+        let t0 = a.time + 1.0;
+        ui.frame(&gpu, &target, &m, pointer, &[], &[], t0).map_err(|e| e.to_string())?;
+        m.home.mode = Mode::Modded;
+        m.home.state = ready;
+        ui.frame(&gpu, &target, &m, pointer, &[], &[], t0).map_err(|e| e.to_string())?;
+        ui.frame(&gpu, &target, &m, pointer, &[], &[], t0 + 0.1 * f64::from(k)).map_err(|e| e.to_string())?;
         let px = gpu.read_texture(&target).map_err(|e| e.to_string())?;
         let file = a.out.join(format!("launcher-{name}.png"));
         write_png(&file, a.size[0], a.size[1], &px)?;
