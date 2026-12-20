@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "mvs-version"
-version = "0.3.1-plus.1"
+version = "0.3.1-plus.2"
 
 [[package]]
 name = "mvs-vfx"
