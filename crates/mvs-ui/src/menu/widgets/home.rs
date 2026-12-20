@@ -220,6 +220,12 @@ fn background_choices(cx: &Cx<'_>) -> Vec<(String, String)> {
         .filter(|(pic, _)| !HIDDEN_PICTURES.contains(&pic.as_str()))
         .map(|(pic, maps)| (format!("{}{pic}", mvs_settings::MENU_BACKGROUND_MAP), picture_name(cx, pic, maps)))
         .collect();
+    // (the fork's own) the splash background first after the menu's own, by its own name
+    let splash = format!("{}{}", mvs_settings::MENU_BACKGROUND_MAP, mvs_render::port_pictures::MENU_SPLASH);
+    if let Some(i) = stages.iter().position(|(v, _)| *v == splash) {
+        let (v, _) = stages.remove(i);
+        out.push((v, custom_text::MENU_BACKGROUND_SPLASH.to_owned()));
+    }
     stages.sort_by_key(|(_, n)| n.to_lowercase());
     let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for (_, n) in &mut stages {

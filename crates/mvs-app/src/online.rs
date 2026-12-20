@@ -14,6 +14,7 @@ pub mod hub;
 pub mod link;
 pub mod menus;
 pub mod net_match;
+pub mod other_relays;
 pub mod port;
 pub mod pre_match;
 pub mod profile;

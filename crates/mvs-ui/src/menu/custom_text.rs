@@ -249,15 +249,6 @@ pub const CHANGE_NAME: &str = "CHANGE NAME";
 /// The home screen's background switch (widgets/home.rs): its tip, before the shown background's name (the names
 /// are the player's Game.locres lines).
 pub const MENU_BACKGROUND: &str = "Menu Background";
-/// (the fork's own) The title screen's announcement (widgets/welcome.rs): its title and paragraphs, in place of the
-/// build's "MultiVersus Will Return Early 2024!". A draft, for the user's own words.
-pub const WELCOME_TITLE: &str = "Welcome to MVS Classic +";
-pub const WELCOME_BODY: [&str; 4] = [
-    "MVS Classic + is a fan-made version of MVS Classic, which brings back the MultiVersus Open Beta of June 2023.",
-    "It adds its own fighters, stages, modes and online play through relays, on top of the game you know.",
-    "It is an unofficial fan project, not affiliated with, endorsed by or associated with Warner Bros. Games or Player First Games.",
-    "Thanks to the creator of MVS Classic.",
-];
 /// (the fork's own) The main menu sidebar's Discord button: the invite it opens (empty: the button is left out), its
 /// tip and the question asked before the browser opens.
 pub const DISCORD_ADDRESS: &str = "https://discord.gg/kX4YqVVXCP";
@@ -266,23 +257,39 @@ pub const DISCORD_TITLE: &str = "OPEN DISCORD?";
 pub const DISCORD_BODY: &str = "This opens our Discord server in your web browser.";
 pub const DISCORD_OPEN: &str = "Open";
 pub const DISCORD_CANCEL: &str = "Cancel";
+/// (the fork's own) The profile's career stats' rows of the play time (widgets/profile.rs), in the normal ranks'
+/// places: every run's, and this run's.
+pub const PROFILE_TIME_PLAYED: &str = "HOURS PLAYED";
+pub const PROFILE_TIME_SESSION: &str = "THIS SESSION";
 /// (the fork's own) The Credits button's tip, the page's title, and the credits: a heading and its lines each, in
-/// the order shown. Edit them here.
+/// the order shown; a line with a web address shows a link icon that opens it (after a question). Edit them here.
 pub const CREDITS_BUTTON: &str = "Credits";
 pub const CREDITS_TITLE: &str = "CREDITS";
-pub const CREDITS: &[(&str, &[&str])] = &[
-    ("MVS Classic +", &["A fork of MVS Classic", "Names to come"]),
-    ("MVS Classic", &["The Rust port of the MultiVersus 2023 beta", "Under the MIT licence"]),
+/// A credit's line and the web address its link icon opens (None: no icon).
+pub type CreditLine = (&'static str, Option<&'static str>);
+pub const CREDITS: &[(&str, &[CreditLine])] = &[
     (
         "MultiVersus",
         &[
-            "Made by Player First Games, published by WB Games",
-            "This is an unofficial project, not made or backed by them",
+            ("Made by Player First Games, published by WB Games", None),
+            ("This is an unofficial project, not made or backed by them.", None),
         ],
     ),
-    ("Mods", &["Made by their own authors, named on the launcher's Mods page"]),
-    ("Third-party code", &["Used under each one's own licence"]),
+    ("MVS Classic", &[("Made by Toxcious.", None)]),
+    (
+        "MVS Classic +",
+        &[
+            ("Perk Art by Rome", Some("https://x.com/rome_mayo_o")),
+            ("Launcher and In-Game implementation by Dispat", Some("https://x.com/dispattt")),
+        ],
+    ),
 ];
+/// The question a credit's link icon asks before the browser opens: its title, its body (the address follows) and
+/// its buttons.
+pub const CREDITS_LINK_TITLE: &str = "OPEN LINK?";
+pub const CREDITS_LINK_BODY: &str = "This opens a page in your web browser:";
+pub const CREDITS_LINK_OPEN: &str = "Open";
+pub const CREDITS_LINK_CANCEL: &str = "Cancel";
 /// (the fork's own) The relay switch beside the background switch (`relay_pick.rs`): its tip, before the relay's
 /// name and its connection; the release's own relay's name when the player has not saved it; why it cannot change now.
 pub const RELAY_SWITCH: &str = "Relay";
@@ -371,6 +378,12 @@ pub const INVITES_SETTING_TOOLTIP: &str =
 pub const ONLINE_LIST_HEADER: &str = "Online Players";
 /// (the fork's own) The social panel's platform list header: the Steam friends playing the fork.
 pub const STEAM_LIST_HEADER: &str = "Steam Friends";
+/// (the fork's own) The name the home screen's background switch shows for the splash background
+/// (mvs-render `port_pictures::MENU_SPLASH`).
+pub const MENU_BACKGROUND_SPLASH: &str = "Multiverse";
+/// (the fork's own) The friends panel's list of the players on the player's other saved relays (they can be seen, not
+/// invited: an invite goes over the relay in use).
+pub const OTHER_RELAYS_HEADER: &str = "On Other Relays";
 pub const ONLINE_LIST_NO_APP: &str = "The online list needs the app.";
 pub const ONLINE_LIST_NO_ANSWER: &str = "The online list could not be fetched. Try again in a moment.";
 /// The custom game browser's answers with no net service and with no answer in time.

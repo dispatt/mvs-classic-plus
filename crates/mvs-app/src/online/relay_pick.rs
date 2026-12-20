@@ -32,7 +32,7 @@ pub fn serve(state: &mut RelayChoices) {
 
 /// The relays offered: the release's own first when it is not saved (named RELAY_DEFAULT_NAME), then the saved ones
 /// in the launcher's order; and the one the settings file uses (None: off).
-fn choices(data: &Path, release: Option<&str>) -> (Vec<RelayChoice>, Option<String>) {
+pub(crate) fn choices(data: &Path, release: Option<&str>) -> (Vec<RelayChoice>, Option<String>) {
     let saved = SavedRelays::read(data).list;
     let mut list: Vec<RelayChoice> = Vec::new();
     if let Some(r) = release.filter(|r| !saved.iter().any(|s| same_address(&s.address, r))) {

@@ -1050,11 +1050,15 @@ fn main() -> ExitCode {
     let steam = a.play;
     if steam {
         mvs_app::steam::start(&data);
+        // (the fork's own: the player's play time, kept in the data folder)
+        mvs_app::playtime::start(&data);
     }
     let r = run(a);
     if steam {
         mvs_app::steam::shutdown();
     }
+    mvs_app::online::other_relays::shutdown();
+    mvs_app::playtime::stop();
     match r {
         Ok(()) => ExitCode::SUCCESS,
         // (a driver update or crash: the player is told, the reason kept in crash.log)

@@ -34,6 +34,7 @@ pub mod platform;
 #[path = "platform_sdl.rs"]
 pub mod platform;
 mod platform_common;
+pub mod playtime;
 pub mod pre_match_voice;
 pub mod prepare;
 pub mod rave_tier;

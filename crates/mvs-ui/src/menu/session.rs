@@ -61,6 +61,9 @@ pub struct Session {
     /// (the fork's own) The title screen's own picture's size in pixels, when the `art` folder's `opening.png` was
     /// read (mvs-render `port_pictures::OPENING`); None: the build's picture.
     pub opening_picture: Option<[u32; 2]>,
+    /// (the fork's own) The player's play time in seconds, every run's and this run's (mvs-app `playtime`), set each
+    /// frame; None in a test or dev run, which counts none.
+    pub played_seconds: Option<(u64, u64)>,
     /// The game instance's TutorialActorClass (BPI_SetTutorialActorClass, tutorial.rs `launch_tutorial`): the class
     /// the tutorial level runs, kept until the next launch.
     pub tutorial_actor: Option<String>,

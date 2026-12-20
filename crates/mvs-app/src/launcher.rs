@@ -1156,6 +1156,8 @@ impl Launcher {
         self.characters = mvs_store::Store::open(Self::store(host))
             .map(|s| crate::online::glue::held_characters(&s))
             .unwrap_or_default();
+        // (the fork's own) the game's play time, for About
+        self.m.settings.played = crate::playtime::saved(&host.data);
         let Some(s) = &self.state else { return };
         let v = &mut self.m.settings;
         v.beta = s.beta_dir.as_ref().map(|d| d.display().to_string());

@@ -34,6 +34,11 @@ const CHANNEL_0: u8 = 1;
 // Unverified: the darkening is a first guess; look at the brightest stages.
 const PICTURE_TINT: [f64; 4] = [0.8, 0.8, 0.8, 1.0];
 const PICTURE_X_OFFSET: f64 = -0.028;
+/// (the fork's own) The splash background's (`port_pictures::MENU_SPLASH`) Zoom on the plane's material (larger zooms
+/// out). The plane maps its picture as a square, as the stages' are, so the splash is a square with the art in its
+/// middle band, undistorted (the user's ask: not stretched): at this zoom the band fills a 16:9 screen's height, the
+/// whole art top to bottom, a little of each side cut.
+const SPLASH_ZOOM: f64 = 0.98;
 
 /// The main menu's scene (its parts and its character).
 #[derive(Debug)]
@@ -121,6 +126,10 @@ fn background_pose(
 pub(super) fn with_picture(assets: &Assets, m: &mut SceneMaterial, picture: &str) {
     match super::pre_match::background_texture(assets, m) {
         Ok(param) => {
+            // (the fork's own) the splash background shows nearly whole: the material zoomed out (`SPLASH_ZOOM`)
+            if picture == crate::port_pictures::MENU_SPLASH {
+                m.scalars.insert("Zoom".to_owned(), SPLASH_ZOOM);
+            }
             m.textures.insert(param, picture.to_owned());
             m.vectors.insert("Tint".to_owned(), PICTURE_TINT);
             m.scalars.insert("XOffset".to_owned(), PICTURE_X_OFFSET);

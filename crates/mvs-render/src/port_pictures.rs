@@ -10,6 +10,18 @@ pub const NEWS_MODS: &str = "port_picture_news_mods";
 /// recoloured, reshaped or edited. The main menu's Discord button.
 pub const DISCORD: &str = "port_picture_discord";
 
+/// (the fork's own) The title screen's picture (the MVS Classic splash art, the user's `MVS_CL_SplashScreen`), 2560
+/// wide: what it shows with no `art` folder's `opening.png` (mvs-ui widgets/welcome.rs).
+pub const WELCOME: &str = "port_picture_welcome";
+/// Its size in pixels.
+pub const WELCOME_SIZE: [u32; 2] = [2560, 1092];
+
+/// (the fork's own) The splash art's background with no fighters (the user's `MVS_BG_SplashScreen`), a 2048 square with
+/// the art 874 high across its middle and mirrored above and below (the plane maps its picture as a square): one of
+/// the main menu's backgrounds (`MENU_SPLASH_NAME` in the home screen's switch), drawn on its plane as a stage's
+/// picture is.
+pub const MENU_SPLASH: &str = "port_picture_menu_splash";
+
 /// (the fork's own) The start of the names of pictures read from the player's own files (`Assets::add_file_picture`),
 /// not shipped in the program.
 pub const FILE_PREFIX: &str = "port_picture_file_";
@@ -27,6 +39,8 @@ pub fn png(name: &str) -> Option<&'static [u8]> {
     match name {
         NEWS_MODS => Some(include_bytes!("../res/news-mods.png")),
         DISCORD => Some(include_bytes!("../res/discord-symbol-white.png")),
+        WELCOME => Some(include_bytes!("../res/welcome-splash.png")),
+        MENU_SPLASH => Some(include_bytes!("../res/menu-splash.png")),
         _ => None,
     }
 }

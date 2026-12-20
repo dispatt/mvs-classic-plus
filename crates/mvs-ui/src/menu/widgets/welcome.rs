@@ -1,23 +1,26 @@
 //! UI_WelcomeScreen: the title screen, created by the WelcomeScreen level
 //! Blueprint. Its own tree is a 2560 x 1440 SizeBox scaled to fit; the port scales the background image up to cover
-//! the whole viewport (Deviation), the content stays as the build lays it out. (the fork's own) The `art` folder's
-//! `opening.png` takes the background's place when the program read it (`Session::opening_picture`), and the
-//! announcement's words are the fork's (`custom_text::WELCOME_TITLE`, `WELCOME_BODY`).
+//! the whole viewport (Deviation), the content stays as the build lays it out. (the fork's own) The background is the
+//! MVS Classic splash art (mvs-render `port_pictures::WELCOME`), or the `art` folder's `opening.png` when the program
+//! read it (`Session::opening_picture`); the screen shows no words but its button, ENTER THE MULTIVERSE, bright orange
+//! at the foot of the screen (the user's design).
 
 use crate::menu::controller::{Controller, Cx, Handler};
-use crate::menu::custom_text;
 use crate::menu::view::MenuView;
 use crate::menu::widgets::controls::interactor::FocusedCommon;
-use crate::slate::{Vis, WidgetId};
+use crate::slate::{VAlign, Vis, WidgetId};
 
 const WELCOME_FADE_IN: f64 = 0.75;
 const WELCOME_FADE_OUT: f64 = 1.0;
 /// ScaleBox_0 (ScaleToFitX) in the Content overlay with slot padding -5: the square image is 2570 units wide.
 const WELCOME_BG: f64 = 2570.0;
 
-// Deviation: the announcement is the port's own, not the build's ("MultiVersus Will Return Early 2024!" and its three
-// paragraphs); (the fork's own) its words are the fork's, in custom_text. The tag, the fonts and the button's text are
-// the tree's.
+/// (the fork's own) The button's colour: bright orange (#FF7A00, linear), and the room under it (the layout's units).
+const BUTTON_ORANGE: [f64; 4] = [1.0, 0.195, 0.0, 1.0];
+const BUTTON_FOOT: f64 = 40.0;
+/// (the fork's own) The widgets the screen hides: the announcement's box, the error box, "PRESS ANY BUTTON TO CONTINUE"
+/// and the row of the Player First Games logo, the legal line and the WB Games logo.
+const NOT_SHOWN: [&str; 4] = ["Overlay_0", "ErrorOverlay", "PressAnyBtn", "HorizontalBox_0"];
 
 const DELAY_FOCUS: u32 = 1;
 const STEP_IN: u32 = 2;
@@ -34,8 +37,8 @@ pub struct WelcomeScreen {
     pub removed: bool,
     /// The clock of the running fade.
     t0: f64,
-    /// (the fork's own) The background's width over its height: 1 for the build's square picture, the `art` folder's
-    /// picture's own when it shows.
+    /// (the fork's own) The background's width over its height: the splash art's, or the `art` folder's picture's own
+    /// when it shows.
     aspect: f64,
 }
 
@@ -114,14 +117,16 @@ impl WelcomeScreen {
 }
 
 impl WelcomeScreen {
-    /// (the fork's own) The `art` folder's picture on the background, `WELCOME_BG` wide and as tall as its shape asks,
-    /// when the program read it.
+    /// (the fork's own) The background, `WELCOME_BG` wide and as tall as its shape asks: the `art` folder's picture when
+    /// the program read it, else the splash art.
     fn own_picture(&mut self, cx: &mut Cx<'_>) {
-        let Some([pw, ph]) = cx.view.session.opening_picture.filter(|[w, h]| *w > 0 && *h > 0) else { return };
+        use mvs_render::port_pictures::{OPENING, WELCOME, WELCOME_SIZE};
+        let file = cx.view.session.opening_picture.filter(|[w, h]| *w > 0 && *h > 0);
+        let (tex, [pw, ph]) = file.map_or((WELCOME, WELCOME_SIZE), |s| (OPENING, s));
         self.aspect = f64::from(pw) / f64::from(ph);
         let bg = cx.view.tree().find_in(cx.w, "BG");
         let x = cx.view.tree_mut().widget_mut(bg);
-        x.tex = Some(mvs_render::port_pictures::OPENING.to_owned());
+        x.tex = Some(tex.to_owned());
         x.mid = None;
         x.brush_w = WELCOME_BG;
         x.brush_h = WELCOME_BG / self.aspect;
@@ -151,20 +156,25 @@ impl Controller for WelcomeScreen {
         cx.view.tree_mut().widget_mut(sb).clip = false;
         self.own_picture(cx);
         self.cover(cx);
-        // Deviation: the port's announcement; no "PRESS ANY BUTTON TO CONTINUE" (the press is the button's, see
-        // `handle_key`) and no row of the Player First Games logo, the legal line and the WB Games logo. Hidden, not
-        // Collapsed: they keep their place, so the box and the button stay where the build has them.
+        // (the fork's own) no words but the button's (the press is the button's, see `handle_key`): the boxes and lines
+        // collapsed, the button's column filling the safe zone with the button at its foot, orange
         let tree = cx.view.tree_mut();
-        let (title, body, press, row) = (
-            tree.find_in(cx.w, "TextBlock_492"),
-            tree.find_in(cx.w, "TextBlock_217"),
-            tree.find_in(cx.w, "PressAnyBtn"),
-            tree.find_in(cx.w, "HorizontalBox_0"),
-        );
-        tree.widget_mut(title).text = custom_text::WELCOME_TITLE.to_string();
-        tree.widget_mut(body).text = custom_text::WELCOME_BODY.join("\r\n\r\n");
-        tree.widget_mut(press).vis = Vis::Hidden;
-        tree.widget_mut(row).vis = Vis::Hidden;
+        for n in NOT_SHOWN {
+            let w = tree.find_in(cx.w, n);
+            tree.widget_mut(w).vis = Vis::Collapsed;
+        }
+        let outer = tree.find_in(cx.w, "VerticalBox_2");
+        tree.widget_mut(outer).v_align = VAlign::Fill;
+        let column = tree.find_in(cx.w, "VerticalBox_0");
+        let c = tree.widget_mut(column);
+        c.fill = 1.0;
+        c.v_align = VAlign::Bottom;
+        c.pad.b = BUTTON_FOOT;
+        let bg = tree.find_in(cx.w, "buttonBG");
+        let b = tree.widget_mut(bg);
+        b.color = BUTTON_ORANGE;
+        b.brush_color = [1.0; 4];
+        b.brush_tint = [1.0; 4];
     }
 
     fn tick(&mut self, cx: &mut Cx<'_>, _dt: f64) {

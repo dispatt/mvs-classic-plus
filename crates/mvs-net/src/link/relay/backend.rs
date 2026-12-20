@@ -87,6 +87,17 @@ pub(crate) fn answer_of(kind: Kind, v: &Value) -> Result<Answer, String> {
 }
 
 impl RelayClient {
+    /// (the fork's own) The online list at once (a blocking `request`), read as the backend reads it: at most `limit`
+    /// players, each checked and its name cleaned. For a watching connection with no presence of its own (the game's
+    /// other saved relays, mvs-app `online::other_relays`).
+    pub fn who(&self, limit: u32) -> Result<Vec<Who>, super::RelayError> {
+        let v = self.request(Request::Who { limit })?;
+        match self.read_answer(Kind::Who(limit), &v) {
+            Ok(Answer::Who(list)) => Ok(list),
+            _ => Err(super::RelayError::Answer("who")),
+        }
+    }
+
     /// A call asked; its answer is read as `kind`.
     fn call(&mut self, req: Request, kind: Kind) -> Ask {
         let tag = self.ask(req);

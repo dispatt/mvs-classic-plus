@@ -21,6 +21,7 @@ pub mod mods;
 pub mod notes;
 pub mod paint;
 mod screens;
+pub mod select;
 mod sky;
 pub mod words;
 
@@ -302,6 +303,9 @@ pub struct OnlineSettingsView {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsView {
     pub online: Box<OnlineSettingsView>,
+    /// (the fork's own) The game's saved play time in seconds (mvs-app `playtime`), read when the settings open;
+    /// None: no play time saved yet. Shown at the foot of About.
+    pub played: Option<u64>,
     pub root: String,
     pub beta: Option<String>,
     pub data: (Tone, String),
@@ -513,6 +517,9 @@ struct PageState {
     mods_kind: Option<mods::ModKind>,
     drag: Option<Drag>,
     was_down: bool,
+    /// (the fork's own) The text the player selected (`select`), and its words as last drawn (Ctrl+C's).
+    sel: Option<select::Selection>,
+    sel_text: String,
     /// The scroll bar held by the pointer (any pane's).
     bar: Option<draw::Bar>,
     /// (the fork's own) The question before a rebuild shows.
@@ -765,6 +772,7 @@ impl LauncherUi {
         let (size, s) = fit([target.desc.size[0], target.desc.size[1]]);
         let mut pointer = Pointer { at: pointer.at.map(|p| [p[0] / s, p[1] / s]), ..pointer };
         if keys.contains(&"Escape") {
+            self.page.sel = None;
             self.page.ask_rebuild = false;
             self.page.settings = false;
             self.page.guide = false;
@@ -814,8 +822,18 @@ impl LauncherUi {
             bar: self.page.bar.take(),
             controls: Default::default(),
             default_control: Default::default(),
+            runs: Vec::new(),
         };
         let mut out = Vec::new();
+        // (the fork's own) Ctrl+C copies the selected text, Ctrl+A selects all, while no text box has the keyboard
+        if self.page.focus == Focus::None {
+            if typed.contains(&'\u{3}') && !self.page.sel_text.is_empty() {
+                out.push(Action::CopyText(self.page.sel_text.clone()));
+            }
+            if typed.contains(&'\u{1}') {
+                self.page.sel = Some(select::Selection { all: true, ..Default::default() });
+            }
+        }
         self.page.type_into(m, keys, typed, t, &mut out);
         screens::page(&mut c, m, &mut self.page, &self.stars, &mut out);
         // (the fork's own) this frame's controls for the next Tab, and the focus ring over everything
@@ -824,6 +842,7 @@ impl LauncherUi {
         if self.page.kb.is_some_and(|i| i >= self.page.kb_list.len()) {
             self.page.kb = None;
         }
+        self.page.select(&mut c, pointer);
         let focused = self.page.kb.and_then(|i| self.page.kb_list.get(i).copied()).or(self.page.kb_default);
         if self.page.kb_shown
             && let Some(r) = focused
@@ -847,6 +866,54 @@ impl LauncherUi {
 }
 
 impl PageState {
+    /// (the fork's own) The frame's text selection (`select`): a press on a line of text that is no control starts
+    /// one, a press anywhere else ends it, the drag moves its head; its parts highlighted over the text, its words
+    /// kept for Ctrl+C.
+    fn select(&mut self, c: &mut Canvas<'_>, pointer: Pointer) {
+        let runs = std::mem::take(&mut c.runs);
+        if c.pressed {
+            let free = |[x, y]: [f32; 2]| {
+                !self.kb_list.iter().any(|r| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
+                    && c.bar.is_none()
+                    && self.drag.is_none()
+            };
+            self.sel = pointer.at.filter(|p| free(*p) && select::hit(&runs, *p).is_some()).map(|p| select::Selection {
+                anchor: p,
+                head: p,
+                dragging: true,
+                all: false,
+            });
+        }
+        if let Some(s) = &mut self.sel
+            && s.dragging
+        {
+            if let Some(p) = pointer.at {
+                s.head = p;
+            }
+            s.dragging = pointer.down;
+        }
+        let Some(sel) = self.sel else {
+            self.sel_text.clear();
+            return;
+        };
+        let mut width = |r: &draw::TextRun, n: usize| {
+            let t: String = r.text.chars().take(n).collect();
+            c.width(r.face, r.px, r.spacing, &t)
+        };
+        let (parts, text) = select::resolve(&runs, &sel, &mut width);
+        let edges: Vec<(f32, f32)> =
+            parts.iter().map(|p| (width(&runs[p.run], p.from), width(&runs[p.run], p.to))).collect();
+        (c.xf, c.shift) = (None, [0.0; 2]);
+        for (p, (a, b)) in parts.iter().zip(edges) {
+            let r = &runs[p.run];
+            let [x0, y0, x1, y1] = r.clip;
+            c.clip((x0 > -1e5).then_some([x0, y0, x1 - x0, y1 - y0]));
+            c.solid([r.rect[0] + a, r.rect[1], b - a, r.rect[3]], draw::SELECTION, 0.0);
+        }
+        c.clip(None);
+        self.sel_text = text;
+    }
+
     /// (the fork's own) The keyboard over the page: Tab and Shift+Tab move the focus through last frame's
     /// controls (and let a text box go), Enter or Space presses the focused control, else the default one (PLAY),
     /// as a click at its centre would. The ring shows from the first such key until the pointer moves.
@@ -857,6 +924,7 @@ impl PageState {
         if st.kb_on != scene {
             st.kb_on = scene;
             st.kb = None;
+            st.sel = None;
         }
         if pointer.at.is_some() && st.kb_last_at.is_some() && pointer.at != st.kb_last_at {
             st.kb_shown = false;

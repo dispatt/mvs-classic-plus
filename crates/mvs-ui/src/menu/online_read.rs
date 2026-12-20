@@ -46,6 +46,7 @@ impl From<&OnlinePlayer> for SocialPlayerData {
             icon: p.icon.clone(),
             status: p.status,
             modes: p.modes.clone(),
+            relay: String::new(),
         }
     }
 }
@@ -58,6 +59,7 @@ pub struct OnlineSeen {
     players: Vec<OnlinePlayer>,
     listed: Vec<OnlinePlayer>,
     platform: Vec<OnlinePlayer>,
+    elsewhere: Vec<(String, OnlinePlayer)>,
     why: Option<BrowseNote>,
     party: Option<PartyView>,
     queued: bool,
@@ -71,6 +73,7 @@ impl OnlineSeen {
             players: v.players.clone(),
             listed: v.listed.clone(),
             platform: v.platform.clone(),
+            elsewhere: v.elsewhere.clone(),
             why: v.listed_why.clone(),
             party: v.party.clone(),
             queued: v.queued(),
@@ -83,6 +86,7 @@ impl OnlineSeen {
             && self.players == v.players
             && self.listed == v.listed
             && self.platform == v.platform
+            && self.elsewhere == v.elsewhere
             && self.why == v.listed_why
             && self.party == v.party
             && self.queued == v.queued()

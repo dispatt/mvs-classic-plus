@@ -35,6 +35,8 @@ pub const FAINT: Rgba = hex(0x767676, 1.0);
 pub const PANEL: Rgba = rgba(249, 247, 243, 0.97);
 pub const PANEL_SOLID: Rgba = hex(0xf9f7f3, 1.0);
 pub const LINE: Rgba = rgba(0, 0, 0, 0.1);
+/// (the fork's own) Selected text's highlight, over its words: the orange, faint.
+pub const SELECTION: Rgba = rgba(194, 65, 12, 0.28);
 /// The page and the raised surfaces: the design's light face.
 pub const PAGE_BG: Rgba = hex(0xf9f7f3, 1.0);
 /// The one radius: (the fork's own) the design's corners are square.
@@ -83,6 +85,23 @@ pub struct Canvas<'a> {
     pub controls: std::cell::RefCell<Vec<[f32; 4]>>,
     /// (the fork's own) The control Enter presses while none has the focus (PLAY on Home).
     pub default_control: std::cell::Cell<Option<[f32; 4]>>,
+    /// (the fork's own) The lines of text drawn this frame, in order (`text_with`; turned or transformed text is
+    /// left out).
+    pub runs: Vec<TextRun>,
+}
+
+/// (the fork's own) A line of text drawn this frame, for selecting and copying (`select`): its face, size and
+/// spacing, its line box and the clip it was drawn in (x0, y0, x1, y1), page pixels with the frame's shift; `blocked`:
+/// drawn under an overlay.
+#[derive(Clone, Debug)]
+pub struct TextRun {
+    pub face: Face,
+    pub px: f32,
+    pub spacing: f32,
+    pub rect: [f32; 4],
+    pub clip: [f32; 4],
+    pub text: String,
+    pub blocked: bool,
 }
 
 /// A scroll bar held by the pointer: its track's top right (which pane's), the pointer's y and the pane's scroll
@@ -341,7 +360,20 @@ impl Canvas<'_> {
             }
             self.push(sh);
         }
-        self.width(f, px, spacing, text)
+        let w = self.width(f, px, spacing, text);
+        if xform.is_none() && self.xf.is_none() && !text.is_empty() {
+            let [dx, dy] = self.shift;
+            self.runs.push(TextRun {
+                face: f,
+                px,
+                spacing,
+                rect: [x + dx, y + dy, w, line_h],
+                clip: self.p.clip.map(|v| v / s),
+                text: text.to_owned(),
+                blocked: self.blocked,
+            });
+        }
+        w
     }
 
     /// A line of text in `c`; its width.

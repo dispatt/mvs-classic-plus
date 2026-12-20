@@ -2113,6 +2113,12 @@ fn settings(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<Action>
             end(c, &mut y, false);
             h3(c, &mut y, w::DISCLAIMER);
             desc(c, &mut y, w::DISCLAIMER_DESC);
+            // (the fork's own) the game's play time, a section like the others
+            if let Some(secs) = s.played {
+                end(c, &mut y, false);
+                h3(c, &mut y, w::PLAY_TIME);
+                desc(c, &mut y, &w::hours_played(secs));
+            }
         }
     }
     if c.pointer.click && !c.hover(r) {

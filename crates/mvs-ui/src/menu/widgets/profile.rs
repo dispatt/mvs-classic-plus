@@ -33,6 +33,7 @@ use super::nav::{GlobalNav, GlobalSlideOut, PROFILE_CLASS, find_global_nav};
 use super::section_bar::SectionBar;
 use crate::bundle::{Rgba, RosterEntry};
 use crate::menu::controller::{Controller, Cx, Handler};
+use crate::menu::custom_text;
 use crate::menu::manager::{Manager, Modal};
 use crate::menu::own_profile::{OWN_ID, load_own_profile, my_profile_icon, watch_profile_icon};
 use crate::menu::profile_rules::{
@@ -108,6 +109,11 @@ fn int_text(v: f64) -> String {
 }
 
 /// GetWinRateText: "N/A" below 0, else "{percent}%" of Round(rate * 100).
+/// (the fork's own) A play time's value: minutes under an hour, else hours to a tenth ("45 MIN", "12.5 HRS").
+fn played_text(seconds: u64) -> String {
+    if seconds < 3600 { format!("{} MIN", seconds / 60) } else { format!("{:.1} HRS", seconds as f64 / 3600.0) }
+}
+
 fn win_rate_text(r: f64) -> String {
     if r < 0.0 { "N/A".to_string() } else { format!("{}%", (r * 100.0).round()) }
 }
@@ -206,6 +212,11 @@ impl ProfileStat {
     pub fn set_value(&mut self, cx: &mut Cx<'_>, v: &str) {
         set_text(cx, "labelValue", v);
     }
+
+    /// (the fork's own) The title in place of the tree's (a row that shows another value).
+    pub fn set_title(&mut self, cx: &mut Cx<'_>, t: &str) {
+        set_text(cx, "labelTitle", t);
+    }
 }
 
 impl Controller for ProfileStat {
@@ -224,8 +235,9 @@ pub struct ProfileValues {
     pub lifetime_matches_played: u64,
     pub lifetime_ringouts: u64,
     pub most_played_character_slug: String,
-    pub teams_rank: i64,
-    pub solo_rank: i64,
+    /// (the fork's own) The play time in seconds, every run's and this run's (`Session::played_seconds`), in the
+    /// normal ranks' rows (there are no ranks); None: not counted (N/A).
+    pub played_seconds: Option<(u64, u64)>,
     pub teams_win_rate: f64,
     pub solo_win_rate: f64,
 }
@@ -255,19 +267,27 @@ impl ProfileStats {
         // @543: GlobalCharacterData's DisplayName of the slug, "N/A" when the map has none
         let character =
             character_of(cx.view, &p.most_played_character_slug).map_or_else(|| "N/A".to_string(), |c| c.display_name);
-        let rank = |r: i64| if r > 0 { int_text(r as f64) } else { "N/A".to_string() };
+        let time = |s: Option<u64>| s.map_or_else(|| "N/A".to_string(), played_text);
         let values = [
             ("UI_ProfileStat_Matches", int_text(p.lifetime_matches_played as f64)),
             ("UI_ProfileStat_Ringouts", int_text(p.lifetime_ringouts as f64)),
             ("UI_ProfileStat_Character", character),
-            ("UI_ProfileStat_NormalRankTeams", rank(p.teams_rank)),
-            ("UI_ProfileStat_NormalRank1v1", rank(p.solo_rank)),
+            ("UI_ProfileStat_NormalRankTeams", time(p.played_seconds.map(|(all, _)| all))),
+            ("UI_ProfileStat_NormalRank1v1", time(p.played_seconds.map(|(_, run)| run))),
             ("UI_ProfileStat_NormalWinRateTeams", win_rate_text(p.teams_win_rate)),
             ("UI_ProfileStat_NormalWinRate1v1", win_rate_text(p.solo_win_rate)),
         ];
         for (n, v) in values {
             let w = find(cx, n);
             cx.visit::<ProfileStat, _>(w, |s, cx| s.set_value(cx, &v));
+        }
+        // (the fork's own) the normal ranks' rows show the play time (the user's choice: there are no ranks)
+        for (n, t) in [
+            ("UI_ProfileStat_NormalRankTeams", custom_text::PROFILE_TIME_PLAYED),
+            ("UI_ProfileStat_NormalRank1v1", custom_text::PROFILE_TIME_SESSION),
+        ] {
+            let w = find(cx, n);
+            cx.visit::<ProfileStat, _>(w, |s, cx| s.set_title(cx, t));
         }
     }
 
@@ -867,8 +887,7 @@ impl ProfileV2 {
             lifetime_matches_played: t.matches,
             lifetime_ringouts: t.ringouts,
             most_played_character_slug: most_played(t),
-            teams_rank: 0,
-            solo_rank: 0,
+            played_seconds: cx.view.session.played_seconds,
             teams_win_rate: win_rate(t, MODE_TEAMS),
             solo_win_rate: win_rate(t, MODE_SOLO),
         };
@@ -1528,5 +1547,18 @@ impl Controller for ProfileV2 {
             P_CLOSE_WAIT => self.close_wait(cx),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_play_time_reads_in_minutes_then_hours() {
+        assert_eq!(played_text(0), "0 MIN");
+        assert_eq!(played_text(59 * 60 + 59), "59 MIN");
+        assert_eq!(played_text(3600), "1.0 HRS");
+        assert_eq!(played_text(45_000), "12.5 HRS");
     }
 }

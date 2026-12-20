@@ -873,7 +873,7 @@ impl MenuHost {
                 crate::replay::list::serve(replays, &shell.data);
             }
         }
-        // (the fork's own) the sidebar's Discord button: its address in the browser
+        // (the fork's own) the sidebar's Discord button's and the credits' links: the address in the browser
         if let Some(a) = self.screen.view.session.open_address.take()
             && let Err(e) = crate::launcher::setup_os::open_web_address(&a)
         {
@@ -1557,6 +1557,8 @@ pub(crate) fn queue_state(hub: Option<&crate::online::hub::OnlineHub>, frame: u3
 /// the server tables once the store and the menu data are in, the settings read, the view set, a name the host core
 /// took saved, each match record counted in the stats file.
 fn online_before(shell: &mut Shell, view: &mut MenuView) {
+    // (the fork's own: the play time the profile shows, with or without online play)
+    view.session.played_seconds = crate::playtime::seconds();
     let Some(h) = shell.online.clone() else { return };
     let mut h = h.borrow_mut();
     if h.compat().is_empty()
@@ -1584,6 +1586,8 @@ fn online_before(shell: &mut Shell, view: &mut MenuView) {
     // (the session's view, its events the frame's: replaced each frame)
     view.session.online = h.frame(crate::online::glue::prefs_of(&shell.settings), now);
     crate::steam::online(&mut view.session.online);
+    // (the fork's own: the players on the other saved relays)
+    crate::online::other_relays::frame(&mut view.session.online);
     if let Some(name) = h.saved_name.take() {
         shell.settings.profile.name = name;
     }

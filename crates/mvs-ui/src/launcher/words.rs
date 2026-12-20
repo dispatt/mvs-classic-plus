@@ -231,6 +231,11 @@ pub const CHANGE: &str = "Change";
 pub const PROJECT: &str = "About MVS Classic +";
 pub const PROJECT_DESC: &str = "MVS Classic + is a free, unofficial fan project that brings back the MultiVersus Open Beta. It includes no game files: you provide your own copy of the Open Beta, and the launcher builds the game from it on your PC, once.";
 pub const DISCLAIMER: &str = "Disclaimer";
+/// (the fork's own) About's play time: its title, and the time in hours to a tenth.
+pub const PLAY_TIME: &str = "Play time";
+pub fn hours_played(seconds: u64) -> String {
+    format!("{:.1} hours played.", seconds as f64 / 3600.0)
+}
 pub const DISCLAIMER_DESC: &str = "MVS Classic + is not affiliated with, endorsed by or associated with Warner Bros. \
                                    Games or Player First Games in any way. MultiVersus and its characters, names and \
                                    marks belong to their owners.";

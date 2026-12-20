@@ -562,8 +562,8 @@ impl Renderer {
 
     /// (the fork's own) The stage pictures the main menu's background can draw: the pre-match screen's Background
     /// Lookup Table (read from the store's PreMatch entry), each picture the store has once, in the table's order,
-    /// with the maps that show it (their names' last part, lower case, as `pre_match::tail`). Kept for
-    /// `set_menu_picture`.
+    /// with the maps that show it (their names' last part, lower case, as `pre_match::tail`); then the program's own
+    /// splash background (`port_pictures::MENU_SPLASH`, no map). Kept for `set_menu_picture`.
     pub fn menu_picture_options(&mut self) -> Result<Vec<(String, Vec<String>)>> {
         let e = format::load_level(self.assets().store(), LevelName::PreMatch)?;
         let SceneData::PreMatch(data) = e.data else {
@@ -582,6 +582,9 @@ impl Renderer {
             }
         }
         self.menu.picture_paths = bg.textures.iter().map(|(n, p)| (n.clone(), p.path.clone())).collect();
+        let splash = crate::port_pictures::MENU_SPLASH;
+        out.push((splash.to_owned(), Vec::new()));
+        self.menu.picture_paths.insert(splash.to_owned(), splash.to_owned());
         Ok(out)
     }
 

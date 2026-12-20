@@ -259,6 +259,9 @@ pub struct OnlineView {
     /// (the fork's own) The Steam friends playing the fork, by their relay id: as the online list has them, else
     /// not present (`mvs-app` steam.rs). Empty without Steam.
     pub platform: Vec<OnlinePlayer>,
+    /// (the fork's own) The players on the player's other saved relays, each with its relay's name, as their online
+    /// lists had them at the last ask (`mvs-app` online/other_relays.rs). Empty while online play is off.
+    pub elsewhere: Vec<(String, OnlinePlayer)>,
     pub session: Option<SessionView>,
     pub party: Option<PartyView>,
     /// The last browse's answer (None: none asked, or not answered yet).

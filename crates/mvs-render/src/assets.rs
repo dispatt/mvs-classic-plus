@@ -1129,6 +1129,11 @@ impl Shared {
         if let Some(t) = self.texture_kept(path) {
             return Ok(t);
         }
+        // (the fork's own) a picture of the program's own (`port_pictures`) where a material names a texture: the
+        // main menu's background picture (`port_pictures::MENU_SPLASH`)
+        if crate::port_pictures::is_port_picture(path) {
+            return self.image(path);
+        }
         let used = self.mark.load(Ordering::Relaxed);
         let b = self.textures_pack.bytes(path)?;
         let value = Arc::new(upload_texture(&self.gpu, &b, path)?);

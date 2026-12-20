@@ -59,6 +59,17 @@ pub struct SocialPlayerData {
     /// (the port's own) The queues of their queue session: searched in, or a queue match's one mode (empty: none, a
     /// custom game, or not known).
     pub modes: Vec<QueueMode>,
+    /// (the fork's own) The name of the other saved relay they are on ('' the relay in use): their line names it.
+    pub relay: String,
+}
+
+/// (the fork's own) The line under a row's name for a player on another relay: the relay's name, then what they are
+/// doing when their client says.
+fn elsewhere_line(relay: &str, status: Option<&str>) -> String {
+    match status {
+        Some(s) => format!("{relay} \u{b7} {s}"),
+        None => relay.to_owned(),
+    }
 }
 
 /// (the port's own) The words of the line under a row's name.
@@ -336,8 +347,18 @@ impl SocialPlayer {
         let line = Self::status_line(cx);
         let x = wd(cx, line);
         match d.status.filter(|_| d.present) {
+            Some(st) if !d.relay.is_empty() => {
+                x.text = elsewhere_line(&d.relay, Some(&status_line_text(st, &d.modes)));
+                x.color = color;
+                x.vis = Vis::HitTestInvisible;
+            }
             Some(st) => {
                 x.text = status_line_text(st, &d.modes);
+                x.color = color;
+                x.vis = Vis::HitTestInvisible;
+            }
+            None if !d.relay.is_empty() => {
+                x.text = elsewhere_line(&d.relay, None);
                 x.color = color;
                 x.vis = Vis::HitTestInvisible;
             }
@@ -828,6 +849,10 @@ const SOCIAL_MODE_WIDGETS: [&[&str]; 3] = [
 /// any), and Large is 500 wide (the build: 1250, with the right column's 754; the oracle's width,
 /// the user's choice).
 const SOCIAL_UNUSED: [&str; 3] = ["PlatformOnline", "Offline", "contentRight"];
+/// (the fork's own) The box and the list of the players on the other saved relays: the offline friends' (the build's
+/// offline WB friends), unused otherwise.
+const ELSEWHERE_BOX: &str = "Offline";
+const ELSEWHERE_LIST: &str = "socialListOffline";
 /// (the port's own) The Activity fold: the list it is made in, its fold's save slot, its widgets' names, the parts of
 /// a queue's row with their fill weights, and its texts' padding.
 const ACTIVITY_LIST: &str = "socialListRecent";
@@ -1057,6 +1082,13 @@ impl SocialPanel {
         let listed: Vec<SocialPlayerData> = o.listed.iter().map(SocialPlayerData::from).collect();
         // (the fork's own) the Steam friends playing the fork, in the platform friends' list
         let platform: Vec<SocialPlayerData> = o.platform.iter().map(SocialPlayerData::from).collect();
+        // (the fork's own) the players on the other saved relays, in the offline friends' list, each row naming its
+        // relay
+        let elsewhere: Vec<SocialPlayerData> = o
+            .elsewhere
+            .iter()
+            .map(|(relay, p)| SocialPlayerData { relay: relay.clone(), ..SocialPlayerData::from(p) })
+            .collect();
         let why = o.listed_why_text();
         Self::show_activity(cx, &Activity::of(&listed));
         for l in Self::lists(cx) {
@@ -1067,9 +1099,14 @@ impl SocialPanel {
             let players: &[SocialPlayerData] = match name.as_str() {
                 "socialListOnline" => &listed,
                 "socialListPlatformOnline" => &platform,
+                ELSEWHERE_LIST => &elsewhere,
                 _ => &[],
             };
             cx.visit::<SocialList, _>(l, |l, cx| l.populate(cx, players));
+            if name == ELSEWHERE_LIST && !elsewhere.is_empty() {
+                let header = format!("{} ({})", crate::menu::custom_text::OTHER_RELAYS_HEADER, elsewhere.len());
+                cx.visit::<SocialList, _>(l, |l, cx| l.set_header_text(cx, &header));
+            }
             if name == "socialListPlatformOnline" && !platform.is_empty() {
                 let header = format!("{} ({})", crate::menu::custom_text::STEAM_LIST_HEADER, platform.len());
                 cx.visit::<SocialList, _>(l, |l, cx| l.set_header_text(cx, &header));
@@ -1138,7 +1175,11 @@ impl SocialPanel {
         let prev = self.previous_mode;
         let left = find(cx, "scrollBoxLeft");
         if mode == 0 {
-            for (box_name, list) in [("Online", "socialListOnline"), ("PlatformOnline", "socialListPlatformOnline")] {
+            for (box_name, list) in [
+                ("Online", "socialListOnline"),
+                ("PlatformOnline", "socialListPlatformOnline"),
+                (ELSEWHERE_BOX, ELSEWHERE_LIST),
+            ] {
                 let l = find(cx, list);
                 let any = cx.visit::<SocialList, _>(l, |l, _| !l.players.is_empty()).unwrap_or(false);
                 let b = find(cx, box_name);
@@ -1198,6 +1239,7 @@ impl SocialPanel {
                 .unwrap_or(false);
             wd(cx, l).vis = if mode == 0 && collapsed { Vis::Collapsed } else { Vis::Visible };
         }
+        Self::show_elsewhere(cx, self.quick_invite_mode);
         self.previous_mode = mode;
     }
 
@@ -1236,6 +1278,23 @@ impl SocialPanel {
             let w = find(cx, n);
             wd(cx, w).vis = Vis::Collapsed;
         }
+        Self::show_elsewhere(cx, self.quick_invite_mode);
+    }
+
+    /// (the fork's own) The offline friends' box (`ELSEWHERE_BOX`) shows the other saved relays' players in every
+    /// mode while there are any, but in Quick Invite Mode (they cannot be invited); its platform list stays collapsed.
+    fn show_elsewhere(cx: &mut Cx<'_>, quick_invite_mode: bool) {
+        let any = !cx.view.session.online.elsewhere.is_empty();
+        let b = find(cx, ELSEWHERE_BOX);
+        if any && !quick_invite_mode {
+            if wd(cx, b).vis == Vis::Collapsed {
+                wd(cx, b).vis = Vis::SelfHitTestInvisible;
+            }
+        } else {
+            wd(cx, b).vis = Vis::Collapsed;
+        }
+        let l = find(cx, "socialListPlatformOffline");
+        wd(cx, l).vis = Vis::Collapsed;
     }
 
     /// (the port's own) The Activity fold, made once into the recently played list (socialListRecent: its header,
@@ -1592,6 +1651,15 @@ impl Controller for SocialPanel {
         }
         if self.mode != 0 && cx.view.now() - self.listed_at >= LISTED_EVERY_S {
             self.ask_listed(cx);
+        }
+    }
+
+    // (the fork's own) A panel Populate hid (no connection) is not painted, so its `tick` stops: it looks for the
+    // connection here, every frame, and shows again as soon as online play is back (a relay switch signs out and in
+    // again), not only when another screen populates it.
+    fn timers(&mut self, cx: &mut Cx<'_>, _dt: f64) {
+        if self.hidden_offline && online_connected(cx) {
+            self.populate(cx);
         }
     }
 
