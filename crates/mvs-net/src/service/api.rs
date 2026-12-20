@@ -522,6 +522,9 @@ pub struct DirectOptions {
 pub struct EpicBackend {
     pub options: Option<EosOptions>,
     pub missing: Option<EpicMissing>,
+    /// (the fork's own) Steam stands in Epic's place (`backend::steam`): with no EOS options, the lane signs in to
+    /// Steam.
+    pub steam: bool,
 }
 
 /// The LAN host's options: the direct options and its port.

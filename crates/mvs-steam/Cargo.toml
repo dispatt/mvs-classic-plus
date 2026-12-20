@@ -1,0 +1,13 @@
+[package]
+name = "mvs-steam"
+description = "(the fork's own) Steam for the game: steam_api64.dll loaded at run time, signed in under steam_appid.txt's app id (Spacewar's 480 by default) for the hours, the overlay and the friends list."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# steam_api64.dll, loaded at run time (third_party/steam)
+libloading.workspace = true
+# the DLL checked against Valve's, by its SHA-256, before it is loaded
+sha2.workspace = true

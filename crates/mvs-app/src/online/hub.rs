@@ -733,6 +733,7 @@ impl OnlineHub {
             players: self.players(),
             listed: self.listed.clone(),
             listed_why: self.listed_why.clone(),
+            platform: Vec::new(),
             session,
             party: self.party.clone(),
             browse: self.browse.clone(),

@@ -58,6 +58,10 @@ pub trait Load: Send {
 pub trait Loaders: Send {
     fn relay(&mut self, o: &RelayOptions, now: f64) -> Box<dyn Load>;
     fn epic(&mut self, o: &EosOptions, now: f64) -> Box<dyn Load>;
+    /// (the fork's own) Steam in Epic's place (`EpicBackend::steam`).
+    fn steam(&mut self, _now: f64) -> Box<dyn Load> {
+        Box::new(Ready(Some(Err("Steam is not set up in this run".to_owned()))))
+    }
 }
 
 /// A relay's connect on a worker (link/relay.rs begin_connect): dropped, it is cancelled and a client it still makes is
@@ -147,6 +151,10 @@ impl Loaders for SystemLoaders {
             Ok(b) => Box::new(SigningIn(Some(b))),
             Err(e) => Box::new(Ready(Some(Err(e)))),
         }
+    }
+
+    fn steam(&mut self, _now: f64) -> Box<dyn Load> {
+        Box::new(Ready(Some(crate::backend::steam::load_steam())))
     }
 }
 
@@ -570,6 +578,7 @@ impl SignIn {
             Signed::Relay(o) => self.o.loaders.relay(o, now),
             Signed::Epic(e) => match &e.options {
                 Some(o) => self.o.loaders.epic(o, now),
+                None if e.steam => self.o.loaders.steam(now),
                 None => {
                     let why = e.missing.unwrap_or(EpicMissing::NotInstalled);
                     // (missing: off with the reason, never a retry)

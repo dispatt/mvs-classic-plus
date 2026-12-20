@@ -667,6 +667,7 @@ dependencies = [
  "mvs-sim",
  "mvs-sim-trace",
  "mvs-stage",
+ "mvs-steam",
  "mvs-store",
  "mvs-trace",
  "mvs-ui",
@@ -859,6 +860,7 @@ dependencies = [
  "mvs-relay",
  "mvs-sim",
  "mvs-sim-trace",
+ "mvs-steam",
  "mvs-store",
  "mvs-trace",
  "rand",
@@ -1037,6 +1039,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "mvs-steam"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "sha2 0.10.9",
 ]
 
 [[package]]

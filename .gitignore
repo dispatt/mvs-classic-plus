@@ -22,3 +22,6 @@
 Thumbs.db
 .DS_Store
 *.log
+
+# (the fork's own) Valve's Steam runtime: a local copy only, never committed (third_party/steam/README.md)
+/third_party/steam/*.dll

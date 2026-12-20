@@ -1045,7 +1045,17 @@ fn main() -> ExitCode {
     mvs_audio::out::wasapi::set_muted(a.muted);
     mvs_app::platform::set_background(a.background);
     let data = a.shell.data.clone();
-    match run(a) {
+    // (the fork's own) Steam signed in before the window's device is made, so its overlay hooks it: the player's
+    // game alone (`--play`), never a scripted or dev run
+    let steam = a.play;
+    if steam {
+        mvs_app::steam::start(&data);
+    }
+    let r = run(a);
+    if steam {
+        mvs_app::steam::shutdown();
+    }
+    match r {
         Ok(()) => ExitCode::SUCCESS,
         // (a driver update or crash: the player is told, the reason kept in crash.log)
         Err(e) if e.is_device_lost() => {

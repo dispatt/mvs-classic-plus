@@ -52,6 +52,7 @@ that compare against them skip and say so.
 | `mvs-host` | the host core: the rules of one online session, run by the player who hosts it |
 | `mvs-relay` | the relay: lobbies, searches, invites, the links that carry packets, the referees (the game's direct host runs it too) |
 | `mvs-relay-server` | the `mvs-relay` program anyone may run: its config, key and log around `mvs-relay` |
+| `mvs-steam` | (the fork's own) Steam, optional: steam_api64.dll at run time for the hours, the overlay, the friends list and the peer-to-peer backend |
 | **Experiments** | |
 | `trial-light` | UE 4.26's own deferred lighting and tonemapper from the global shader cache over a captured G-buffer |
 

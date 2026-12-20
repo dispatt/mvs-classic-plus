@@ -9,6 +9,7 @@
 
 pub mod eos;
 pub mod memory;
+pub mod steam;
 
 use indexmap::IndexSet;
 

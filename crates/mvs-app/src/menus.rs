@@ -1583,6 +1583,7 @@ fn online_before(shell: &mut Shell, view: &mut MenuView) {
     let now = h.clock();
     // (the session's view, its events the frame's: replaced each frame)
     view.session.online = h.frame(crate::online::glue::prefs_of(&shell.settings), now);
+    crate::steam::online(&mut view.session.online);
     if let Some(name) = h.saved_name.take() {
         shell.settings.profile.name = name;
     }

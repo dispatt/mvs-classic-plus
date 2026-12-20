@@ -694,6 +694,7 @@ impl App {
             if let Some(size) = resized {
                 self.shell.resize(size)?;
             }
+            crate::steam::frame(&mut self.shell.window, &mut self.shell.devices);
             // (the window's pointer follows the mouse whatever shows; no screen has owned it or taken input yet. A
             // scripted run takes no real mouse or keyboard: its script drives the screens.)
             let scripted = self.shell.script.is_some();

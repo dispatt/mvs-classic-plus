@@ -47,6 +47,7 @@ pub mod self_check;
 pub mod selftest;
 pub mod shapes;
 pub mod spectator;
+pub mod steam;
 pub mod swim_test;
 pub mod tape;
 pub mod tutorial;

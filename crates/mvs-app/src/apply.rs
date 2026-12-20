@@ -185,7 +185,9 @@ impl Shell {
             self.swap.set_frame_limit(fps, vsync);
             self.apply.frame_limit = Some(limit);
         }
-        self.window.confine_cursor(self.settings.input.players[0].lock_mouse_to_viewport);
+        // (the fork's own) not while Steam's overlay is open: its mouse is the overlay's
+        let lock = self.settings.input.players[0].lock_mouse_to_viewport && !crate::steam::overlay_active();
+        self.window.confine_cursor(lock);
         let mut volumes = volumes_of(&self.settings.audio);
         // PandaGameInstance On Alt Tabbed (@94892 -> @8361): the master volume is 0 while the window is not the
         // foreground one and either it is minimised or Mute On Lost Focus is on.

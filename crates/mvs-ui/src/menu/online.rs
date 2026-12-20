@@ -256,6 +256,9 @@ pub struct OnlineView {
     /// The online list (this player left out), and why it is empty when it could not be asked (None: it was).
     pub listed: Vec<OnlinePlayer>,
     pub listed_why: Option<BrowseNote>,
+    /// (the fork's own) The Steam friends playing the fork, by their relay id: as the online list has them, else
+    /// not present (`mvs-app` steam.rs). Empty without Steam.
+    pub platform: Vec<OnlinePlayer>,
     pub session: Option<SessionView>,
     pub party: Option<PartyView>,
     /// The last browse's answer (None: none asked, or not answered yet).

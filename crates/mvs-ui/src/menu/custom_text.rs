@@ -369,6 +369,8 @@ pub const INVITES_SETTING_TOOLTIP: &str =
     "Let other players invite you to their party or their custom game. Off: their invites do not reach you.";
 /// The social panel's list header: the relay's online players (the build's line there reads online WB friends).
 pub const ONLINE_LIST_HEADER: &str = "Online Players";
+/// (the fork's own) The social panel's platform list header: the Steam friends playing the fork.
+pub const STEAM_LIST_HEADER: &str = "Steam Friends";
 pub const ONLINE_LIST_NO_APP: &str = "The online list needs the app.";
 pub const ONLINE_LIST_NO_ANSWER: &str = "The online list could not be fetched. Try again in a moment.";
 /// The custom game browser's answers with no net service and with no answer in time.

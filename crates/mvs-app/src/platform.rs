@@ -617,6 +617,20 @@ impl Window {
     }
 
     /// The menus' input since the last `take_menu_input`, to read.
+    /// (the fork's own) Steam's overlay opened over the game: the cursor let go and the held keys released, as the
+    /// window's loss of focus does (Msg::Blur).
+    pub fn overlay_blur(&mut self, devices: &mut Devices) {
+        self.release_cursor();
+        self.keys.held.clear();
+        self.blurred = true;
+        devices.blur();
+    }
+
+    /// (the fork's own) The menus' input of this frame dropped (Steam's overlay has the mouse and keyboard).
+    pub fn drop_menu_input(&mut self) {
+        self.menu_input.clear();
+    }
+
     pub fn menu_input(&self) -> &[MenuInput] {
         &self.menu_input
     }

@@ -303,6 +303,7 @@ fn epic_on() -> EpicBackend {
     EpicBackend {
         options: Some(EosOptions { files, product: "test".into(), version: "test".into(), ..Default::default() }),
         missing: None,
+        steam: false,
     }
 }
 
@@ -468,7 +469,7 @@ fn one_backend_changes() {
 
     // missing files: off with the reason
     let mut c = with("c:3", false, None);
-    c.epic = Some(EpicBackend { options: None, missing: Some(EpicMissing::NotInstalled) });
+    c.epic = Some(EpicBackend { options: None, missing: Some(EpicMissing::NotInstalled), steam: false });
     t.set(c);
     let missing = Some(OffWhy::Missing { why: EpicMissing::NotInstalled });
     assert!(t.wait_for(BYE_MS + 1000.0, |t| t.why(EPIC) == missing), "epic missing: off with the reason");

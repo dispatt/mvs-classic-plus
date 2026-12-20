@@ -86,9 +86,18 @@ fn epic_of(data: &Path, version: &str) -> EpicBackend {
                 spin: false,
             }),
             missing: None,
+            steam: false,
         },
-        None => EpicBackend { options: None, missing: Some(EpicMissing::NotSetUp) },
+        // (the fork's own) no Epic SDK here: Steam in its place when the player turned it on (MVS_STEAM_P2P) and
+        // the game signed in to Steam
+        None if steam_p2p() => EpicBackend { options: None, missing: None, steam: true },
+        None => EpicBackend { options: None, missing: Some(EpicMissing::NotSetUp), steam: false },
     }
+}
+
+/// (the fork's own) MVS_STEAM_P2P set, and the game signed in to Steam (`crate::steam`).
+fn steam_p2p() -> bool {
+    std::env::var_os("MVS_STEAM_P2P").is_some() && mvs_steam::get().is_some()
 }
 
 /// The online config as the service takes it: Epic's from `epic_of`; `loopback` keeps every listen and announce

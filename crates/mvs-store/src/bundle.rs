@@ -39,6 +39,10 @@ pub struct Bundle {
     pub kinds: IndexMap<String, u64>,
     /// The kinds it adds entries to, each with its pack's file name in the folder.
     pub packs: IndexMap<String, String>,
+    /// (the fork's own) A runtime package's runtime (`steam`: Valve's Steam DLL, which the game loads): no packs, no
+    /// layer; the store never takes it (the launcher's packages leave it out of the layer). None: a store package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 /// `merge.json`: by kind, by path, the patch of the base's entry.
@@ -134,6 +138,7 @@ pub fn make(base: &Path, with: &Path, key: &str, name: &str, version: &str, out:
         build_id: mb.build_id.clone(),
         kinds: versions(&mb),
         packs,
+        runtime: None,
     };
     write_json(&out.join(BUNDLE_MERGE), &merges)?;
     write_json(&out.join(BUNDLE_MANIFEST), &bundle)?;

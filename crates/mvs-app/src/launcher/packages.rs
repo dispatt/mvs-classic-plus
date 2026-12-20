@@ -6,6 +6,10 @@
 //!
 //! A `.mvs` file is a zip under a name of its own, so a player does not unzip it: `package.json`, `merge.json` and
 //! `<kind>.pack` files, no folders. Every file is the player's, read as untrusted: one that does not read is a note.
+//!
+//! A runtime package (`package.json`'s `runtime`) holds no packs and never reaches the store. The one runtime is
+//! `steam`: Valve's steam_api64.dll, which the game loads ([`steam_dll`], `crate::steam`), taken only when its SHA-256
+//! is one of Valve's (`mvs_steam::VALVE_DLL_SHA256`), so a package cannot hand the game other code.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -32,7 +36,12 @@ pub struct Package {
     /// Its package file's SHA-256, lower-case hex.
     pub hash: String,
     pub on: bool,
+    /// A runtime package's runtime (`steam`), None for a store package.
+    pub runtime: Option<String>,
 }
+
+/// The runtime of the Steam package.
+pub const STEAM: &str = "steam";
 
 /// The packages folder and its list.
 #[derive(Debug)]
@@ -89,7 +98,7 @@ impl Packages {
                     continue;
                 }
                 let on = !self.off.contains(&key);
-                list.push(Package { key, name: b.name, version: b.version, hash, on });
+                list.push(Package { key, name: b.name, version: b.version, hash, on, runtime: b.runtime });
             }
         }
         list.sort_by(|a, b| a.key.cmp(&b.key));
@@ -130,14 +139,69 @@ impl Packages {
         self.save()
     }
 
-    /// The packages on: each one's folder and hash (the worker request's `packages`).
+    /// The store packages on: each one's folder and hash (the worker request's `packages`; runtime packages are not
+    /// the store's).
     pub fn active(&self) -> Vec<(PathBuf, String)> {
-        self.list.iter().filter(|p| p.on).map(|p| (self.dir.join(&p.key), p.hash.clone())).collect()
+        self.store_on().map(|p| (self.dir.join(&p.key), p.hash.clone())).collect()
     }
 
-    /// The files whose size and time tell the packages on apart (the launcher's stamp of an apply).
+    /// The files whose size and time tell the store packages on apart (the launcher's stamp of an apply).
     pub fn stamp_files(&self) -> Vec<PathBuf> {
-        self.list.iter().filter(|p| p.on).map(|p| self.dir.join(&p.key).join(INSTALLED)).collect()
+        self.store_on().map(|p| self.dir.join(&p.key).join(INSTALLED)).collect()
+    }
+
+    fn store_on(&self) -> impl Iterator<Item = &Package> {
+        self.list.iter().filter(|p| p.on && p.runtime.is_none())
+    }
+
+    /// The DLL of the runtime package `runtime` that is on, when one is installed.
+    fn runtime_file(&self, runtime: &str, file: &str) -> Option<PathBuf> {
+        let p = self.list.iter().find(|p| p.on && p.runtime.as_deref() == Some(runtime))?;
+        Some(self.dir.join(&p.key).join(file))
+    }
+}
+
+/// The Steam package's DLL in the data folder `data`, when one is installed and on (checked again as it is loaded:
+/// `mvs_steam::start`).
+pub fn steam_dll(data: &Path) -> Option<PathBuf> {
+    Packages::new(data).runtime_file(STEAM, mvs_steam::DLL).filter(|f| f.is_file())
+}
+
+/// The Steam package written to `out` (a `.mvs` file): Valve's DLL `dll`, checked (`mvs_steam::valve_dll`), and a
+/// manifest of the runtime `steam`, its version `version`. Kept apart from the repo, as Valve's file is.
+pub fn make_steam(dll: &Path, version: &str, out: &Path) -> Result<(), String> {
+    mvs_steam::valve_dll(dll)?;
+    let bundle = mvs_store::bundle::Bundle {
+        format: mvs_store::bundle::BUNDLE_FORMAT,
+        key: STEAM.to_owned(),
+        name: "Steam".to_owned(),
+        version: version.to_owned(),
+        build_id: String::new(),
+        kinds: Default::default(),
+        packs: Default::default(),
+        runtime: Some(STEAM.to_owned()),
+    };
+    let manifest = serde_json::to_vec_pretty(&bundle).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(dll).map_err(|e| format!("{}: {e}", dll.display()))?;
+    let entries = [
+        zip::Entry { name: BUNDLE_MANIFEST.into(), data: manifest, executable: false },
+        zip::Entry { name: BUNDLE_MERGE.into(), data: b"{}".to_vec(), executable: false },
+        zip::Entry { name: mvs_steam::DLL.into(), data: bytes, executable: false },
+    ];
+    std::fs::write(out, zip::write(&entries)?).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// Why the unpacked package `b` in `part` is refused as to its runtime: a store package holding a DLL, an unknown
+/// runtime, a runtime package with packs, a Steam package without Valve's DLL.
+fn runtime_fits(b: &mvs_store::bundle::Bundle, part: &Path) -> Result<(), String> {
+    let dll = part.join(mvs_steam::DLL);
+    match b.runtime.as_deref() {
+        None if dll.exists() => Err(format!("it holds {}, which only the Steam package does", mvs_steam::DLL)),
+        None => Ok(()),
+        Some(r) if r != STEAM => Err(format!("its runtime {r:?} is not one this launcher knows")),
+        Some(_) if !b.packs.is_empty() => Err("a runtime package holds no packs".to_owned()),
+        Some(_) if !dll.is_file() => Err(format!("it holds no {}", mvs_steam::DLL)),
+        Some(_) => mvs_steam::valve_dll(&dll),
     }
 }
 
@@ -168,7 +232,7 @@ pub fn install(dir: &Path, file: &Path) -> Result<(String, String), String> {
     let allowed = |n: &str| {
         !n.contains(['/', '\\', ':'])
             && !n.starts_with('.')
-            && (n == BUNDLE_MANIFEST || n == BUNDLE_MERGE || n.ends_with(".pack"))
+            && (n == BUNDLE_MANIFEST || n == BUNDLE_MERGE || n.ends_with(".pack") || n == mvs_steam::DLL)
     };
     if let Some(e) = entries.iter().find(|e| !allowed(&e.name)) {
         return Err(format!("it holds {}, which a package does not", e.name));
@@ -195,6 +259,7 @@ pub fn install(dir: &Path, file: &Path) -> Result<(String, String), String> {
         if let Some(f) = b.packs.values().find(|f| !part.join(f).is_file()) {
             return Err(format!("its {f} is missing"));
         }
+        runtime_fits(&b, &part)?;
         Ok(b)
     })();
     let b = match unpacked {
@@ -225,15 +290,23 @@ mod tests {
 
     /// A package file of the key `key` holding `extra` beside its manifest and patches.
     fn package(dir: &Path, key: &str, extra: &str) -> PathBuf {
-        let bundle = serde_json::json!({
+        runtime_package(dir, key, None, &[(extra, b"x")])
+    }
+
+    /// A package file of the key `key`, of the runtime `runtime`, holding `files` (name, bytes; an empty name: none).
+    fn runtime_package(dir: &Path, key: &str, runtime: Option<&str>, files: &[(&str, &[u8])]) -> PathBuf {
+        let mut bundle = serde_json::json!({
             "format": 1, "key": key, "name": "Tester", "version": "1.0", "buildId": "b", "kinds": {}, "packs": {}
         });
+        if let Some(r) = runtime {
+            bundle["runtime"] = r.into();
+        }
         let mut entries = vec![
             zip::Entry { name: BUNDLE_MANIFEST.into(), data: bundle.to_string().into_bytes(), executable: false },
             zip::Entry { name: BUNDLE_MERGE.into(), data: b"{}".to_vec(), executable: false },
         ];
-        if !extra.is_empty() {
-            entries.push(zip::Entry { name: extra.into(), data: b"x".to_vec(), executable: false });
+        for (name, data) in files.iter().filter(|(n, _)| !n.is_empty()) {
+            entries.push(zip::Entry { name: (*name).into(), data: data.to_vec(), executable: false });
         }
         let p = dir.join(format!("{key}.mvs"));
         std::fs::write(&p, zip::write(&entries).unwrap()).unwrap();
@@ -279,6 +352,44 @@ mod tests {
         assert!(install(&dir, &not_zip).is_err());
         // (nothing half-unpacked is left)
         assert!(std::fs::read_dir(&dir).map_or(true, |mut rd| rd.next().is_none()));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_steam_package_takes_valves_dll_alone_and_stays_out_of_the_store() {
+        let data = folder("steam");
+        let dir = data.join(DIR);
+        let dll = mvs_steam::DLL;
+        // (a store package with a DLL, an unknown runtime, a DLL of another hash, no DLL)
+        let sneaky = runtime_package(&data, "sneaky", None, &[(dll, b"code")]);
+        assert!(install(&dir, &sneaky).unwrap_err().contains("only the Steam package"));
+        let odd = runtime_package(&data, "odd", Some("other"), &[]);
+        assert!(install(&dir, &odd).unwrap_err().contains("runtime"));
+        let fake = runtime_package(&data, "steam", Some(STEAM), &[(dll, b"not Valve's")]);
+        assert!(install(&dir, &fake).unwrap_err().contains("is not Valve's"));
+        let empty = runtime_package(&data, "steam", Some(STEAM), &[]);
+        assert!(install(&dir, &empty).unwrap_err().contains("holds no"));
+        assert!(steam_dll(&data).is_none());
+        // Valve's own (the local copy: never committed, third_party/steam/README.md)
+        let valve = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/steam").join(dll);
+        if !valve.is_file() {
+            eprintln!("no {} here: the install of Valve's DLL not checked", valve.display());
+            let _ = std::fs::remove_dir_all(&data);
+            return;
+        };
+        let real = data.join("steam.mvs");
+        make_steam(&valve, "1.62", &real).unwrap();
+        assert!(make_steam(&real, "1.62", &data.join("x.mvs")).is_err(), "only Valve's DLL makes one");
+        assert_eq!(install(&dir, &real).unwrap(), ("Steam".to_owned(), "1.62".to_owned()));
+        let store = package(&data, "tester", "");
+        install(&dir, &store).unwrap();
+        let mut p = Packages::new(&data);
+        assert_eq!(p.list.len(), 2);
+        assert_eq!(p.active(), vec![(dir.join("tester"), p.list[1].hash.clone())], "the Steam package is no layer");
+        assert_eq!(p.stamp_files(), vec![dir.join("tester").join(INSTALLED)]);
+        assert_eq!(steam_dll(&data), Some(dir.join("steam").join(dll)));
+        p.toggle("steam").unwrap();
+        assert!(steam_dll(&data).is_none(), "off: the game does not load it");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

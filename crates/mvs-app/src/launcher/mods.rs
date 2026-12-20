@@ -315,7 +315,8 @@ impl Mods {
             .list
             .iter()
             .map(|p| GameplayMod {
-                kind: ModKind::Character,
+                // (a runtime package, Steam's, is a feature of the game, not a fighter)
+                kind: if p.runtime.is_some() { ModKind::Feature } else { ModKind::Character },
                 name: p.name.clone(),
                 key: Some(p.key.clone()),
                 on: p.on,

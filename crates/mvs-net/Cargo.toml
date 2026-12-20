@@ -19,6 +19,8 @@ socket2.workspace = true
 if-addrs = "=0.15.0"
 # the EOS backend's SDK, loaded at run time
 libloading.workspace = true
+# (the fork's own) Steam as the peer-to-peer backend where Epic's SDK is missing (backend/steam.rs)
+mvs-steam.workspace = true
 indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

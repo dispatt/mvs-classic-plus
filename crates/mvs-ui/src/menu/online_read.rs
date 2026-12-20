@@ -57,6 +57,7 @@ pub struct OnlineSeen {
     connected: bool,
     players: Vec<OnlinePlayer>,
     listed: Vec<OnlinePlayer>,
+    platform: Vec<OnlinePlayer>,
     why: Option<BrowseNote>,
     party: Option<PartyView>,
     queued: bool,
@@ -69,6 +70,7 @@ impl OnlineSeen {
             connected: v.connected,
             players: v.players.clone(),
             listed: v.listed.clone(),
+            platform: v.platform.clone(),
             why: v.listed_why.clone(),
             party: v.party.clone(),
             queued: v.queued(),
@@ -80,6 +82,7 @@ impl OnlineSeen {
         self.connected == v.connected
             && self.players == v.players
             && self.listed == v.listed
+            && self.platform == v.platform
             && self.why == v.listed_why
             && self.party == v.party
             && self.queued == v.queued()

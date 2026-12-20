@@ -824,7 +824,8 @@ const SOCIAL_MODE_WIDGETS: [&[&str]; 3] = [
 /// Deviation: the panel lists the relay's online list (socialListOnline: everyone listed, there are no friends) under
 /// the header ONLINE_LIST_HEADER, and the recently played list's place holds the port's Activity fold
 /// (init_activity). The platform and offline lists and the Large mode's right column (search, the request lists,
-/// Refresh) stay collapsed, and Large is 500 wide (the build: 1250, with the right column's 754; the oracle's width,
+/// Refresh) stay collapsed (the fork's own: the platform list shows the Steam friends playing the fork while there are
+/// any), and Large is 500 wide (the build: 1250, with the right column's 754; the oracle's width,
 /// the user's choice).
 const SOCIAL_UNUSED: [&str; 3] = ["PlatformOnline", "Offline", "contentRight"];
 /// (the port's own) The Activity fold: the list it is made in, its fold's save slot, its widgets' names, the parts of
@@ -1054,6 +1055,8 @@ impl SocialPanel {
         }
         let o = &cx.view.session.online;
         let listed: Vec<SocialPlayerData> = o.listed.iter().map(SocialPlayerData::from).collect();
+        // (the fork's own) the Steam friends playing the fork, in the platform friends' list
+        let platform: Vec<SocialPlayerData> = o.platform.iter().map(SocialPlayerData::from).collect();
         let why = o.listed_why_text();
         Self::show_activity(cx, &Activity::of(&listed));
         for l in Self::lists(cx) {
@@ -1063,9 +1066,14 @@ impl SocialPanel {
             }
             let players: &[SocialPlayerData] = match name.as_str() {
                 "socialListOnline" => &listed,
+                "socialListPlatformOnline" => &platform,
                 _ => &[],
             };
             cx.visit::<SocialList, _>(l, |l, cx| l.populate(cx, players));
+            if name == "socialListPlatformOnline" && !platform.is_empty() {
+                let header = format!("{} ({})", crate::menu::custom_text::STEAM_LIST_HEADER, platform.len());
+                cx.visit::<SocialList, _>(l, |l, cx| l.set_header_text(cx, &header));
+            }
             if name == "socialListOnline" {
                 cx.visit::<SocialList, _>(l, |l, cx| l.set_empty_text(cx, (!why.is_empty()).then_some(why.as_str())));
                 // (the port's own) the header counts the players listed; no count when the list could not be asked
@@ -1219,7 +1227,12 @@ impl SocialPanel {
             let o = find(cx, "Offline");
             wd(cx, o).vis = Vis::Collapsed;
         }
+        // (the fork's own) the platform friends' list shows while Steam lists friends playing the fork
+        let steam = !cx.view.session.online.platform.is_empty();
         for n in SOCIAL_UNUSED {
+            if n == "PlatformOnline" && steam {
+                continue;
+            }
             let w = find(cx, n);
             wd(cx, w).vis = Vis::Collapsed;
         }
