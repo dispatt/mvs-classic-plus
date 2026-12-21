@@ -202,10 +202,12 @@ impl RelayScreen {
         }
     }
 
-    /// (the fork's own) A box of the relay to add: its title, the text in it, the answer's handler.
+    /// (the fork's own) A box of the relay to add: its title, the text in it, the answer's handler. Each step's box
+    /// has its own modal id: the address's box is still open (it closes once its GO returns) when the name's opens.
     fn ask(&mut self, cx: &mut Cx<'_>, title: &str, current: &str, answer: u32) {
         let extra = format!("text:{current}");
-        let Some(b) = Manager::show_modal(cx, "UI_SetUsername", "addRelay", title, &extra) else { return };
+        let id = if answer == H_ADD_NAME { "addRelayName" } else { "addRelayAddress" };
+        let Some(b) = Manager::show_modal(cx, "UI_SetUsername", id, title, &extra) else { return };
         let me = cx.w;
         cx.visit::<SetUsername, _>(b, |b, _| b.code_entered.add(Handler { owner: me, id: answer }));
     }
