@@ -40,6 +40,9 @@ pub struct LabConfig {
     pub wheel: mvs_protocol::lobby_rules::WheelOptions,
     /// (the port's own) The Parry rule (the Lab's Experimental Settings): a change restarts the match at the unpause.
     pub parry: bool,
+    /// (the port's own) KO Zoom on every predicted ring-out (the Lab's Experimental Settings): a change restarts
+    /// the match at the unpause.
+    pub ko_zoom: bool,
     /// (the port's own) The dodge meter's rules (the Lab's Experimental Settings): a change restarts the match at
     /// the unpause.
     pub dodge: mvs_protocol::lobby_rules::DodgeOptions,
@@ -72,6 +75,10 @@ pub trait LabSession {
     fn request_kick_player(&mut self, account_id: &str);
     /// PlayerController.BPI_Pause.
     fn pause(&mut self, on: bool);
+    fn analysis_on(&self) -> bool {
+        false
+    }
+    fn set_analysis(&mut self, _on: bool) {}
     /// TrainingGameState.OnTrainingConfigUpdateFromServer: the config broadcast since the last call.
     fn take_config(&mut self) -> Option<LabConfig>;
     /// MatchmakingHandler.bIsMatchmaking: the online queue searches while the Lab runs (Wait in the Lab).

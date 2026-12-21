@@ -375,7 +375,16 @@ impl MemoryNet {
             gone: false,
         });
         s.players.insert(id.clone(), end);
-        MemoryBackend { net: self.clone(), me: id, end, kind, asks: 0, relay_proto: None }
+        MemoryBackend {
+            net: self.clone(),
+            me: id,
+            end,
+            kind,
+            asks: 0,
+            relay_proto: None,
+            hosts_first: false,
+            create_fails: None,
+        }
     }
 
     /// Runs every delivery due by `now`, in time order.
@@ -427,9 +436,22 @@ pub struct MemoryBackend {
     asks: u32,
     /// What its sign-in says of the relay's cores' protocol (`with_relay_proto`).
     relay_proto: Option<u32>,
+    /// (the fork's own) It hosts a custom game before the relay, as Steam's backend does (`as_steam`).
+    hosts_first: bool,
+    /// (the fork's own) Its lobbies' make fails with this (`as_steam`).
+    create_fails: Option<String>,
 }
 
 impl MemoryBackend {
+    /// (the fork's own) The backend as Steam's in Epic's place: it hosts a custom game before the relay; `fails`: its
+    /// lobbies' make fails with it.
+    #[must_use]
+    pub fn as_steam(mut self, fails: Option<&str>) -> MemoryBackend {
+        self.hosts_first = true;
+        self.create_fails = fails.map(str::to_owned);
+        self
+    }
+
     /// The backend as a relay's sign-in whose welcome names its cores' protocol `proto` (None: says none, as an
     /// older relay).
     #[must_use]
@@ -530,10 +552,15 @@ impl Backend for MemoryBackend {
         self.relay_proto
     }
 
+    fn hosts_first(&self) -> bool {
+        self.hosts_first
+    }
+
     fn create_lobby(&mut self, bucket: &str, max: u32, listed: Option<Listed>) -> Ask {
         let net = self.net.clone();
         let mut s = net.state();
-        let r = self.live(&s).and_then(|()| {
+        let fails = self.create_fails.clone();
+        let r = self.live(&s).and_then(|()| fails.map_or(Ok(()), Err)).and_then(|()| {
             let id = s.new_lobby_id();
             let listed = listed.map(|l| s.listing(&l, None)).transpose()?;
             let l = MemoryLobby {

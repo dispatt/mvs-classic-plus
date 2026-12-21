@@ -7,13 +7,21 @@ Steam, the game runs as it always has.
 - **Hours**: Steam counts the time the game runs.
 - **Overlay**: Shift+Tab opens Steam's overlay over the game. While it is open, the game lets go of the mouse and
   the menus take no keyboard or mouse input.
-- **Steam friends in the social panel**: friends who are playing the fork are listed under "Steam Friends". A friend
-  who is on the same relay's online list can be invited with the row's "+", which is the relay's own party or lobby
-  invite.
-- **Steam peer-to-peer (opt-in)**: with `MVS_STEAM_P2P` set and no Epic SDK in the game's folder, Steam stands in
-  Epic's place: its lobbies, and links through Valve's relays (no port forwarding, no address shown). The relay can
-  then send a match's packets straight between two Steam players when that is faster (the match path), as it does
-  with Epic.
+- **Controllers**: app 480 ships Spacewar's own Steam Input layout, which would take the pads and send the game
+  nothing it reads. The game gives Steam Input a manifest of its own (`steam-input` in the data folder) naming the
+  Steam client's "Gamepad" templates, copied from the player's Steam install, so every pad reaches the game as a
+  plain gamepad. `MVS_STEAM_OWN_PADS` set leaves the pads to Steam Input's own layout.
+- **Steam friends in the social panel**: friends who are playing the fork are listed under "Steam Friends", each
+  invitable with the row's "+". The invite goes through Steam: no relay is needed on either side.
+- **Steam peer-to-peer**: with the Steam package on, Steam stands in Epic's place (an Epic SDK in the game's
+  folder is then left unused): its lobbies, and links through Valve's network (direct where it can, Valve's relays
+  where it cannot; no port forwarding, no address shown). A custom game is hosted on Steam first, so Steam friends join it peer-to-peer; when
+  Steam's lobby cannot be made it is hosted on the relay as before. Players on the relay alone cannot join a game
+  hosted on Steam. `MVS_NO_STEAM_P2P` set keeps Steam to the overlay, hours and friends list.
+- **Steam's own invites**: while a custom game is hosted on Steam, the friends list's "Invite to game" (and a
+  friend's "Join game") sends it to the friend's game, which shows it as an invite.
+- **Mods**: two games meet only with the same packages on, at the same files (the compatibility id holds them), so
+  a modded game plays online with players running the same mods, on Steam or the relay.
 
 ## How to turn it on
 Steam comes as a package, `steam.mvs`, shared by hand like a fighter's package: it holds Valve's `steam_api64.dll`,
@@ -48,8 +56,7 @@ Another app id in `steam_appid.txt` is used as it is.
 1. Open the game with Steam running: Shift+Tab opens the overlay, in the menus and in a match, and closing it gives
    back the mouse and keyboard.
 2. The Steam profile shows "Playing Spacewar" and its hours go up.
-3. With a friend running the fork on the same relay: they show under Steam Friends in the social panel, and "+"
-   invites them to the party.
-4. Steam peer-to-peer, both players with `MVS_STEAM_P2P=1`: a custom lobby's match and a queue match play. The
-   launcher does not sign in to Steam itself, so its Epic line and network test still say Epic is not set up; the
-   game's own status shows the lane signed in. Its menus name the lane "Epic".
+3. With a Steam friend running the fork (no relay needed): they show under Steam Friends in the social panel.
+   Host a custom game: its lobby line says "via Steam". "+" on their row, or Steam's "Invite to game", reaches their
+   game as an invite; they accept and join, and the match plays.
+4. With the same packages on both sides (Jason, say), the same works; with different packages the games do not meet.

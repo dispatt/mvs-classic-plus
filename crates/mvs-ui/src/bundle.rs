@@ -17,6 +17,8 @@ pub use mvs_view::skins::{CENTRAL_PALETTE, CENTRAL_PALETTE_VECTORS};
 /// A UI bundle.
 #[derive(Debug, Default)]
 pub struct Bundle {
+    /// Full-size post-match banners and stat icons, by object name.
+    pub result_art: IndexMap<String, String>,
     /// The widget classes by name.
     pub widgets: IndexMap<String, ClassData>,
     /// PFG's typefaces: typeface name -> its font face's build path (the font kind's entry).
@@ -845,18 +847,22 @@ fn big_stages(
     store: &mvs_store::Store,
     stages: &[(String, String)],
 ) -> Result<Vec<(String, mvs_sim::setup::TeamStyle)>> {
-    use mvs_sim::setup::TeamStyle;
     let mut out = Vec::new();
     for (_, key) in stages {
         let st: std::sync::Arc<mvs_data::StageEntry> = mvs_data::shared(store, &mvs_data::path::stage(key))
             .map_err(|e| Error::Format { what: format!("gamedata stage {key}"), why: e.to_string() })?;
-        for style in [TeamStyle::TwoVsTwo, TeamStyle::FreeForAll] {
-            if mvs_sim::world::starts::big_match_starts_ok(&st.data, style) {
-                out.push((key.clone(), style));
-            }
-        }
+        record_big_styles(&mut out, key, &st.data);
     }
     Ok(out)
+}
+
+fn record_big_styles(out: &mut Vec<(String, mvs_sim::setup::TeamStyle)>, key: &str, data: &mvs_data::StageData) {
+    use mvs_sim::setup::TeamStyle;
+    for style in [TeamStyle::TwoVsTwo, TeamStyle::FreeForAll] {
+        if mvs_sim::world::starts::big_match_starts_ok(data, style) {
+            out.push((key.to_owned(), style));
+        }
+    }
 }
 
 fn entry_path(pack: &mvs_store::Pack, entry: &str) -> Result<String> {
@@ -877,7 +883,40 @@ impl Bundle {
             b.stages = mvs_data::stage_levels(store)
                 .map_err(|e| Error::Format { what: "gamedata stages".into(), why: e.to_string() })?;
             b.big_stages = big_stages(store, &b.stages)?;
-            b.add_custom_maps(&mvs_stage::shipped());
+            let layouts = mvs_stage::shipped();
+            b.add_custom_maps(&layouts);
+            for layout in &layouts {
+                let base: std::sync::Arc<mvs_data::StageEntry> =
+                    mvs_data::shared(store, &mvs_data::path::stage(&layout.base))
+                        .map_err(|e| Error::Format { what: layout.key.clone(), why: e.to_string() })?;
+                // Hand-placed collision needs no scenery. Only read mesh bounds for piece-tied boxes.
+                let stage = mvs_stage::compose_stage(&base.data, &[], layout, &|_| None)
+                    .map(|c| c.data)
+                    .or_else(|_| mvs_render::scenery::layout::composed_stage_data(store, &base.data, layout));
+                if let Ok(stage) = stage {
+                    record_big_styles(&mut b.big_stages, &layout.stage_name(), &stage);
+                }
+            }
+            if let Ok(pack) = store.kind("texture") {
+                for path in pack.paths() {
+                    if let Some((_, name)) = path.rsplit_once('.')
+                        && ((name.starts_with("UI_Banner_") && name.ends_with("_Full"))
+                            || name.starts_with("FullPortrait_")
+                            || (name.starts_with("UI_Stat_") && name.ends_with("_Icon"))
+                            || matches!(
+                                name,
+                                "ui_icons_fighters"
+                                    | "ui_icons_trophy_victory"
+                                    | "UI_Garnet_DefenseBuff"
+                                    | "UI_Garnet_AttackBuff"
+                                    | "UI_Stat_TierStar_Badge"
+                                    | "ui_roleicon_bruiser2"
+                            ))
+                    {
+                        b.result_art.insert(name.into(), path.into());
+                    }
+                }
+            }
         }
         Ok(b)
     }
@@ -981,12 +1020,18 @@ impl Bundle {
 
     /// (the port's own) Whether the MapData `map` opens a stage that holds a big match of `style` ([`Bundle::
     /// big_stages`]).
-    /// Deviation: a custom map (a stage editor layout over its base) is never one: its composed stage needs the
-    /// render store's piece bounds, which the menus do not load.
+    /// A custom level uses its composed collision and starts. Its base only identifies the scenery.
     pub fn map_holds_big(&self, map: &str, style: mvs_sim::setup::TeamStyle) -> bool {
         let Some(d) = self.menu.as_ref().and_then(|m| m.maps.get(map)) else { return false };
-        let stage = d.levels.first().and_then(|l| self.stage_of_level(l));
-        !d.custom && stage.is_some_and(|k| self.big_stages.iter().any(|(s, t)| s == k && *t == style))
+        let Some(level) = d.levels.first() else { return false };
+        let stage = if d.custom { Some(level.as_str()) } else { self.stage_of_level(level) };
+        stage.is_some_and(|k| self.big_stages.iter().any(|(s, t)| s == k && *t == style))
+    }
+
+    /// Deviation: five to eight players can choose any playable layout, including the Lab's and solo variants.
+    /// Keep the build's rotations for smaller matches.
+    pub fn match_map_fits(&self, map: &str, style: mvs_sim::setup::TeamStyle, big: bool) -> bool {
+        if big { self.map_holds_big(map, style) } else { self.map_fits(map, style) }
     }
 
     /// Whether the MapData `map` is in the custom rotation of a match of `style`: UI_LAB_MapSelector
@@ -1027,6 +1072,7 @@ impl Bundle {
             None => None,
         };
         let mut bundle = Bundle {
+            result_art: IndexMap::new(),
             widgets: r.widgets,
             typefaces: r.typefaces,
             faces: r.faces,

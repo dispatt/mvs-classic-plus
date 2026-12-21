@@ -6,10 +6,13 @@
 //! launcher stays open beside the game). The updater (`crate::update`) checks the feed when the launcher opens and
 //! the splash waits for it a moment; an update found is offered on Home, downloaded when the player asks and handed
 //! over to, and the launcher quits. (the port's own) The mods folder is watched (mods.rs) and the mod layer is
-//! built by the worker's `mods` op before Play whenever the mods on are not the layer's.
+//! built by the worker's `mods` op before Play whenever the mods on are not the layer's. (the port's own) A game
+//! that crashed is told on Home with its report (`crate::crash`): the report the game wrote completed with how it
+//! ended and its log's tail, or one written from those alone; at the start, a newer report than the last shown.
 //!
 //! Deviation: no Account tab in the settings (the Online tab: online.rs), no stats export.
 
+mod fort;
 pub mod game;
 pub mod host;
 pub mod link;
@@ -23,7 +26,7 @@ pub mod standard;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use mvs_ui::launcher::import_view::{
     CountLine, GroupName, ImportEvent, ImportState, ImportView, LogLevel, Say, SourceInfo, SourceKind, Why,
@@ -31,14 +34,15 @@ use mvs_ui::launcher::import_view::{
 use mvs_ui::launcher::mods::{GameplayMod, ModKind};
 use mvs_ui::launcher::notes::PICTURES;
 use mvs_ui::launcher::{
-    Action, Art, Build, HomeState, LauncherUi, LogLine, Mode, Model, Phase, PhaseState, Screen, Source, Tone, clock_at,
-    clock_now, words as w,
+    Action, Art, Build, CrashNotice, HomeState, LauncherUi, LogLine, Mode, Model, Phase, PhaseState, Screen, Source,
+    Tone, clock_at, clock_now, words as w,
 };
 
 use crate::Result;
+use crate::crash::{self, Ended, Kind, Program, Report, report};
 use crate::import::{ImportRequest, Worker, WorkerOp};
 use crate::update::{self, UpdateEvent, Updater};
-use game::Game;
+use game::{End, Game};
 use host::Host;
 use setup_os::{ShortcutKind, store_dir};
 
@@ -95,6 +99,8 @@ type NotePicture = (usize, std::result::Result<Vec<u8>, String>);
 /// The launcher running.
 pub struct Launcher {
     ui: LauncherUi,
+    fort: Option<fort::Worker>,
+    showcase: bool,
     m: Model,
     clock: Instant,
     state: Option<ImportState>,
@@ -137,6 +143,8 @@ pub struct Launcher {
     mods_applying: Option<(Mode, mods::Stamp)>,
     /// (the fork's own) The official game as last looked for, and the custom fighters the fork's store holds.
     characters: Vec<&'static str>,
+    /// (the port's own) The game running was started with mods on (a report the launcher writes says so).
+    game_mods_on: bool,
 }
 
 impl std::fmt::Debug for Launcher {
@@ -161,6 +169,20 @@ fn source(s: &SourceInfo) -> Source {
 /// The open beta with its key: it can be imported (launcher.ts sourceItem's usable).
 fn usable(s: &SourceInfo) -> bool {
     s.kind == SourceKind::Beta && s.key_ok
+}
+
+/// (the port's own) When the file at `path` was last written, ms since 1970; 0 when it cannot be read.
+fn written_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// (the port's own) `t` as ms since 1970.
+fn ms(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// (the port's own) A folder path typed or pasted into a setup box: without the spaces and quotes around it
@@ -197,6 +219,8 @@ impl Launcher {
         let update = Updater::new(mvs_release::FEED, None);
         let mut l = Launcher {
             ui,
+            fort: None,
+            showcase: fort::enabled(),
             m: Model::default(),
             clock: Instant::now(),
             state: None,
@@ -222,13 +246,30 @@ impl Launcher {
             mods_built: None,
             mods_applying: None,
             characters: Vec::new(),
+            game_mods_on: false,
         };
         l.online.saved = crate::online::saved_relays::SavedRelays::read(&host.data);
         l.load_art(host);
         l.m.home.mode = standard::mode(&host.data);
+        if l.showcase
+            && host.settings.online.relay.is_none()
+            && host.settings.online.relay_on != Some(false)
+            && !l.game_running(host)
+        {
+            l.online.check_regions(true);
+        }
         host.window.accept_drops();
         l.mods.read_report(&Self::store(host));
         l.log(w::LAUNCHER_OPENED, Tone::Plain, w::EM_STARTED);
+        // (a game this launcher did not watch: a join link's, or one that ran on after the launcher closed)
+        let shown = host.settings.launcher.crash_shown;
+        if let Some(p) = report::list(&host.data)
+            .into_iter()
+            .take_while(|p| written_ms(p) > shown)
+            .find(|p| report::read(p).is_some_and(|r| r.program == Program::Game && !r.went_on))
+        {
+            l.show_crash(host, &p);
+        }
         l.m.app_problem = setup_os::app_problem().map(str::to_string);
         if let Some(p) = setup_os::app_problem() {
             l.log(p, Tone::Warn, "");
@@ -268,6 +309,7 @@ impl Launcher {
 
     /// The menu's update check said this: Home's detail line shows it, Home drawn again when it is up.
     fn note_update(&mut self, host: &mut Host, note: String) {
+        self.m.home.update_problem = None;
         self.update_note = note;
         if self.m.screen == Screen::Home {
             self.home(host);
@@ -404,6 +446,7 @@ impl Launcher {
                 self.log(&w::say(say), Tone::Warn, "");
             }
             (Ask::Check, ImportEvent::Source { source: s }) => {
+                self.m.beta.checking_folder = false;
                 self.m.beta.problem = None;
                 self.found.insert(0, s.clone());
                 self.m.beta.sources.get_or_insert_with(Vec::new).insert(0, source(s));
@@ -415,6 +458,7 @@ impl Launcher {
                 }
             }
             (Ask::Check, ImportEvent::Failed { say }) => {
+                self.m.beta.checking_folder = false;
                 let why = w::say(say);
                 self.m.beta.problem = Some(mvs_ui::launcher::Note::new(&why, Tone::Bad));
                 self.log(&why, Tone::Warn, "");
@@ -480,12 +524,15 @@ impl Launcher {
         i.can_default = host.settings.launcher.data_root.as_ref().is_some_and(|c| *c != host.data);
         i.can_cancel = self.state.as_ref().is_some_and(|s| s.setup);
         i.problem = None;
+        i.rejected_path = None;
         match setup_os::space(&root) {
             Ok(p) => {
                 let ok = p.free >= p.need && !p.blocked;
                 i.problem =
                     p.problem.map(|t| mvs_ui::launcher::Note::new(t, if p.blocked { Tone::Bad } else { Tone::Warn }));
-                i.space = Some(if ok {
+                i.space = Some(if p.free >= p.need && self.showcase {
+                    mvs_ui::launcher::Note::new(w::setup_space(&w::gb(p.free), &w::gb(p.need)), Tone::Ok)
+                } else if p.free >= p.need {
                     mvs_ui::launcher::Note::new(w::space_ok(&w::gb(p.free)), Tone::Ok)
                 } else {
                     mvs_ui::launcher::Note::new(w::space_short(&w::gb(p.free), &w::gb(p.need)), Tone::Bad)
@@ -511,14 +558,27 @@ impl Launcher {
         self.found.clear();
         let last = s.beta_dir.or_else(|| host.settings.launcher.beta_dir.clone());
         let req = ImportRequest { last, ..self.request(host) };
-        self.asks.retain(|(a, _)| !matches!(a, Ask::Detect));
+        self.m.beta.checking_folder = false;
+        self.asks.retain(|(a, _)| !matches!(a, Ask::Detect | Ask::Check));
         self.ask(WorkerOp::Detect, &req, Ask::Detect);
+    }
+
+    // A manual check replaces the search. An older reply must never reselect a different folder.
+    fn begin_folder_check(&mut self) {
+        self.asks.retain(|(a, _)| !matches!(a, Ask::Detect | Ask::Check));
+        self.chosen = None;
+        self.found.clear();
+        self.m.beta.chosen = None;
+        self.m.beta.sources = Some(Vec::new());
+        self.m.beta.problem = None;
+        self.m.beta.checking_folder = true;
     }
 
     /// A usable folder chosen (launcher.ts choose).
     fn choose(&mut self, s: &SourceInfo) {
         let paks = s.paks.display().to_string();
         self.log(&paks, Tone::Ok, w::EM_FOUND);
+        self.m.beta.problem = None;
         self.chosen = Some(s.paks.clone());
         self.m.beta.chosen = Some(s.paks.clone());
     }
@@ -680,6 +740,10 @@ impl Launcher {
                     let built = kinds.iter().filter(|k| k.status == "built").count();
                     let min = view.minutes_spent(self.now());
                     self.log(&w::built(built, u64::from(min), failed), Tone::Ok, w::EM_BUILD_DONE);
+                    if self.showcase && view.setup {
+                        self.m.build.verifying = true;
+                        self.m.build.frac = 1.;
+                    }
                     self.ask_state(host, Then::Ended { then_play: view.then_play });
                     return;
                 }
@@ -739,7 +803,9 @@ impl Launcher {
             HomeState::Ready
         };
         h.can_rebuild = s.setup && self.run.is_none() && !self.updating && !running && host.store.is_none();
-        h.check_updates = self.update.enabled().then_some(!self.updating);
+        h.checking_update = self.update_asked;
+        h.check_updates = self.update.enabled().then_some(!self.updating && !self.update_asked && !self.checking);
+        h.offered_version.clone_from(&available);
         let version = available.unwrap_or_default();
         h.progress_label = w::downloading(&version);
         let stale = !s.stale.is_empty() || s.new_build;
@@ -939,6 +1005,8 @@ impl Launcher {
         match Game::start(args, store) {
             Ok(g) => {
                 self.game = Some(g);
+                self.game_mods_on = !self.mods.paks().0.is_empty();
+                self.m.home.crash = None;
                 self.log(w::GAME_OPEN, Tone::Ok, w::EM_STARTED);
                 self.home(host);
                 true
@@ -1051,9 +1119,81 @@ impl Launcher {
             return;
         }
         let after = w::after(&w::elapsed(g.seconds()));
+        let (ended, since) = (g.status().and_then(Ended::from_status), g.started_at());
+        let log = g.log().map(Path::to_path_buf);
         self.game = None;
         self.log(&after, Tone::Plain, w::EM_GAME_CLOSED);
+        self.game_crashed(host, ended, since, log.as_deref());
         self.ask_state(host, Then::Home);
+    }
+
+    /// (the port's own) The game's end read (`game::end`): a report of this run completed with how it ended and the
+    /// log's tail, or one written from those for a crash that left none; Home tells the player.
+    fn game_crashed(&mut self, host: &mut Host, ended: Option<Ended>, since: SystemTime, log: Option<&Path>) {
+        // (file times on FAT32 are 2 s apart)
+        let from = since.checked_sub(Duration::from_secs(2)).unwrap_or(since);
+        let found = report::newest_since(&host.data, from)
+            .and_then(|p| report::read(&p).filter(|r| r.program == Program::Game).map(|r| (p, r)));
+        let tail = || log.map_or_else(Vec::new, |l| game::log_tail(l, crash::LOG_TAIL));
+        let (path, written) = match (game::end(ended, found.as_ref().map(|(p, _)| p.clone())), found) {
+            (End::Closed, _) => {
+                // (a clean exit: what this run wrote, a panic it went on after, is not shown later)
+                if let Some(p) = report::list(&host.data).into_iter().next().filter(|p| written_ms(p) >= ms(from)) {
+                    let at = written_ms(&p);
+                    if at > host.settings.launcher.crash_shown {
+                        host.settings.launcher.crash_shown = at;
+                        self.save(host);
+                    }
+                }
+                return;
+            }
+            (End::Complete(path, e), Some((_, mut r))) => {
+                r.ended = Some(e);
+                r.log_tail = tail();
+                let saved = report::save(&path, &r);
+                (path, saved)
+            }
+            (End::Write(e), _) => {
+                let r = Report {
+                    program: Program::Game,
+                    version: mvs_version::version_line(),
+                    at: crate::import::serve::iso_utc(SystemTime::now()),
+                    kind: Kind::Ended,
+                    error: String::new(),
+                    backtrace: String::new(),
+                    context: Vec::new(),
+                    mods_on: self.game_mods_on,
+                    ended: Some(e),
+                    went_on: false,
+                    log_tail: tail(),
+                };
+                match report::write(&host.data, &r) {
+                    Ok(path) => (path, Ok(())),
+                    Err(err) => {
+                        self.log(&err.to_string(), Tone::Warn, "");
+                        return;
+                    }
+                }
+            }
+            (End::Complete(..), None) => return,
+        };
+        if let Err(e) = written {
+            self.log(&e.to_string(), Tone::Warn, "");
+        }
+        self.show_crash(host, &path);
+    }
+
+    /// (the port's own) The crash report at `path` told on Home, kept in the settings as the newest shown.
+    fn show_crash(&mut self, host: &mut Host, path: &Path) {
+        let Some(r) = report::read(path) else { return };
+        let text = r.reason().text();
+        self.log(text, Tone::Bad, w::EM_GAME_CLOSED);
+        self.m.home.crash = Some(CrashNotice { text: text.to_owned(), report: path.to_path_buf() });
+        let at = written_ms(path);
+        if at > host.settings.launcher.crash_shown {
+            host.settings.launcher.crash_shown = at;
+            self.save(host);
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -1101,7 +1241,13 @@ impl Launcher {
                     self.checking = false;
                     self.log(&w::check_unfinished(&m), Tone::Warn, "");
                     if std::mem::take(&mut self.update_asked) {
-                        self.note_update(host, w::check_unfinished(&m));
+                        if fort::enabled() {
+                            self.note_update(host, String::new());
+                            self.m.home.check_failed = true;
+                            self.m.home.update_problem = Some(m);
+                        } else {
+                            self.note_update(host, w::check_unfinished(&m));
+                        }
                     }
                 }
                 UpdateEvent::DownloadError(m) => self.update_failed(host, &m),
@@ -1118,6 +1264,7 @@ impl Launcher {
     /// new version starts on Home.
     // Deviation: launcher.ts played the game at the new version's first start; here the player presses PLAY.
     fn start_update(&mut self, host: &mut Host) {
+        self.m.home.update_problem = None;
         let Some(v) = self.update.available().map(str::to_owned) else { return };
         if self.updating {
             return;
@@ -1126,6 +1273,10 @@ impl Launcher {
             let opened = self.update.page().ok_or_else(|| w::NO_PAGE.to_owned()).and_then(|p| setup_os::web_page(&p));
             if let Err(e) = opened {
                 self.log(&w::page_unopened(&e), Tone::Warn, "");
+                if fort::enabled() {
+                    self.m.home.check_failed = false;
+                    self.m.home.update_problem = Some(w::page_unopened(&e));
+                }
             }
             return;
         }
@@ -1146,6 +1297,10 @@ impl Launcher {
     fn update_failed(&mut self, host: &mut Host, message: &str) {
         self.updating = false;
         self.log(&w::update_unfinished(message), Tone::Warn, "");
+        if fort::enabled() {
+            self.m.home.check_failed = false;
+            self.m.home.update_problem = Some(message.to_owned());
+        }
         if self.m.screen == Screen::Home {
             self.home(host);
         }
@@ -1196,6 +1351,7 @@ impl Launcher {
             Action::BackToInstall | Action::BackToSetup | Action::MoveRoot => self.step_install(host),
             Action::PickBeta => {
                 if let Some(dir) = setup_os::pick_folder(hwnd, w::PICK_BETA) {
+                    self.begin_folder_check();
                     let req = ImportRequest { paks: dir, ..self.request(host) };
                     self.ask(WorkerOp::Check, &req, Ask::Check);
                 }
@@ -1208,12 +1364,16 @@ impl Launcher {
                 }
             }
             Action::SteamConsole => {
-                if let Err(e) = setup_os::steam_console() {
+                let result = setup_os::steam_console();
+                self.m.beta.steam_open_failed = result.is_err();
+                if let Err(e) = result {
                     self.log(&e, Tone::Warn, "");
                 }
             }
             Action::CopyDepot => {
-                if let Err(e) = setup_os::copy_text(hwnd, w::DEPOT) {
+                let result = setup_os::copy_text(hwnd, w::DEPOT);
+                self.m.beta.depot_copied = Some(result.is_ok());
+                if let Err(e) = result {
                     self.log(&e, Tone::Warn, "");
                 }
             }
@@ -1241,8 +1401,9 @@ impl Launcher {
             Action::PlayNow => {
                 self.play_or_rebuild(host);
             }
+            Action::DismissUpdateProblem => self.m.home.update_problem = None,
             Action::CheckUpdates => {
-                if !self.updating {
+                if !self.updating && !self.update_asked && !self.checking {
                     self.update_asked = true;
                     self.log(w::CHECKING_UPDATES, Tone::Plain, "");
                     self.note_update(host, format!("{}\u{2026}", w::CHECKING_UPDATES));
@@ -1260,6 +1421,10 @@ impl Launcher {
                 }
             }
             Action::SettingsOpened => {
+                self.m.settings.prebuilt = host.store.is_some();
+                self.m.settings.version = mvs_version::VERSION.to_string();
+                self.m.settings.shortcut_error = false;
+                self.m.settings.copied = None;
                 self.m.settings.root = Self::root(host).display().to_string();
                 // (launcher.ts openSettings: a run or the game holds the store)
                 self.m.settings.busy = self.run.is_some() || self.game_running(host);
@@ -1315,6 +1480,11 @@ impl Launcher {
                 let said = self.online.set_port(&mut host.settings.online, &t);
                 self.online_saved(host, said);
             }
+            Action::RestoreOnline => {
+                self.online.restore(&mut host.settings.online);
+                self.online.check_regions(true);
+                self.online_saved(host, Some(w::ONLINE_RESTORED.into()));
+            }
             Action::ToggleRelay => {
                 let said = self.online.toggle_relay(&mut host.settings.online);
                 self.online_saved(host, Some(said));
@@ -1338,7 +1508,9 @@ impl Launcher {
             }
             Action::CopyTest => {
                 if let Some(text) = self.online.copy_test() {
-                    match setup_os::copy_text(hwnd, &text) {
+                    let copied = setup_os::copy_text(hwnd, &text);
+                    self.m.settings.copied = Some(copied.is_ok());
+                    match copied {
                         Ok(()) => self.log(w::TEST_COPIED, Tone::Ok, w::EM_TEST),
                         Err(e) => self.log(&e, Tone::Warn, ""),
                     }
@@ -1348,10 +1520,14 @@ impl Launcher {
                 let said = self.online.trust_new_key(&mut host.settings.online);
                 self.online_saved(host, said);
             }
-            Action::CopyText(text) => match setup_os::copy_text(hwnd, &text) {
-                Ok(()) => self.log(w::TEXT_COPIED, Tone::Ok, ""),
-                Err(e) => self.log(&e, Tone::Warn, ""),
-            },
+            Action::CopyText(text) => {
+                let result = setup_os::copy_text(hwnd, &text);
+                self.m.settings.copied = Some(result.is_ok());
+                match result {
+                    Ok(()) => self.log(w::TEXT_COPIED, Tone::Ok, ""),
+                    Err(e) => self.log(&e, Tone::Warn, ""),
+                }
+            }
             Action::RootTyped(text) => match typed_folder(&text).and_then(|d| usable_root(&d).map(|()| d)) {
                 Ok(dir) => {
                     self.log(&dir.display().to_string(), Tone::Plain, w::EM_INSTALL);
@@ -1360,20 +1536,29 @@ impl Launcher {
                     self.new_root(host);
                 }
                 Err(why) => {
-                    self.m.install.problem = Some(mvs_ui::launcher::Note::new(why.clone(), Tone::Bad));
+                    let problem = Some(mvs_ui::launcher::Note::new(why.clone(), Tone::Bad));
+                    if self.showcase && text != self.m.install.root {
+                        self.m.install.rejected_path = problem;
+                    } else {
+                        self.m.install.problem = problem;
+                    }
                     self.log(&why, Tone::Warn, w::EM_INSTALL);
                 }
             },
-            Action::BetaTyped(text) => match typed_folder(&text) {
-                Ok(dir) => {
-                    let req = ImportRequest { paks: dir, ..self.request(host) };
-                    self.ask(WorkerOp::Check, &req, Ask::Check);
+            Action::BetaTyped(text) => {
+                self.begin_folder_check();
+                match typed_folder(&text) {
+                    Ok(dir) => {
+                        let req = ImportRequest { paks: dir, ..self.request(host) };
+                        self.ask(WorkerOp::Check, &req, Ask::Check);
+                    }
+                    Err(why) => {
+                        self.m.beta.checking_folder = false;
+                        self.m.beta.problem = Some(mvs_ui::launcher::Note::new(why.clone(), Tone::Bad));
+                        self.log(&why, Tone::Warn, "");
+                    }
                 }
-                Err(why) => {
-                    self.m.beta.problem = Some(mvs_ui::launcher::Note::new(why.clone(), Tone::Bad));
-                    self.log(&why, Tone::Warn, "");
-                }
-            },
+            }
             Action::ToggleAdvanced => {
                 self.online.toggle_advanced();
                 *self.m.settings.online = self.online.view(&host.settings.online);
@@ -1384,7 +1569,9 @@ impl Launcher {
                 } else {
                     (ShortcutKind::StartMenu, w::IN_START_MENU)
                 };
-                match setup_os::create_shortcut(kind) {
+                let created = setup_os::create_shortcut(kind);
+                self.m.settings.shortcut_error = created.is_err();
+                match created {
                     Ok(()) => self.log(done, Tone::Ok, w::EM_SHORTCUT),
                     Err(e) => self.log(&w::shortcut_failed(&e), Tone::Warn, ""),
                 }
@@ -1405,6 +1592,20 @@ impl Launcher {
             Action::MoveMod(file, to) => {
                 self.mods.move_to(&file, to);
                 self.mods_changed(host);
+            }
+            Action::BrowseMods => {
+                if let Err(e) = setup_os::web_page("https://gamebanana.com/mods/games/14946") {
+                    self.log(&w::open_failed(&e), Tone::Warn, "");
+                }
+            }
+            Action::DismissCrash => self.m.home.crash = None,
+            Action::OpenCrashFolder => {
+                let dir = crash::folder(&host.data);
+                let opened =
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| setup_os::open_folder(&dir));
+                if let Err(e) = opened {
+                    self.log(&w::open_failed(&e), Tone::Warn, "");
+                }
             }
             Action::OpenModsFolder => {
                 let dir = self.mods.dir().to_path_buf();
@@ -1466,6 +1667,7 @@ impl Launcher {
     /// An online setting changed (`said`: its log line): saved, shown again.
     fn online_saved(&mut self, host: &mut Host, said: Option<String>) {
         if let Some(said) = said {
+            self.online.settings_changed();
             match host.save_settings() {
                 Ok(()) => self.log(&said, Tone::Ok, w::EM_ONLINE),
                 Err(e) => self.log(&w::not_saved(&e.to_string()), Tone::Warn, ""),
@@ -1548,6 +1750,11 @@ impl Launcher {
         }
         // The page.
         let mut keys = host.window.take_menu_keys();
+        for key in ["LeftShift", "RightShift", "LeftControl", "RightControl"] {
+            if host.window.held(key) && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
         // (the fork's own) Shift held, for Shift+Tab
         if host.window.held("LeftShift") || host.window.held("RightShift") {
             keys.push("Shift");
@@ -1556,6 +1763,12 @@ impl Launcher {
         let typed = std::mem::take(&mut self.online.typed);
         let t = self.now();
         self.online.read_state(&host.data, self.game.as_ref().map(Game::started_at));
+        if self.showcase && self.ui.connections_open() && host.settings.online.relay_on != Some(false) {
+            self.online.check_regions(false);
+        }
+        if let Some(said) = self.online.poll_regions(&mut host.settings.online) {
+            self.online_saved(host, Some(said));
+        }
         self.online.poll_test();
         self.m.home.testing = self.online.testing();
         if let Some(text) = self.online.poll(&host.settings.online) {
@@ -1585,7 +1798,25 @@ impl Launcher {
             ..GameplayMod::default()
         }));
         self.m.mods.gameplay = gameplay;
+        let show_fort = self.showcase && self.m.screen == Screen::Home;
+        if show_fort {
+            if self.fort.is_none()
+                && self.run.is_none()
+                && self.game.is_none()
+                && matches!(self.m.home.state, HomeState::Ready | HomeState::Update | HomeState::Updating)
+            {
+                self.fort = fort::Worker::start(Self::store(host)).ok();
+            }
+            if !self.fort.as_mut().is_none_or(|f| f.poll(&host.gpu, &mut self.ui)) {
+                self.showcase = false;
+            }
+        }
+        if (!self.showcase || !show_fort) && self.fort.take().is_some() {
+            self.ui.set_tree_fort(None);
+            self.ui.set_feature_art(None);
+        }
         let actions = self.ui.frame(&host.gpu, host.swap.back_buffer(), &self.m, pointer, &keys, &typed, t)?;
+        host.window.set_hand_cursor(self.ui.hand_cursor());
         let mut next = Next::Stay;
         for a in actions {
             if self.act(host, a) == Next::Quit {

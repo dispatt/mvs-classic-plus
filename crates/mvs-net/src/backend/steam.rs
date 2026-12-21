@@ -1,7 +1,7 @@
-//! (the fork's own) Steam as the peer-to-peer backend (`mvs-steam`): where Epic's SDK is not installed and the player
-//! turned it on (MVS_STEAM_P2P), Steam stands in Epic's place: its lobbies (ISteamMatchmaking) and its links
-//! (ISteamNetworkingMessages, through Valve's relays unless the relay mode allows direct routes). The sessions and
-//! the match paths use it as they use Epic, so its kind is `BackendKind::Epic`.
+//! (the fork's own) Steam as the peer-to-peer backend (`mvs-steam`): once the game signed in to Steam (unless
+//! MVS_NO_STEAM_P2P is set), whether or not Epic's SDK is installed, Steam stands in Epic's place: its lobbies
+//! (ISteamMatchmaking) and its links (ISteamNetworkingMessages, through Valve's relays unless the relay mode allows
+//! direct routes). The sessions and the match paths use it as they use Epic, so its kind is `BackendKind::Epic`.
 //! Deviation: Steam's own lobbies differ from Epic's where this backend fills the gaps with lobby data:
 //!   ids            a player and a lobby are 's' and their SteamID64 in 16 lowercase hex digits (printable, under the
 //!                  host core's 64 and the lobby code's 34, never a 32-digit Epic id)
@@ -494,6 +494,10 @@ impl<S: SteamCalls> Backend for SteamBackend<S> {
 
     fn kind(&self) -> BackendKind {
         BackendKind::Epic
+    }
+
+    fn hosts_first(&self) -> bool {
+        true
     }
 
     fn create_lobby(&mut self, bucket: &str, max: u32, listed: Option<Listed>) -> Ask {

@@ -88,6 +88,8 @@ pub struct Window {
     mouse_at: Option<(f32, f32)>,
     /// SDL holds the pointer in the window (`confine_cursor`).
     grabbed: bool,
+    hand: *mut SDL_Cursor,
+    showing_hand: bool,
 }
 
 /// The keyboard as the window keeps it between `take_menu_keys` calls (as `platform.rs`'s).
@@ -134,7 +136,7 @@ enum Placement {
     Windowed([u32; 2]),
     /// Borderless over the primary display.
     FullScreen,
-    /// The launcher's: `page` at the display's scale, made smaller to fit its work area down to `least` of that,
+    /// The launcher's: `page` at the display's scale, made smaller to fit its work area even below `least` if needed,
     /// centered there; frameless and of a fixed size.
     Launcher { page: [u32; 2], least: f32 },
 }
@@ -209,7 +211,7 @@ impl Window {
     }
 
     /// The launcher's window (window.ts openLauncher): frameless and of a fixed size, `page` at the display's scale
-    /// or smaller to fit, down to `least` of it; centered on the work area of the display under the pointer.
+    /// or smaller to fit even below the preferred minimum; centered on the work area of the display under the pointer.
     pub fn launcher(title: &str, page: [u32; 2], least: f32) -> Result<Window> {
         Self::open(title, Placement::Launcher { page, least })
     }
@@ -359,6 +361,8 @@ impl Window {
                 windowed: [1, 1],
                 mouse_at: None,
                 grabbed: false,
+                hand: std::ptr::null_mut(),
+                showing_hand: false,
             };
             window.size = window.client_size();
             window.windowed = window.size;
@@ -521,6 +525,23 @@ impl Window {
     /// `key` is held now.
     pub fn held(&self, key: &str) -> bool {
         self.keys.held.contains(key)
+    }
+
+    /// Create the launcher's pointing hand on first use and keep it for the window's lifetime.
+    pub fn set_hand_cursor(&mut self, hand: bool) {
+        if self.showing_hand == hand {
+            return;
+        }
+        // SAFETY: SDL video calls on the main thread. The default cursor belongs to SDL.
+        unsafe {
+            if hand && self.hand.is_null() {
+                self.hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+            }
+            let cursor = if hand { self.hand } else { SDL_GetDefaultCursor() };
+            if !cursor.is_null() && SDL_SetCursor(cursor) {
+                self.showing_hand = hand;
+            }
+        }
     }
 
     /// Hide the OS cursor over the window, or show it again.
@@ -733,8 +754,14 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        // SAFETY: the window this made.
-        unsafe { SDL_DestroyWindow(self.win) };
+        self.set_hand_cursor(false);
+        // SAFETY: the window and the optional system cursor this window created.
+        unsafe {
+            if !self.hand.is_null() {
+                SDL_DestroyCursor(self.hand);
+            }
+            SDL_DestroyWindow(self.win);
+        }
     }
 }
 

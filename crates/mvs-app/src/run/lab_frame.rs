@@ -7,8 +7,9 @@ impl MatchLoop {
     /// The Lab's frame: the menu's, its effects on the match. A spawn that changes the roster or the map ends the match
     /// into its restart.
     pub(super) fn lab_frame(&mut self, sh: &mut Shell) -> Result<LabStep> {
-        if let Some(carry) = self.lab_swap_ready(sh)? {
-            return Ok(LabStep::Restart(carry));
+        match self.lab_swap_ready(sh)? {
+            LabStep::Stay => {}
+            step => return Ok(step),
         }
         let tick = u32::try_from(self.world.flow.tick).unwrap_or(0);
         let Some(lab) = &mut self.lab else { return Ok(LabStep::Stay) };
@@ -16,7 +17,12 @@ impl MatchLoop {
         if let Some(u) = sh.ui.as_mut() {
             self.menu_list.elements = std::mem::take(&mut u.list.elements);
         }
+        lab_review::Attempts::set_enabled(&mut self.attempts, lab.can_analyze(&self.world) && self.inputs.len() == 2);
+        let requested = out.review;
         if out.config_changed {
+            if let Some(a) = &mut self.attempts {
+                a.cut();
+            }
             self.sync_lab_config();
         }
         let mut effects = out.effects;
@@ -44,6 +50,9 @@ impl MatchLoop {
                 // (the queue's pre-match screen follows on the return path: OnlineHub::lab_return)
                 LabEffect::Leave => return Ok(LabStep::Leave),
             }
+        }
+        if requested && !out.leave && self.lab_next.is_none() {
+            self.open_review(sh);
         }
         self.lab_map_ahead(sh);
         Ok(if out.leave { LabStep::Leave } else { LabStep::Stay })
@@ -102,16 +111,17 @@ impl MatchLoop {
             return self.lab_restart(sh, rolled, map_load, None).map(LabStep::Restart);
         };
         n.asked = true;
-        Ok(match self.lab_swap_ready(sh)? {
-            Some(carry) => LabStep::Restart(carry),
-            None => LabStep::Stay,
-        })
+        self.lab_swap_ready(sh)
     }
 
     /// The restart asked for, once its load is ready. A load made for a roster or map the menu has since left (the
     /// roster set back to the running one while it loaded) is dropped, never installed; a toggle changed meanwhile
-    /// (cooldowns, penalty) does not drop it: the carry takes the menu's config as it is.
-    pub(super) fn lab_swap_ready(&mut self, sh: &mut Shell) -> Result<Option<Box<LabCarry>>> {
+    /// (cooldowns, penalty) does not drop it: the carry takes the menu's config as it is. A load that panicked leaves
+    /// the Lab for the menus, which say so (`app::left_with_no_results`): loaded again on the frame thread it would
+    /// meet the same panic.
+    // (the Lab before the restart is not kept: its fighters are already abducted and its menu holds the new roster or
+    // map)
+    pub(super) fn lab_swap_ready(&mut self, sh: &mut Shell) -> Result<LabStep> {
         let current = self.lab.as_ref().map(|l| &l.menu.session.config);
         let left = |n: &LabNext| {
             current.is_none_or(|c| {
@@ -119,26 +129,38 @@ impl MatchLoop {
                     || c.selected_map != n.config.selected_map
                     || c.mutators != n.config.mutators
                     || c.parry != n.config.parry
+                    || c.ko_zoom != n.config.ko_zoom
                     || c.dodge != n.config.dodge
             })
         };
         if self.lab_next.as_ref().is_some_and(|n| n.asked && left(n)) {
             self.lab_next = None;
-            return Ok(None);
+            return Ok(LabStep::Stay);
         }
-        let Some(n) = self.lab_next.as_ref().filter(|n| n.asked) else { return Ok(None) };
+        let Some(n) = self.lab_next.as_ref().filter(|n| n.asked) else { return Ok(LabStep::Stay) };
         // (a map load's match before ends once its cover is fully in: the swap is never seen through it)
         if n.map_load && !self.lab.as_ref().is_some_and(LabHost::covered) {
-            return Ok(None);
+            return Ok(LabStep::Stay);
         }
-        if sh.waits_loads() {
+        let (rolled, map_load, prepared) = if sh.waits_loads() {
+            let LabNext { rolled, map_load, pending, .. } = self.lab_next.take().expect("checked above");
+            (rolled, map_load, pending.wait())
+        } else {
+            let Some(prepared) = self.lab_next.as_mut().and_then(|n| n.pending.take()) else {
+                return Ok(LabStep::Stay);
+            };
             let n = self.lab_next.take().expect("checked above");
-            let prepared = n.pending.wait();
-            return self.lab_restart(sh, n.rolled, n.map_load, prepared).map(Some);
+            (n.rolled, n.map_load, prepared)
+        };
+        match prepared {
+            Ok(prepared) => self.lab_restart(sh, rolled, map_load, prepared).map(LabStep::Restart),
+            // (a scripted run fails on it: its frames would not be the run's)
+            Err(p) if sh.waits_loads() => Err(Error::Match(format!("the Lab's next match: {p}"))),
+            Err(_) => {
+                self.load_given_up = true;
+                Ok(LabStep::Leave)
+            }
         }
-        let Some(prepared) = self.lab_next.as_mut().and_then(|n| n.pending.take()) else { return Ok(None) };
-        let n = self.lab_next.take().expect("checked above");
-        self.lab_restart(sh, n.rolled, n.map_load, prepared).map(Some)
     }
 
     /// TrainGameMode Handle Training Config Updated: the World's same-attack penalty and instant cooldowns follow the
@@ -151,6 +173,9 @@ impl MatchLoop {
     /// labReset: Spawn All Players on the roster as it is: every fighter takes its slot's starting damage and the World
     /// resets (new pawns), the effects and the sounds but the level's cleared.
     pub(super) fn lab_reset(&mut self, sh: &mut Shell, starting_damage: &[f64]) {
+        if let Some(a) = &mut self.attempts {
+            a.cut();
+        }
         self.update_lab_bots();
         for (&f, &d) in self.world.players.clone().iter().zip(starting_damage) {
             self.world.fighter_mut(f).stats.starting_damage = mvs_sim::math::narrow(d);
@@ -180,6 +205,7 @@ impl MatchLoop {
         let (Some(lab), Some(trees)) = (&self.lab, self.world.bot_trees.clone()) else { return };
         let config = lab.config();
         let slots = crate::lab_setup::lab_slots(config);
+        let mut changed = false;
         for (i, bot) in self.bots.iter_mut().enumerate() {
             let (Some(old), Some(&slot)) = (bot.as_mut(), slots.get(i)) else { continue };
             let want = config.players[slot].bot_difficulty;
@@ -187,7 +213,7 @@ impl MatchLoop {
                 continue;
             }
             let mut new = Self::lab_bot_of(&trees, want);
-            with_workers(&mut new);
+            changed |= new.expert.is_some() || old.expert.is_some();
             new.idle = old.idle;
             new.ticks = old.ticks;
             new.now = old.now;
@@ -195,6 +221,9 @@ impl MatchLoop {
             if let Some(b) = self.lab_bot_behaviors.get_mut(i) {
                 *b = want;
             }
+        }
+        if changed {
+            with_workers(&mut self.bots);
         }
     }
 

@@ -383,8 +383,17 @@ pub fn experimental_page() -> SettingsPage {
         teams_row(),
         on_off_row(OptionKey::Rotation, text::WINNER_STAYS_ON),
         on_off_row(OptionKey::Stocks, text::STOCK_MODE),
-        // (the match's last KO played again, and its highlight)
         on_off_row(OptionKey::KoCam, text::KO_CAM),
+        Row {
+            values: vec![
+                (Pick::Value(OptionValue::Bool(false)), own(text::OFF)),
+                (Pick::Value(OptionValue::Bool(true)), own(text::FINAL_KO)),
+            ],
+            key: OptionKey::KoZoom,
+            label: own(text::KO_ZOOM),
+            multi: false,
+            when: None,
+        },
         on_off_row(OptionKey::PlayOfMatch, text::PLAY_OF_THE_MATCH),
         on_off_row(OptionKey::FriendlyFire, text::FRIENDLY_FIRE),
     ];
@@ -407,16 +416,24 @@ pub fn experimental_page() -> SettingsPage {
     }
 }
 
-/// The Lab's experimental rules: as a custom lobby's but Match (the Lab has no stocks, KO cam or play of the match).
+/// The Lab's experimental rules: as a custom lobby's, its Match group KO Zoom alone (the Lab has no stocks, KO cam
+/// or play of the match), On there zooming on every predicted ring-out (the Lab has no match end).
 pub fn lab_experimental_page() -> SettingsPage {
-    let mut rows = vec![on_off_row(OptionKey::Parry, text::PARRY)];
+    let mut rows = vec![on_off_row(OptionKey::KoZoom, text::KO_ZOOM)];
+    let defense = rows.len();
+    rows.push(on_off_row(OptionKey::Parry, text::PARRY));
     rows.extend(dodge_rows());
     rows.push(mutators_row());
     let wheel = rows.len();
     rows.extend(wheel_rows());
     SettingsPage {
         rows,
-        headers: vec![(0, text::SECTION_DEFENSE), (wheel - 1, text::MUTATOR), (wheel, text::CHAOS_WHEEL)],
+        headers: vec![
+            (0, text::SECTION_MATCH),
+            (defense, text::SECTION_DEFENSE),
+            (wheel - 1, text::MUTATOR),
+            (wheel, text::CHAOS_WHEEL),
+        ],
         ..experimental_page()
     }
 }
@@ -495,6 +512,39 @@ pub struct CustomGameSettings {
     pub on_option: Event<OptionRequest>,
 }
 
+/// (the port's own) A drop menu made like the drop menu `like` (its class, its props and its slot's layout), named
+/// `name`, with `label` over `items` (`P_LABEL` / `P_ID` entries) and no tooltip. None when `like` has no class.
+/// The caller adds it to a parent and initializes it (`DropMenu::initialize`).
+pub(crate) fn drop_menu_like(
+    cx: &mut Cx<'_>,
+    like: WidgetId,
+    name: &str,
+    label: &str,
+    items: Vec<Value>,
+) -> Option<WidgetId> {
+    let (user, pad, h_align, v_align, fill, mut props) = {
+        let t = cx.view.tree();
+        let l = t.widget(like);
+        (t.user_class(like).map(str::to_string)?, l.pad, l.h_align, l.v_align, l.fill, t.props(like).clone())
+    };
+    let w = crate::menu::view::MenuView::create(cx, &user);
+    if let Value::Object(o) = &mut props {
+        o.insert("LabelText".into(), json!({ "CultureInvariantString": label }));
+        o.insert("TopTooltipText".into(), Value::Null);
+        o.insert("Items".into(), Value::Array(items));
+        for (k, v) in o.clone() {
+            cx.view.tree_mut().set_prop(w, &k, v);
+        }
+    }
+    let x = wd(cx, w);
+    x.name = name.to_string();
+    x.pad = pad;
+    x.h_align = h_align;
+    x.v_align = v_align;
+    x.fill = fill;
+    Some(w)
+}
+
 fn option_text(v: OptionValue) -> String {
     match v {
         OptionValue::Bool(b) => b.to_string(),
@@ -536,20 +586,7 @@ impl CustomGameSettings {
     /// The page's rows, made once (`bind`).
     fn make_rows(&mut self, cx: &mut Cx<'_>) {
         let like = find(cx, "UI_DropMenu_TeamStyle");
-        let (parent, user, pad, h_align, v_align, fill, like_props) = {
-            let t = cx.view.tree();
-            let l = t.widget(like);
-            (
-                l.parent,
-                t.user_class(like).map(str::to_string),
-                l.pad,
-                l.h_align,
-                l.v_align,
-                l.fill,
-                t.props(like).clone(),
-            )
-        };
-        let (Some(mut parent), Some(user)) = (parent, user) else { return };
+        let Some(mut parent) = cx.view.tree().widget(like).parent else { return };
         let done = find(cx, "buttonDone");
         let mut at = cx.view.tree().widget(parent).children.iter().position(|c| *c == done);
         let ctx = self.base.context.clone();
@@ -582,34 +619,18 @@ impl CustomGameSettings {
             if let Some(&(_, h)) = headers.iter().find(|(at_row, _)| *at_row == i) {
                 Self::add_header(cx, parent, h, i == 0, &mut at);
             }
-            let w = crate::menu::view::MenuView::create(cx, &user);
             let items: Vec<Value> = r
                 .values
                 .iter()
                 .map(|(v, t)| json!({ P_LABEL: { "CultureInvariantString": Self::words(cx, t) }, P_ID: pick_id(*v) }))
                 .collect();
             let n = items.len();
-            let mut props = like_props.clone();
-            if let Value::Object(o) = &mut props {
-                o.insert("LabelText".into(), json!({ "CultureInvariantString": Self::words(cx, &r.label) }));
-                o.insert("TopTooltipText".into(), Value::Null);
-                o.insert("Items".into(), Value::Array(items));
-                // a long list (the mutators) scrolls past LONG_LIST rows, by the drop menu's own scroll bar properties
-                if n > LONG_LIST {
-                    o.insert("EnableScrollBar".into(), Value::Bool(true));
-                    o.insert("ShowScrollBarAfterCount".into(), json!(LONG_LIST));
-                }
-                for (k, v) in o.clone() {
-                    cx.view.tree_mut().set_prop(w, &k, v);
-                }
-            }
-            {
-                let x = wd(cx, w);
-                x.name = format!("Option_{:?}", r.key);
-                x.pad = pad;
-                x.h_align = h_align;
-                x.v_align = v_align;
-                x.fill = fill;
+            let label = Self::words(cx, &r.label);
+            let Some(w) = drop_menu_like(cx, like, &format!("Option_{:?}", r.key), &label, items) else { return };
+            // a long list (the mutators) scrolls past LONG_LIST rows, by the drop menu's own scroll bar properties
+            if n > LONG_LIST {
+                cx.view.tree_mut().set_prop(w, "EnableScrollBar", Value::Bool(true));
+                cx.view.tree_mut().set_prop(w, "ShowScrollBarAfterCount", json!(LONG_LIST));
             }
             crate::menu::view::MenuView::add_child(cx, parent, w, at);
             at = at.map(|a| a + 1);
@@ -883,14 +904,15 @@ mod tests {
     #[test]
     fn the_experimental_page_lists_every_mutator() {
         let p = experimental_page();
-        assert_eq!(p.rows[12].values.len(), mvs_protocol::lobby_rules::MUTATOR_CHOICES);
+        assert_eq!(p.rows[13].values.len(), mvs_protocol::lobby_rules::MUTATOR_CHOICES);
         assert_eq!(
-            p.rows.iter().map(|r| r.key).take(13).collect::<Vec<_>>(),
+            p.rows.iter().map(|r| r.key).take(14).collect::<Vec<_>>(),
             [
                 OptionKey::Teams,
                 OptionKey::Rotation,
                 OptionKey::Stocks,
                 OptionKey::KoCam,
+                OptionKey::KoZoom,
                 OptionKey::PlayOfMatch,
                 OptionKey::FriendlyFire,
                 OptionKey::Parry,
@@ -902,26 +924,26 @@ mod tests {
                 OptionKey::Mutators
             ]
         );
-        assert_eq!(p.rows.len(), 13 + 6, "the Chaos Wheel's rows on the page");
+        assert_eq!(p.rows.len(), 14 + 6, "the Chaos Wheel's rows on the page");
         assert_eq!(
             p.headers,
-            [(0, text::SECTION_MATCH), (6, text::SECTION_DEFENSE), (12, text::MUTATOR), (13, text::CHAOS_WHEEL)]
+            [(0, text::SECTION_MATCH), (7, text::SECTION_DEFENSE), (13, text::MUTATOR), (14, text::CHAOS_WHEEL)]
         );
         let counts: Vec<Pick> = p.rows[0].values.iter().map(|v| v.0).collect();
         assert_eq!(counts, [2, 3, 4].map(|n| Pick::Value(OptionValue::Count(n))));
         // the wheel's and the dodge meter's own rows only while their switch is on
         let mut o = LobbyOptions::default();
-        assert!(p.rows[7].when.is_none() && p.rows[13].when.is_none());
+        assert!(p.rows[8].when.is_none() && p.rows[14].when.is_none());
         let shown = |o: &LobbyOptions, r: &Row| r.when.is_some_and(|f| f(o));
-        assert!(p.rows[8..12].iter().chain(&p.rows[14..]).all(|r| r.when.is_some() && !shown(&o, r)));
+        assert!(p.rows[9..13].iter().chain(&p.rows[15..]).all(|r| r.when.is_some() && !shown(&o, r)));
         o.wheel.on = true;
         o.dodge.on = true;
-        assert!(p.rows[8..12].iter().chain(&p.rows[14..]).all(|r| shown(&o, r)));
+        assert!(p.rows[9..13].iter().chain(&p.rows[15..]).all(|r| shown(&o, r)));
         // (the KO cam on and the play of the match off by default, and a value round-trips through the options)
         let mut o = mvs_protocol::lobby_rules::LobbyOptions::default();
         assert_eq!(o.get(OptionKey::KoCam), OptionValue::Bool(true));
         assert!(o.set(OptionKey::KoCam, OptionValue::Bool(false)));
-        for k in [OptionKey::KoCam, OptionKey::PlayOfMatch, OptionKey::Parry] {
+        for k in [OptionKey::KoCam, OptionKey::KoZoom, OptionKey::PlayOfMatch, OptionKey::Parry] {
             assert_eq!(o.get(k), OptionValue::Bool(false));
             assert!(o.set(k, OptionValue::Bool(true)));
             assert_eq!(o.get(k), OptionValue::Bool(true));
@@ -930,8 +952,9 @@ mod tests {
         assert_eq!(room_page().rows.len(), 2);
         let lab = lab_experimental_page();
         assert_eq!(
-            lab.rows.iter().map(|r| r.key).take(8).collect::<Vec<_>>(),
+            lab.rows.iter().map(|r| r.key).take(9).collect::<Vec<_>>(),
             [
+                OptionKey::KoZoom,
                 OptionKey::Parry,
                 OptionKey::Dodge,
                 OptionKey::Dodge,
@@ -942,8 +965,12 @@ mod tests {
                 OptionKey::Wheel
             ]
         );
-        assert!(lab.rows[6].multi);
-        assert_eq!(lab.headers, [(0, text::SECTION_DEFENSE), (6, text::MUTATOR), (7, text::CHAOS_WHEEL)]);
+        assert!(lab.rows[7].multi);
+        assert_eq!(lab.rows[0].values.len(), 2, "the Lab's KO Zoom is Off / On");
+        assert_eq!(
+            lab.headers,
+            [(0, text::SECTION_MATCH), (1, text::SECTION_DEFENSE), (7, text::MUTATOR), (8, text::CHAOS_WHEEL)]
+        );
     }
 
     #[test]

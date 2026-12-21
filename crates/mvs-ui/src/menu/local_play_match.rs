@@ -282,6 +282,20 @@ pub fn match_team_style(style: u8) -> TeamStyle {
     }
 }
 
+/// The seats of the Local Play match the preferences start: two in 1 vs 1; in Teams and Free For All every seat of
+/// the preferences, the pads' four at the least and `seat_cap` at the most.
+pub fn match_seats(prefs: &mvs_settings::LocalPlaySettings) -> usize {
+    let seats = prefs.players.len().clamp(mvs_settings::LOCAL_PLAY_PADS, prefs.seat_cap());
+    if matches!(prefs.team_style, 1 | 2) { seats } else { 2 }
+}
+
+/// Local Play follows the same rotation and capacity rules as the custom lobby.
+pub fn local_map_plays(bundle: &crate::Bundle, prefs: &mvs_settings::LocalPlaySettings, name: &str) -> bool {
+    let style = match_team_style(prefs.team_style);
+    let big = match_seats(prefs) > mvs_settings::LOCAL_PLAY_PADS;
+    bundle.match_map_fits(name, style, big)
+}
+
 /// D8 TranslateTeamStyleToGameModeAlias (exec 14087d9a0): Free For All "FreeForAll", every other style "Versus".
 pub fn team_style_alias(style: u8) -> &'static str {
     if style == 2 { "FreeForAll" } else { "Versus" }
@@ -322,9 +336,11 @@ pub fn begin_local_play_match(
     // @18330; N4: the player index is the local player's)
     // Deviation: the port's own big matches: Teams and Free For All take every seat of the preferences, up to eight;
     // the seats past the pads' four are bots (the build's Local Play has four seats and no bot).
+    // Deviation: (the port's own) Teams of three or four teams (the Teams row, `LocalPlaySettings::teams`) take two
+    // seats a team at the most (`seat_cap`) and name the count in the set-up (`MatchSetup::teams`), as a custom
+    // lobby's; the build's Teams has two teams.
     let pads = mvs_settings::LOCAL_PLAY_PADS;
-    let seats = prefs.players.len().clamp(pads, mvs_settings::LOCAL_PLAY_MAX);
-    let count = [2, seats, seats, 2][usize::from(style)];
+    let count = match_seats(prefs);
     let no_seat = mvs_settings::LocalPlayPlayer::default();
     let mut players = Vec::new();
     let mut usernames = Vec::new();
@@ -392,11 +408,11 @@ pub fn begin_local_play_match(
     }
     // Maps: GetMapsFromSlugs(prefs Maps), Array_Random, LoadAsset -> OnLoad (@1723), of the selection the maps in
     // the style's rotation (the map step ticks no other: `Bundle::map_fits`)
-    // (the port's own big matches: of the selection, the maps whose stage holds one; a selection with none, custom
-    // maps alone, plays on any of Local Play's maps that holds one, so the match the screen faded out for starts)
+    // (the port's own big matches: of the selection, the maps whose stage holds one; a selection with none
+    // plays on any of Local Play's maps that holds one, so the match the screen faded out for starts)
     let team_style = match_team_style(style);
     let big = count > pads;
-    let plays = |n: &&String| view.bundle.map_fits(n, team_style) && (!big || view.bundle.map_holds_big(n, team_style));
+    let plays = |n: &&String| local_map_plays(&view.bundle, prefs, n);
     let maps = &view.bundle.menu.as_ref()?.maps;
     let mut names: Vec<&String> = prefs
         .maps
@@ -405,7 +421,7 @@ pub fn begin_local_play_match(
         .filter(plays)
         .collect();
     if names.is_empty() && big {
-        names = view.offline_maps_local().iter().filter(plays).collect();
+        names = view.offline_maps().iter().filter(plays).collect();
     }
     if names.is_empty() {
         return None;
@@ -425,6 +441,7 @@ pub fn begin_local_play_match(
         flow: true,
         allow_hazards: prefs.hazards,
         local_play: true,
+        teams: prefs.many_teams().then_some(prefs.teams),
         ..MatchSetup::default()
     };
     let drawable = |c: &str| view.fighters().contains_key(c);
@@ -474,6 +491,7 @@ mod tests {
             maps: [("map_big".to_owned(), map("s_big", "L_big")), ("map_small".to_owned(), map("s_small", "L_small"))]
                 .into_iter()
                 .collect(),
+            offline_maps: vec!["map_big".to_owned(), "map_small".to_owned()],
             offline_maps_local: vec!["map_big".to_owned(), "map_small".to_owned()],
             ..MenuData::default()
         };
@@ -531,6 +549,25 @@ mod tests {
         let got: Vec<Option<u8>> = start.lobby.setup.players.iter().map(|p| p.team).collect();
         assert_eq!(got, [0, 1, 0, 1, 0, 1, 0, 1].map(Some));
         assert_eq!(start.lobby.setup.team_style, TeamStyle::TwoVsTwo);
+        // three teams: six seats, two a team, the pads on their saved teams and the bots in turn; the count in the
+        // set-up
+        let mut three = teams.clone();
+        three.local_play.teams = 3;
+        for (p, t) in three.local_play.players.iter_mut().zip([0, 1, 2, 0]) {
+            p.team_index = t;
+        }
+        let start = begin_local_play_match(&view, &three, &devices, &mut || 0.0).expect("a start");
+        let setup = &start.lobby.setup;
+        let got: Vec<Option<u8>> = setup.players.iter().map(|p| p.team).collect();
+        assert_eq!(got, [0, 1, 2, 0, 1, 2].map(Some), "the seats past six sit out");
+        assert_eq!((setup.teams, mvs_sim::setup::team_count(setup)), (Some(3), 3));
+        assert!(mvs_sim::setup::many_teams(setup));
+        assert_eq!(start.map, "map_big", "six seats: a stage that holds a big 2v2");
+        // two teams name no count
+        assert_eq!(
+            begin_local_play_match(&view, &teams, &devices, &mut || 0.0).expect("a start").lobby.setup.teams,
+            None
+        );
         // no selected map holds eight: the match plays on one of Local Play's maps that does
         settings.local_play.maps = vec!["s_small".to_owned()];
         let start = begin_local_play_match(&view, &settings, &devices, &mut || 0.0).expect("a start");
@@ -539,6 +576,24 @@ mod tests {
         settings.local_play.players.truncate(4);
         let start = begin_local_play_match(&view, &settings, &devices, &mut || 0.0).expect("a start");
         assert_eq!(start.map, "map_small");
+    }
+
+    #[test]
+    fn the_stage_select_closes_the_maps_a_big_match_passes_over() {
+        let view = eight_seat_view();
+        let mut lp = mvs_settings::LocalPlaySettings { team_style: 1, teams: 3, ..Default::default() };
+        lp.players = (0..6).map(mvs_settings::LocalPlayPlayer::seat).collect();
+        let plays = |lp: &mvs_settings::LocalPlaySettings| {
+            ["map_big", "map_small"].map(|m| local_map_plays(&view.bundle, lp, m))
+        };
+        assert_eq!(match_seats(&lp), 6);
+        assert_eq!(plays(&lp), [true, false], "six seats: only the stage that holds a big 2v2");
+        lp.players.truncate(4);
+        assert_eq!(plays(&lp), [true, true], "the pads' four fit every map of the style");
+        lp.team_style = 0;
+        lp.players = (0..8).map(mvs_settings::LocalPlayPlayer::seat).collect();
+        assert_eq!(match_seats(&lp), 2, "1 vs 1 takes two seats whatever is saved");
+        assert_eq!(plays(&lp), [true, true], "a 1 vs 1 is never big (its CustomDuos maps fit)");
     }
 
     #[test]

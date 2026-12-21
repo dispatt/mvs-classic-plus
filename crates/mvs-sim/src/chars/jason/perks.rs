@@ -133,8 +133,13 @@ fn stage_middle(w: &World) -> (Real, Real) {
 }
 
 /// `check_blast`'s ring-out of `f`, taken over by a Resurrectionist save when its team has one: true when saved.
+/// Whether `resurrect` would save `f` from a ring-out now (its team has an unspent save).
+pub fn would_save(w: &World, f: FighterId) -> bool {
+    w.mode.is_none() && !w.fighter(f).life.is_minion && buff_of(w, f, RESURRECTED).is_none() && saver(w, f).is_some()
+}
+
 pub fn resurrect(w: &mut World, f: FighterId) -> bool {
-    if w.mode.is_some() || w.fighter(f).life.is_minion || buff_of(w, f, RESURRECTED).is_some() {
+    if !would_save(w, f) {
         return false;
     }
     let Some(j) = saver(w, f) else { return false };

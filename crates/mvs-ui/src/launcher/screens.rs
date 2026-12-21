@@ -82,7 +82,7 @@ fn title_bar(c: &mut Canvas, out: &mut Vec<Action>) {
     for (k, action) in [Action::Minimize, Action::Close].into_iter().enumerate() {
         let r = [x + k as f32 * WINDOW_BUTTON, 0.0, WINDOW_BUTTON, TITLE_BAR];
         c.control(r);
-        let hover = c.hover(r);
+        let hover = c.clickable(r);
         let close = action == Action::Close;
         c.tip(r, if close { w::TIP_CLOSE } else { w::TIP_MINIMIZE });
         if hover {
@@ -107,6 +107,47 @@ fn title_bar(c: &mut Canvas, out: &mut Vec<Action>) {
 
 /// A problem line centred at `y` (.app-problem, .problem-banner): its button's click. (the fork's own) `left`: the
 /// line starts no further left (Home's: right of the logo).
+/// (the fork's own) The game's last crash as a banner: its title and reason, Copy report, Open folder and a close;
+/// the button pressed.
+fn crash_banner(c: &mut Canvas, y: f32, max: f32, left: f32, n: &super::CrashNotice) -> Option<super::CrashButton> {
+    use super::CrashButton;
+    let (cw, fw) = (c.btn_width(w::COPY_REPORT, true, Btn::Ghost), c.btn_width(w::OPEN_CRASH_FOLDER, true, Btn::Plain));
+    let bw = cw + 8.0 + fw + 12.0 + 30.0 + 8.0;
+    let lh = 14.5 * 1.45;
+    let tw = c.width(Face::Bold, 14.5, 0.0, w::CRASH_TITLE).max(c.width(Face::Body, 14.5, 0.0, &n.text));
+    let tw = tw.min(max - 32.0 - 20.0 - bw);
+    let lines = c.lines(Face::Body, 14.5, tw + 1.0, &n.text);
+    let h = ((lines.len() + 1) as f32 * lh).max(30.0) + 20.0;
+    let wd = 16.0 + 8.0 + 12.0 + tw + bw + 14.0;
+    let x = ((c.size[0] - wd) * 0.5).max(left);
+    c.shadow([x, y + 6.0, wd, h], SHADE, 0.0, 24.0);
+    c.framed([x, y, wd, h], Fill::Solid(PANEL_SOLID), EDGE, [1.0; 4], RADIUS);
+    c.solid([x + EDGE, y + EDGE, 4.0, h - 2.0 * EDGE], BAD, 0.0);
+    c.shadow([x + 16.0 - 3.0, y + h * 0.5 - 7.0, 14.0, 14.0], BAD, 7.0, 10.0);
+    c.dot([x + 20.0, y + h * 0.5], 4.0, BAD);
+    let ty = y + (h - (lines.len() + 1) as f32 * lh) * 0.5;
+    c.text_cut(Face::Bold, 14.5, x + 36.0, ty, lh, w::CRASH_TITLE, WHITE, tw);
+    for (k, l) in lines.iter().enumerate() {
+        c.text(Face::Body, 14.5, x + 36.0, ty + (k + 1) as f32 * lh, lh, l, DIM);
+    }
+    let (bx, by) = (x + 36.0 + tw + 12.0, y + (h - 30.0) * 0.5);
+    let mut pressed = None;
+    if c.button(bx, by, w::COPY_REPORT, true, Btn::Ghost, false).0 {
+        pressed = Some(CrashButton::Copy);
+    }
+    if c.button(bx + cw + 8.0, by, w::OPEN_CRASH_FOLDER, true, Btn::Plain, false).0 {
+        pressed = Some(CrashButton::Folder);
+    }
+    let close = [bx + cw + 8.0 + fw + 12.0, by, 30.0, 30.0];
+    let hover = c.clickable(close);
+    c.control(close);
+    icon(c, close[0] + 6.0, close[1] + 6.0, 18.0, 2.0, if hover { WHITE } else { DIM }, ICON_X);
+    if hover && c.pointer.click {
+        pressed = Some(CrashButton::Close);
+    }
+    pressed
+}
+
 fn banner(c: &mut Canvas, y: f32, max: f32, left: f32, text: &str, button: Option<&str>, bg: Rgba) -> bool {
     let bw = button.map_or(0.0, |b| c.btn_width(b, true, Btn::Plain) + 12.0);
     let tw = c.width(Face::Body, 14.5, 0.0, text).min(max - 32.0 - 20.0 - bw);
@@ -348,7 +389,17 @@ fn trust_link(c: &mut Canvas, x: f32, y: f32, out: &mut Vec<Action>) -> f32 {
 /// focus; whether it was clicked.
 #[allow(clippy::too_many_arguments)]
 /// `dim`: its text dim (the relay's box while its switch is off).
-fn field(c: &mut Canvas, r: [f32; 4], text: &str, placeholder: &str, focused: bool, bad: bool, dim: bool) -> bool {
+fn field(
+    c: &mut Canvas,
+    r: [f32; 4],
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    bad: bool,
+    dim: bool,
+    editor: &mut super::edit::Editor,
+    id: super::Focus,
+) -> bool {
     let border = if bad {
         BAD
     } else if focused {
@@ -357,24 +408,99 @@ fn field(c: &mut Canvas, r: [f32; 4], text: &str, placeholder: &str, focused: bo
         LINE
     };
     c.framed(r, Fill::Solid(rgba(255, 255, 255, 0.3)), 1.0, border, RADIUS);
-    field_text(c, r, text, placeholder, focused, dim)
+    field_text(c, r, text, placeholder, focused, dim, editor, id)
 }
 
-/// A text box's words and caret in `r`, its frame aside; whether it was clicked.
-fn field_text(c: &mut Canvas, r: [f32; 4], text: &str, placeholder: &str, focused: bool, dim: bool) -> bool {
+/// A text box's words and caret in `r`, its frame aside; whether it was clicked. While it has the focus (or is
+/// pressed) the editor's caret and selection are drawn, and a press or drag places them (upstream 0.4.0's editing).
+#[allow(clippy::too_many_arguments)]
+fn field_text(
+    c: &mut Canvas,
+    r: [f32; 4],
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    dim: bool,
+    editor: &mut super::edit::Editor,
+    id: super::Focus,
+) -> bool {
     let pad = 12.0;
     let lh = 20.0;
     let ty = r[1] + (r[3] - lh) * 0.5;
+    // (a control: the keyboard reaches it, and the page's text selection never starts in it)
+    c.control(r);
+    let hit = c.clickable(r);
+    let pressed = hit && (c.pressed || (c.pointer.click && !editor.pressed));
+    let focused = focused || pressed;
+    if !focused {
+        if text.is_empty() {
+            c.text_cut(Face::Body, 15.0, r[0] + pad, ty, lh, placeholder, FAINT, r[2] - 2.0 * pad);
+        } else {
+            c.text_cut(Face::Body, 15.0, r[0] + pad, ty, lh, text, if dim { DIM } else { WHITE }, r[2] - 2.0 * pad);
+        }
+        return hit && c.pointer.click;
+    }
+    editor.bind(id, text);
+    let old = c.p.clip;
+    let left = r[0] + pad;
+    let width = r[2] - pad * 2.0;
+    let measure = |c: &mut Canvas, i: usize| c.width(Face::Body, 15.0, 0.0, &text[..i]);
+    if (pressed || (editor.dragging && c.pointer.down))
+        && let Some([px, _]) = c.pointer.at
+    {
+        let target = px - left + editor.scroll;
+        let mut last = 0.0;
+        let mut at = text.len();
+        for (i, ch) in text.char_indices() {
+            let next = last + c.width(Face::Body, 15.0, 0.0, &text[i..i + ch.len_utf8()]);
+            if target < (last + next) * 0.5 {
+                at = i;
+                break;
+            }
+            last = next;
+        }
+        if pressed {
+            editor.pressed = c.pointer.down;
+            editor.dragging = c.pointer.down;
+            if !editor.shift {
+                editor.anchor = at;
+            }
+            if editor.last_press.is_some_and(|(t, x)| c.t - t < 0.35 && (px - x).abs() < 4.0) {
+                editor.select_all(text);
+                editor.dragging = false;
+                editor.last_press = None;
+            } else {
+                editor.caret = at;
+                editor.last_press = Some((c.t, px));
+            }
+        } else {
+            editor.caret = at;
+        }
+    }
+    if !c.pointer.down {
+        editor.dragging = false;
+    }
+    let caret = measure(c, editor.caret);
+    editor.scroll = editor.scroll.min(caret).max(caret - width + 2.0).min((measure(c, text.len()) - width + 2.0).max(0.0));
+    let tx = left - editor.scroll;
+    c.p.clip[0] = old[0].max(left * c.s);
+    c.p.clip[2] = old[2].min((left + width) * c.s);
+    if editor.anchor != editor.caret {
+        let a = measure(c, editor.anchor);
+        let mut sel = ACCENT;
+        sel[3] = 0.35;
+        c.solid([tx + a.min(caret), ty - 1.0, (caret - a).abs(), lh + 2.0], sel, 0.0);
+    }
     if text.is_empty() {
-        c.text_cut(Face::Body, 15.0, r[0] + pad, ty, lh, placeholder, FAINT, r[2] - 2.0 * pad);
+        c.text_cut(Face::Body, 15.0, left, ty, lh, placeholder, FAINT, width);
     } else {
-        c.text_cut(Face::Body, 15.0, r[0] + pad, ty, lh, text, if dim { DIM } else { WHITE }, r[2] - 2.0 * pad);
+        c.text(Face::Body, 15.0, tx, ty, lh, text, if dim { DIM } else { WHITE });
     }
-    if focused && (c.t * 2.0).floor() % 2.0 == 0.0 {
-        let tw = c.width(Face::Body, 15.0, 0.0, text).min(r[2] - 2.0 * pad);
-        c.solid([r[0] + pad + tw + 1.0, ty + 1.0, 1.5, lh - 2.0], WHITE, 0.0);
+    if editor.anchor == editor.caret && (c.t * 2.0).floor() % 2.0 == 0.0 {
+        c.solid([tx + caret, ty + 1.0, 1.5, lh - 2.0], WHITE, 0.0);
     }
-    c.clicked(r)
+    c.p.clip = old;
+    pressed || hit && c.pointer.click
 }
 
 /// A switch with its label and words (styles.css .toggle.switch); whether it was clicked; the y after it.
@@ -486,6 +612,7 @@ fn online_lines(
         out.push(Action::TestConnection);
     }
     if copy && c.button(bx + tw + 8.0, by, w::COPY_TEST, true, Btn::Ghost, false).0 {
+        st.feedback_at = Some(c.t);
         out.push(Action::CopyTest);
     }
     y += ch;
@@ -649,7 +776,7 @@ fn online_switches(
             let lw = c.width(Face::Bold, 15.0, 0.0, w::LAN_PORT);
             let pb = [x + lw + 16.0, y, 90.0, 38.0];
             let port_text = st.port_box.clone();
-            let hit = field(c, pb, &port_text, "", st.focus == Focus::Port, o.port_bad, false);
+            let hit = field(c, pb, &port_text, "", st.focus == Focus::Port, o.port_bad, false, &mut st.editor, Focus::Port);
             inside |= hit || c.hover(pb);
             if hit {
                 st.focus = Focus::Port;
@@ -707,11 +834,20 @@ fn relay_box(
     let nb = [x + ab[2], y, name_w, LINE_H];
     let sb = [nb[0] + name_w, y, sw, LINE_H];
     let text = st.relay_box.clone();
-    if field_text(c, ab, &text, w::RELAY_PLACEHOLDER, st.focus == Focus::Relay, !o.relay_on) {
+    if field_text(c, ab, &text, w::RELAY_PLACEHOLDER, st.focus == Focus::Relay, !o.relay_on, &mut st.editor, Focus::Relay) {
         st.focus = Focus::Relay;
     }
     let text = st.relay_name_box.clone();
-    if field_text(c, nb, &text, w::RELAY_NAME_PLACEHOLDER, st.focus == Focus::RelayName, false) {
+    if field_text(
+        c,
+        nb,
+        &text,
+        w::RELAY_NAME_PLACEHOLDER,
+        st.focus == Focus::RelayName,
+        false,
+        &mut st.editor,
+        Focus::RelayName,
+    ) {
         st.focus = Focus::RelayName;
     }
     let inside = c.hover(ab) || c.hover(nb);
@@ -835,7 +971,17 @@ fn install(c: &mut Canvas, m: &Model, st: &mut PageState, r: [f32; 4], out: &mut
         }
         let rb = [r[0], y, r[2], 38.0];
         let text = st.root_box.clone();
-        if field(c, rb, &text, w::ROOT_PLACEHOLDER, st.focus == super::Focus::Root, false, false) {
+        if field(
+            c,
+            rb,
+            &text,
+            w::ROOT_PLACEHOLDER,
+            st.focus == super::Focus::Root,
+            false,
+            false,
+            &mut st.editor,
+            super::Focus::Root,
+        ) {
             st.focus = super::Focus::Root;
         } else if c.pointer.click && !c.hover(rb) && st.focus == super::Focus::Root {
             st.focus = super::Focus::None;
@@ -998,7 +1144,17 @@ fn beta(c: &mut Canvas, m: &Model, st: &mut PageState, r: [f32; 4], out: &mut Ve
         y += 19.6 + 6.0;
         let fb = [r[0], y, r[2], 38.0];
         let text = st.beta_box.clone();
-        if field(c, fb, &text, w::BETA_PATH_PLACEHOLDER, st.focus == super::Focus::Beta, false, false) {
+        if field(
+            c,
+            fb,
+            &text,
+            w::BETA_PATH_PLACEHOLDER,
+            st.focus == super::Focus::Beta,
+            false,
+            false,
+            &mut st.editor,
+            super::Focus::Beta,
+        ) {
             st.focus = super::Focus::Beta;
         } else if c.pointer.click && !c.hover(fb) && st.focus == super::Focus::Beta {
             st.focus = super::Focus::None;
@@ -1203,7 +1359,7 @@ fn dialog(c: &mut Canvas, wd: f32, h: f32) -> [f32; 4] {
 fn close_button(c: &mut Canvas, x: f32, y: f32) -> bool {
     let r = [x, y, 38.0, 38.0];
     c.control(r);
-    let hover = c.hover(r);
+    let hover = c.clickable(r);
     c.tip(r, w::TIP_CLOSE);
     c.framed(r, Fill::Solid(if hover { rgba(0, 0, 0, 0.1) } else { rgba(233, 233, 233, 0.5) }), 1.0, LINE, 19.0);
     icon(c, x + 10.0, y + 10.0, 18.0, 2.0, if hover { WHITE } else { DIM }, ICON_X);
@@ -1602,6 +1758,14 @@ fn home_parts(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Vec<Actio
     {
         out.push(Action::PlayWithoutMods);
     }
+    // (upstream 0.4.0's crash notice, in the fork's banner look, while no other banner has the spot)
+    let other = h.state == HomeState::Problem || matches!(m.mods.applied, super::mods::Applied::Failed(_));
+    if let Some(n) = h.crash.as_ref().filter(|_| !other)
+        && let Some(b) = crash_banner(c, 52.0, room, left, n)
+        && let Some(a) = n.action(b)
+    {
+        out.push(a);
+    }
     layer(c, st, Part::Play, [0.0; 2]);
     play_zone(c, m, st, &look, out);
     layer(c, st, Part::Notes, [0.0; 2]);
@@ -1617,7 +1781,7 @@ fn home_buttons(c: &mut Canvas, st: &mut PageState, out: &mut Vec<Action>) {
     let mw = 34.0 + lw + 12.0;
     let mr = [c.size[0] - 2.0 * WINDOW_BUTTON - 12.0 - 34.0 - 4.0 - mw, 7.0, mw, 34.0];
     c.control(mr);
-    let mhover = !c.blocked && c.hover(mr);
+    let mhover = c.clickable(mr);
     if mhover {
         c.solid(mr, rgba(255, 255, 255, 0.1), 17.0);
     }
@@ -1633,7 +1797,7 @@ fn home_buttons(c: &mut Canvas, st: &mut PageState, out: &mut Vec<Action>) {
     // The settings button, top right: left of the window buttons, 12 px from them (.topright).
     let r = [c.size[0] - 2.0 * WINDOW_BUTTON - 12.0 - 34.0, 7.0, 34.0, 34.0];
     c.control(r);
-    let hover = c.hover(r);
+    let hover = c.clickable(r);
     c.tip(r, w::TIP_SETTINGS);
     if hover {
         c.solid(r, rgba(255, 255, 255, 0.1), 17.0);
@@ -1881,6 +2045,8 @@ fn play_zone(c: &mut Canvas, m: &Model, st: &mut PageState, look: &Look, out: &m
         }
         items.push((w::OPEN_INSTALL_FOLDER, ICON_FOLDER, true, Action::OpenRoot));
         items.push((w::OPEN_MODS_FOLDER, ICON_FOLDER, true, Action::OpenModsFolder));
+        // (upstream 0.4.0's crash reports' folder)
+        items.push((w::OPEN_CRASH_REPORTS, ICON_FOLDER, true, Action::OpenCrashFolder));
         // (the rule above the last item)
         let rule = items.len();
         items.push((w::REBUILD, ICON_DOWN, h.can_rebuild, Action::Rebuild));

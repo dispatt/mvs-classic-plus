@@ -7,6 +7,7 @@
 //! them, whichever thread calls it (one at a time), and keeps what each reader asks for: the overlay's state, the
 //! friends' changes, the join requests and the API calls' results.
 
+pub mod input;
 pub mod net;
 pub mod sdk;
 
@@ -156,6 +157,9 @@ pub struct Steam {
     matchmaking: Iface,
     messages: Iface,
     net_utils: Iface,
+    input: Iface,
+    /// Steam Input is started (`pads_as_gamepads`): its frame is run with the game's.
+    input_on: AtomicBool,
     kept: Mutex<Kept>,
     overlay: AtomicBool,
     friends_changed: AtomicBool,
@@ -217,6 +221,8 @@ pub fn start(dll: &Path, app: u32) -> Result<Arc<Steam>, String> {
             matchmaking: (api.matchmaking_v009)(),
             messages: (api.messages_v002)(),
             net_utils: (api.net_utils_v004)(),
+            input: (api.input_v006)(),
+            input_on: AtomicBool::new(false),
             api,
             kept: Mutex::new(Kept::default()),
             overlay: AtomicBool::new(false),
@@ -252,6 +258,40 @@ impl Steam {
     fn with<R>(&self, f: impl FnOnce(&Api) -> R) -> Option<R> {
         let up = self.up.read().unwrap_or_else(PoisonError::into_inner);
         (*up).then(|| f(&self.api))
+    }
+
+    /// Steam Input told to treat the pads as plain gamepads: the Steam client's "Gamepad" templates (its
+    /// `controller_base/templates`) copied into `dir` beside an action manifest naming them (`input::write_manifest`),
+    /// the manifest given to Steam Input and Steam Input started. Without it, app 480's own Steam Input layout (Spacewar's
+    /// ship controls) takes the pads and the game reads nothing from them. The reason when it is not done.
+    pub fn pads_as_gamepads(&self, dir: &Path) -> Result<usize, String> {
+        if self.input.is_null() {
+            return Err("Steam gave no input interface".to_owned());
+        }
+        // SAFETY: the flat API's getter; a NUL-ended path Steam keeps, or null.
+        let steam = self.with(|a| unsafe {
+            let p = (a.install_path)();
+            (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+        });
+        let steam = steam.flatten().filter(|p| !p.is_empty()).ok_or("Steam named no install folder")?;
+        let (manifest, types) = input::write_manifest(&Path::new(&steam).join(input::TEMPLATES), dir)?;
+        let path = c(&manifest.to_string_lossy());
+        // SAFETY: the input interface's calls with a NUL-ended path that outlives them.
+        let ok =
+            self.with(|a| unsafe { (a.input_manifest)(self.input, path.as_ptr()) && (a.input_init)(self.input, true) });
+        if ok != Some(true) {
+            return Err(format!("Steam Input refused the manifest {}", manifest.display()));
+        }
+        self.input_on.store(true, Ordering::Relaxed);
+        Ok(types)
+    }
+
+    /// Steam Input's frame, once `pads_as_gamepads` started it (the game's frame, its main thread).
+    pub fn input_frame(&self) {
+        if self.input_on.load(Ordering::Relaxed) {
+            // SAFETY: the input interface's call, started above.
+            self.with(|a| unsafe { (a.input_run_frame)(self.input, false) });
+        }
     }
 
     /// Takes Steam's waiting callbacks and keeps each for its reader. Called each frame by the game and by a net

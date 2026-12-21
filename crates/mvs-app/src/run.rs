@@ -28,7 +28,7 @@ use mvs_ui::element::{BoxEl, DrawEffects, Element, ElementList, PaintGeometry};
 use mvs_ui::hud::away::AwayOverlay;
 use mvs_ui::hud::world_widget::WorldWidgets;
 use mvs_ui::hud::{Anchor, Hud, HudArcade, HudFrame, HudPlayer, HudSetup, LABEL_ACTIONS, LabelInput, Slots};
-use mvs_ui::results::{EndOfGame, EogPlayer};
+use mvs_ui::results::{DuelTiebreak, EndOfGame, EogPlayer};
 use mvs_ui::text::Fonts;
 use mvs_view::{ActorPose, Camera, FighterPose, FrameInput, FrameTime, HudPoint, MatchCamera, ViewPoser};
 
@@ -55,12 +55,15 @@ use mvs_ui::menu::training_config::{LAB_EXPERT, LabConfig};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod highlights;
+mod ko_zoom;
+pub(crate) mod match_stats;
 mod own_rules;
 mod replay_frame;
 pub use highlights::*;
 
 mod draw_frame;
 mod lab_frame;
+mod lab_review;
 pub(crate) use own_rules::*;
 
 /// The sim's step, s.
@@ -358,8 +361,11 @@ pub struct MatchLoop {
     /// The match is a spectator's, and its GameEnd came (the leave label goes).
     spectating: bool,
     spectator_over: bool,
+    duel_tiebreak: Option<DuelTiebreak>,
+    player_stats: Option<match_stats::Counters>,
     /// The Lab's menu and control (a Lab match).
     lab: Option<LabHost>,
+    attempts: Option<Box<lab_review::Attempts>>,
     /// (the port's own) The stage select's live backdrop over the Lab's paused menu (made at its first frame).
     lab_backdrop: Option<crate::lab_backdrop::LabBackdrop>,
     /// A spawn the control ended that changes the roster or the map: the match ends with it.
@@ -371,6 +377,8 @@ pub struct MatchLoop {
     lab_reset_pending: Option<Vec<f64>>,
     /// The Lab's next match loading on the loader: ahead of its restart, or asked for and waited on.
     lab_next: Option<LabNext>,
+    /// The Lab was left because its next match's load panicked (the menus say so).
+    load_given_up: bool,
     /// The level goes on into a Lab restart: its ambience stays.
     keep_level: bool,
     /// The pause menu's elements of the frame, drawn over the match's UI with the menus' fonts.
@@ -425,6 +433,8 @@ pub struct MatchLoop {
     travelled: bool,
     /// (the port's own) The KO cam or the play of the match under way (`Phase::Highlight`).
     highlight: Option<Box<Highlight>>,
+    zoom_ducked: bool,
+    zoom_contact: Option<ko_zoom::Contact>,
     /// (the port's own, dev) `--ko-cam-shot`: the re-run's tick (from the ring-out's) whose frame is written as
     /// `<out>/ko-cam.png`, the run then left; `--play-shot` the play of the match's (from its last hit's), as
     /// `<out>/play.png`.
@@ -563,13 +573,13 @@ pub(crate) fn view_prefs(u: &mvs_settings::UiSettings) -> mvs_view::skins::ViewP
     }
 }
 
-/// An Expert bot's decisions put on the program's Expert workers: made at the first Expert bot, sized to the PC
-/// (`Workers::for_this_pc`; none on one core, where they run inline) and kept for the program's life. The bot gives
-/// the same inputs either way; the frame's thread only waits where a decision is due and its worker is not done.
-fn with_workers(bot: &mut BtBot) {
-    static WORKERS: std::sync::OnceLock<Option<Arc<Workers>>> = std::sync::OnceLock::new();
-    if bot.expert.is_some() {
-        bot.set_workers(WORKERS.get_or_init(|| Workers::for_this_pc().map(Arc::new)).as_ref());
+/// Share one pool across this roster. Count the controllers after Lab
+/// behaviour overrides, since only Experts submit decisions.
+fn with_workers(bots: &mut [Option<BtBot>]) {
+    let count = bots.iter().flatten().filter(|b| b.expert.is_some()).count();
+    let workers = Workers::for_experts(count).map(Arc::new);
+    for bot in bots.iter_mut().flatten() {
+        bot.set_workers(workers.as_ref());
     }
 }
 
@@ -646,6 +656,11 @@ fn end_of_game(w: &World, me: usize, usernames: &[String], peers: &[String]) -> 
         })
         .collect();
     EndOfGame {
+        stage: w.data.stage_key.to_string(),
+        seconds: u32::try_from(w.flow.match_over_tick.saturating_sub(w.flow.match_start_tick)).unwrap_or(0) / 60,
+        duel_tiebreak: None,
+        player_stats: Vec::new(),
+        scores: w.flow.team_knockouts.iter().map(|n| format!("{n:.0}")).collect(),
         team_style: w.setup.team_style as u8,
         local_play: w.setup.local_play,
         stocks: w.setup.rules.is_some_and(|r| r.stocks),
@@ -806,6 +821,11 @@ fn load_world(
 }
 
 impl MatchLoop {
+    /// The match was left because the Lab's next match's load panicked.
+    pub fn load_given_up(&self) -> bool {
+        self.load_given_up
+    }
+
     /// The match loaded on the shell: its World, the stage on the renderer, the views, the camera, the effects, the
     /// match's sound, the humans' devices, the HUD.
     pub fn new(sh: &mut Shell, start: MatchStart, o: &MatchOptions) -> Result<MatchLoop> {
@@ -1024,6 +1044,9 @@ impl MatchLoop {
             if may_have(&world, Rule::BlackHole) {
                 renderer.load_hole()?;
             }
+            if world.setup.ko_zoom.on() {
+                renderer.load_ko_zoom()?;
+            }
             if may_have(&world, Rule::Blackout) {
                 renderer.load_blackout()?;
             }
@@ -1131,6 +1154,11 @@ impl MatchLoop {
         play(&mut sh.audio, &mut calls);
         laps.lap("scopes");
         if let Some(a) = &mut sh.audio {
+            if world.setup.ko_zoom.on()
+                && let Err(e) = a.prepare_ko_zoom()
+            {
+                eprintln!("KO Zoom sound unavailable: {e}");
+            }
             laps.notes.extend(a.scope_stats.drain(..).map(|s| s.line()));
             let left = a.take_offers();
             if !left.is_empty() {
@@ -1239,7 +1267,12 @@ impl MatchLoop {
         laps.lap("rest");
         laps.notes.push(sh.trim_unused());
         eprintln!("mvs: load {}", laps.line());
+        let player_stats = match online.as_deref() {
+            None if lab.is_none() => match_stats::Counters::new(&world),
+            _ => None,
+        };
         Ok(MatchLoop {
+            player_stats,
             stage_key: mvs_render::stage::stage_key(&stage),
             world,
             poser,
@@ -1256,6 +1289,8 @@ impl MatchLoop {
             next_highlight: None,
             travelled: false,
             highlight: None,
+            zoom_ducked: false,
+            zoom_contact: None,
             ko_cam_shot: o.ko_cam_shot,
             play_shot: o.play_shot,
             controls: (playback.is_some() && sh.ui.is_some()).then(|| {
@@ -1306,12 +1341,15 @@ impl MatchLoop {
             spectator,
             spectating,
             spectator_over: false,
+            duel_tiebreak: None,
             lab,
+            attempts: None,
             lab_backdrop: None,
             lab_effect: None,
             lab_reset_pending: None,
             abduct_pending: false,
             lab_next: None,
+            load_given_up: false,
             keep_level: false,
             menu_list: ElementList::default(),
             chat: None,
@@ -1395,7 +1433,7 @@ impl MatchLoop {
         }
         let mut behaviors = vec![0; n];
         let lab_slots = carry.map(|c| crate::lab_setup::lab_slots(&c.config));
-        let bots = world
+        let mut bots: Vec<_> = world
             .setup
             .players
             .iter()
@@ -1421,10 +1459,10 @@ impl MatchLoop {
                     }
                 };
                 bot.idle = carry.is_some_and(|c| c.bot_idle);
-                with_workers(&mut bot);
                 Some(bot)
             })
             .collect();
+        with_workers(&mut bots);
         (bots, behaviors)
     }
 
@@ -1512,6 +1550,7 @@ impl MatchLoop {
     /// One 60 Hz tick: [`MatchLoop::step`], then [`MatchLoop::present_tick`].
     fn tick(&mut self, sh: &mut Shell) -> Result<()> {
         let t0 = Instant::now();
+        let held = self.world.holding();
         let Some(recorded) = self.step(sh)? else { return Ok(()) };
         let t1 = Instant::now();
         sh.perf.section("sim:step", ms(t0, t1));
@@ -1523,7 +1562,9 @@ impl MatchLoop {
             ours.frame.inputs = rec;
             out.push(&ours.frame);
         }
-        self.present_tick(sh)?;
+        if !held {
+            self.present_tick(sh)?;
+        }
         sh.perf.section("sim:show", ms(t1, Instant::now()));
         Ok(())
     }
@@ -1614,12 +1655,19 @@ impl MatchLoop {
             self.world.events.extend(t.take_carried());
         }
         if std::mem::take(&mut self.abduct_pending) {
+            if let Some(a) = &mut self.attempts {
+                a.cut();
+            }
             mvs_sim::world::flow::abduct_all(&mut self.world);
         }
         // (the Lab Tools' writes, between ticks)
         let tools_on = sh.settings.lab.tools_on;
         if let Some(t) = self.lab.as_ref().and_then(|l| l.menu.tools.as_ref()) {
             t.apply_pins(&mut self.world, tools_on);
+        }
+        if let Some(a) = &mut self.attempts {
+            let tools = self.lab.as_ref().and_then(|l| l.menu.tools.as_ref()).filter(|_| tools_on);
+            a.before(&self.world, &self.bots, tools);
         }
         // (a bot's slot is the controller's; it thinks before the step, on the fighter the slot's input drives)
         crate::replay::play::think(&mut self.world, &mut self.bots, &mut self.inputs, false);
@@ -1629,6 +1677,9 @@ impl MatchLoop {
             }
         }
         self.world.step(&self.inputs);
+        if let Some(stats) = &mut self.player_stats {
+            stats.note(&self.world.events);
+        }
         if let Some(r) = &mut self.recorder {
             r.push(&self.inputs, &self.world);
             // (the port's own) the KO cam's keep, at the recorder's tick count
@@ -1638,6 +1689,9 @@ impl MatchLoop {
         }
         if let Some(t) = self.lab.as_ref().and_then(|l| l.menu.tools.as_ref()) {
             t.apply_pins(&mut self.world, tools_on);
+        }
+        if let Some(a) = &mut self.attempts {
+            a.after(&self.world, [self.inputs[0], self.inputs[1]]);
         }
         if let Some(d) = self.lab_reset_pending.take() {
             self.lab_reset(sh, &d);
@@ -1686,6 +1740,11 @@ impl MatchLoop {
         self.fx.show_di = sh.settings.ui.world_show_di;
         self.fx.camera = Some(mvs_render::fx::CameraRoot::of(&self.cam.rig));
         self.fx.step(&self.world, &self.fighters, &self.actors)?;
+        match self.world.ko_zoom() {
+            Some(z) if z.age == 0 => self.zoom_contact = ko_zoom::Contact::find(&self.world, z, &self.fx),
+            None => self.zoom_contact = None,
+            _ => {}
+        }
         for a in self.fx.ko_anchors.drain(..) {
             self.cam.ko_anchor(a.y, a.z, a.hold);
         }
@@ -1929,9 +1988,29 @@ impl MatchLoop {
     /// The app's part of a step's events: the end's phases and the rumble.
     fn event(&mut self, e: &Event, devices: &mut Devices) {
         match *e {
+            // Read the same meters as TimeUp before any post-match animation or healing.
+            Event::TimeUp => {
+                let w = &self.world;
+                self.duel_tiebreak = match w.flow.team_knockouts.as_slice() {
+                    [a, b] if w.setup.team_style == TeamStyle::OneVsOne && a == b => {
+                        Some(if mvs_sim::world::flow::winners(w).len() == 1 {
+                            DuelTiebreak::LowerDamage
+                        } else {
+                            DuelTiebreak::TeamOrder
+                        })
+                    }
+                    _ => None,
+                };
+            }
             // GameEnd: UI_Game's MatchEnded (the victory card) comes through the HUD's observe.
             Event::MatchEnd { phase: EndPhase::GameEnd, .. } => self.spectator_over = self.spectating,
-            Event::MatchEnd { phase: EndPhase::PreTravel, .. } => self.fade_start = Some(self.real),
+            Event::MatchEnd { phase: EndPhase::PreTravel, .. } => {
+                // Highlights and replays still cut through black.
+                let direct = !self.shown.ko_cam && !self.shown.play && !self.driven();
+                if !(direct && self.ui.as_mut().is_some_and(|u| u.hud.begin_podium_sweep(self.hud_time))) {
+                    self.fade_start = Some(self.real);
+                }
+            }
             // (the port's own) a replay with its controls holds at its match's end, to be seeked back or left
             Event::MatchEnd { phase: EndPhase::Travel, .. } if self.controls.is_some() => {
                 if let Some(c) = &mut self.controls {
@@ -2008,7 +2087,11 @@ impl MatchLoop {
         if self.spectator.is_some() && self.spectator_frame(sh) {
             return self.over(sh);
         }
-        if self.lab.is_some() {
+        let was_review = self.attempts.as_ref().is_some_and(|a| a.reviewing());
+        if was_review {
+            let dt = if self.fixed() { STEP } else { f.dt.clamp(0., MAX_DT) };
+            self.review_frame(sh, dt)?;
+        } else if self.lab.is_some() {
             match self.lab_frame(sh)? {
                 LabStep::Stay => {}
                 LabStep::Leave => return self.over(sh),
@@ -2040,7 +2123,10 @@ impl MatchLoop {
             self.real += dt;
         }
         self.events.clear();
-        let paused = self.pause.as_ref().is_some_and(|p| p.pause.paused)
+        let reviewing = self.attempts.as_ref().is_some_and(|a| a.reviewing());
+        let paused = was_review
+            || reviewing
+            || self.pause.as_ref().is_some_and(|p| p.pause.paused)
             || self.gauntlet_screen != crate::gauntlet::Screen::None
             || self.lab.as_ref().is_some_and(|l| l.control.paused)
             || self.controls.as_ref().is_some_and(|c| c.paused || c.ended)
@@ -2131,7 +2217,11 @@ impl MatchLoop {
             return self.over(sh);
         }
         self.tutorial_frame(sh);
-        self.draw(sh, dt)?;
+        if reviewing {
+            self.draw_with_review(sh, dt)?;
+        } else {
+            self.draw(sh, dt)?;
+        }
         // (a Gauntlet screen up holds the clock: its picture is taken while it is drawn, as the tick is not reached)
         let held = self.gauntlet_screen != crate::gauntlet::Screen::None;
         let shot = self.shots.first().is_some_and(|&t| held || i64::from(self.world.flow.tick) >= i64::from(t));
@@ -2391,7 +2481,9 @@ impl MatchLoop {
             }
             if let Some(events) = r.events {
                 self.world.events = events;
-                self.present_tick(sh)?;
+                if self.world.flow.tick != before || !self.world.events.is_empty() || !self.world.setup.ko_zoom.on() {
+                    self.present_tick(sh)?;
+                }
                 sh.perf.section("sim:show", ms(t1, Instant::now()));
             }
             self.acc -= STEP;
@@ -2496,6 +2588,10 @@ impl MatchLoop {
 
     /// The match and its results over: left, and where it goes.
     fn over(&mut self, sh: &mut Shell) -> Result<Option<MatchEnd>> {
+        if std::mem::take(&mut self.zoom_ducked) {
+            MatchAudio::zoom_music(self.world.flow.tick, sh.settings.audio.music, false, &mut self.calls);
+            play(&mut sh.audio, &mut self.calls);
+        }
         // (the port's own) a Waves run left from the pause menu once the sim had settled it, during its end beat:
         // its result is kept
         if let Some(e) = &mut self.waves_end
@@ -2552,6 +2648,8 @@ impl MatchLoop {
         }
         // (the results screen follows, and the end after it)
         let mut eog = end_of_game(&self.world, self.me, &self.usernames, &peers);
+        eog.duel_tiebreak = self.duel_tiebreak;
+        eog.player_stats = self.player_stats.take().map(|s| s.rows).unwrap_or_default();
         // An arcade round's end advances the run; the end of game reads the
         // round as it was played.
         if arcade {
@@ -2563,6 +2661,7 @@ impl MatchLoop {
         Ok(Some(MatchEnd::Results(Box::new(crate::results::ResultsStart {
             eog,
             then,
+            preview_rematch: false,
             shot: self.results_shot,
             out: self.out.clone(),
             toast: Vec::new(),
@@ -2650,6 +2749,9 @@ impl MatchLoop {
         self.write_replay();
         let ticks = std::mem::replace(&mut self.ticks, Ticks::Local);
         if let Ticks::Online(o) = ticks {
+            if let crate::online::Online::Net(net) = &*o {
+                self.player_stats = net.player_stats.as_ref().map(|s| s.take());
+            }
             o.finish();
             return Ok(());
         }

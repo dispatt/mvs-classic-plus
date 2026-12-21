@@ -192,7 +192,7 @@ fn a_waves_card_opens_the_stage_select_screen_and_its_keys_pick() {
     m.frames(30, &[]);
     assert!(m.screen.view.manager.get_modal("mapSelector").is_none(), "a pick closes the screen");
     assert_eq!(m.screen.view.session.waves.stage.as_deref(), Some(map.as_str()), "the run takes the pick");
-    assert!(m.scene.iter().any(|c| matches!(c, SceneCmd::Backdrop(None))), "the backdrop let go at the close");
+    assert!(m.scene.iter().any(|c| matches!(c, SceneCmd::BackdropClosed)), "the backdrop let go at the close");
 }
 
 #[test]
@@ -315,7 +315,12 @@ fn a_rotation_toggles_selects_all_and_backs_out() {
     };
     open(&mut m);
     // one card per custom map, one Lab card
-    let (rising, labs) = m.board(|b| {
+    use mvs_sim::setup::TeamStyle;
+    for style in [TeamStyle::OneVsOne, TeamStyle::TwoVsTwo, TeamStyle::FreeForAll] {
+        assert!(m.env.bundle.map_fits("map_custom_moonbridge", style));
+        assert_eq!(m.env.bundle.map_holds_big("map_custom_moonbridge", style), style != TeamStyle::OneVsOne);
+    }
+    let (custom, labs) = m.board(|b| {
         let own =
             |n: &str| b.places.iter().any(|p| p.name == n && p.variants.len() == 1 && p.variant().map.data.custom);
         let labs = b
@@ -323,9 +328,10 @@ fn a_rotation_toggles_selects_all_and_backs_out() {
             .iter()
             .filter(|p| p.stages().any(|s| s.starts_with("trainingroom") || s.starts_with("classic3platform")))
             .count();
-        (own("Rising Arena"), labs)
+        assert!(!b.places.iter().flat_map(|p| &p.variants).any(|v| v.map.name == "map_custom_rising"));
+        (own("Moonbridge"), labs)
     });
-    assert!(rising, "each custom map a card of its own");
+    assert!(custom, "each custom map a card of its own");
     assert_eq!(labs, 1, "one Lab card");
     // Space toggles the focused card
     assert!(m.board(|b| b.picks().is_empty()));

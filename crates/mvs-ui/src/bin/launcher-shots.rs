@@ -11,6 +11,8 @@
 //! `--only <prefix>` draws the screens whose name starts with it alone. `--pointer x,y` (the fork's own) puts the
 //! pointer there, in the picture's pixels, for the hovers and tips.
 //!
+//! (the port's own) Home with a crash notice, alone and under a repair problem.
+//!
 //! (the port's own) The Mods page: empty, its list, a mod opened, the mods applied with a clash, an apply that failed,
 //! and Home with the mods on, applying and failed. `--mods <dir>` lists the `.pak` files of a folder and of the
 //! folders in it, read in place (names and sizes only); `--mods-report <file>` a mod layer's report (`report.json`,
@@ -31,8 +33,8 @@ use mvs_ui::launcher::draw::Pointer;
 use mvs_ui::launcher::mods::{Applied, GameplayMod, ModFile, ModKind, ModsView, on_count, rows};
 use mvs_ui::launcher::notes::{self, NoteAge, PatchNote};
 use mvs_ui::launcher::{
-    Art, Build, HomeState, LauncherUi, LogLine, Mode, Model, Note, OnlineSettingsView, OnlineSummary, Phase,
-    PhaseState, SavedRelay, Screen, Shortcuts, Source, Tone, Way, words as w,
+    Art, Build, CrashNotice, HomeState, LauncherUi, LogLine, Mode, Model, Note, OnlineSettingsView, OnlineSummary,
+    Phase, PhaseState, SavedRelay, Screen, Shortcuts, Source, Tone, Way, words as w,
 };
 
 struct Args {
@@ -218,6 +220,7 @@ fn model(notes: Vec<PatchNote>) -> Model {
     m.beta.chosen = Some(PathBuf::from("C:/beta/Paks"));
     let phase = |name: &str, state, n: &str| Phase { name: name.into(), state, n: n.into() };
     m.build = Build {
+        verifying: false,
         stopped: None,
         frac: 0.43,
         now: "Models and textures".into(),
@@ -433,6 +436,15 @@ fn main() -> Result<(), String> {
             },
             none,
         ),
+        (
+            "home-playing",
+            |m| {
+                m.screen = Screen::Home;
+                m.home.state = HomeState::Running;
+                m.home.status = (Tone::Plain, w::PLAYING.into(), w::elapsed(252));
+            },
+            none,
+        ),
         ("home-menu", |m| m.screen = Screen::Home, (false, None, true, false)),
         (
             "home-rebuild",
@@ -449,6 +461,25 @@ fn main() -> Result<(), String> {
                 m.screen = Screen::Home;
                 m.home.state = HomeState::Problem;
                 m.home.status = (Tone::Bad, w::CANT_PLAY.into(), w::UNREADABLE.into());
+            },
+            none,
+        ),
+        (
+            "home-crash",
+            |m| {
+                m.screen = Screen::Home;
+                m.home.crash = Some(crash_notice(w::CRASH_DRIVER));
+            },
+            none,
+        ),
+        (
+            "home-crash-problem",
+            |m| {
+                m.screen = Screen::Home;
+                m.home.state = HomeState::Problem;
+                m.home.status = (Tone::Bad, w::CANT_PLAY.into(), w::UNREADABLE.into());
+                m.home.problem = w::unreadable("pakchunk3-WindowsNoEditor.pak");
+                m.home.crash = Some(crash_notice(w::CRASH_FILES));
             },
             none,
         ),
@@ -695,6 +726,8 @@ fn main() -> Result<(), String> {
             "mods-features" => Some(ModKind::Feature),
             _ => None,
         });
+        // Start the workspace transition before capturing the settled page.
+        ui.frame(&gpu, &target, &m, pointer, &[], &[], 0.0).map_err(|e| e.to_string())?;
         ui.frame(&gpu, &target, &m, pointer, &[], &[], a.time).map_err(|e| e.to_string())?;
         ui.frame(&gpu, &target, &m, pointer, &[], &[], a.time).map_err(|e| e.to_string())?;
         let px = gpu.read_texture(&target).map_err(|e| e.to_string())?;
@@ -718,6 +751,8 @@ fn main() -> Result<(), String> {
             "settings-online-saved" => 200.0,
             _ => 0.0,
         });
+        // (Tree Fort's sweep to a page starts on the frame after it is opened: settled by `a.time`)
+        ui.frame(&gpu, &target, &m, pointer, &[], &[], 0.0).map_err(|e| e.to_string())?;
         ui.frame(&gpu, &target, &m, pointer, &[], &[], a.time).map_err(|e| e.to_string())?;
         // (once more: the first draw at the scroll asked clamps it to the tab's foot)
         ui.frame(&gpu, &target, &m, pointer, &[], &[], a.time).map_err(|e| e.to_string())?;
@@ -778,6 +813,11 @@ fn main() -> Result<(), String> {
         println!("{}", file.display());
     }
     Ok(())
+}
+
+/// (the port's own) A crash notice of reason `text`, its report a made-up path.
+fn crash_notice(text: &str) -> CrashNotice {
+    CrashNotice { text: text.into(), report: PathBuf::from("data/crashes/2026-12-19 14-03-22.txt") }
 }
 
 /// The Online tab as the launcher shows it before a test, the release's relay in use: its address the default.

@@ -44,15 +44,19 @@ pub fn keyboard(n: usize) -> String {
 /// A shipped layout's map name by its key; the key itself for one with no name here.
 pub fn custom_map_name(key: &str) -> &str {
     match key {
-        "rising" => "Rising Arena",
+        "moonbridge" => "Moonbridge",
         _ => key,
     }
 }
 
+pub const ANALYSIS_MODE: &str = "Analysis Mode";
+pub const LAB_TOOLS_LABEL: &str = "Lab Tools";
 pub const EXPERIMENTAL_BUTTON: &str = "EXPERIMENTAL";
 pub const EXPERIMENTAL_TITLE: &str = "Experimental";
 pub const STOCK_MODE: &str = "Stock Mode";
 pub const KO_CAM: &str = "KO Cam";
+pub const KO_ZOOM: &str = "KO Zoom";
+pub const FINAL_KO: &str = "Final KO";
 pub const PLAY_OF_THE_MATCH: &str = "Play of the Match";
 pub const PARRY: &str = "Parry";
 /// The Experimental page's Match rows of more teams, Winner Stays On and Friendly Fire.
@@ -658,6 +662,8 @@ pub const LOBBY_HEAD_LAN: &str = "LAN";
 pub const LOBBY_HEAD_OFFLINE: &str = "OFFLINE";
 pub const LOBBY_ON_RELAY: &str = "via Relay";
 pub const LOBBY_ON_EPIC: &str = "via Epic";
+/// (the fork's own) A lobby hosted over Steam's peer-to-peer links.
+pub const LOBBY_ON_STEAM: &str = "via Steam";
 /// Why a lobby is local, after the state: the lobby's own reasons here, online play's are the `WHY_` words. What
 /// to do, the line's tip (`_DO`).
 pub const LOBBY_LOCAL_RELAY_VERSION: &str = "Server version differs";
@@ -683,6 +689,9 @@ pub const OPEN_FOLDER: &str = "OPEN FOLDER";
 
 /// A started online match whose set-up this game could not read: back at the main menu.
 pub const MATCH_NOT_STARTED: &str = "The match could not start on your PC.";
+
+/// A match or a Lab whose load failed on the loader (a panic, reported): back at the menus.
+pub const MATCH_NOT_LOADED: &str = "The match could not load.";
 
 // A join link (mvsclassic://join/<code>) that came while online play is held (the gate): it waits, then joins.
 pub const LINK_HELD: &str = "The join link waits until online play is on.";
@@ -775,11 +784,6 @@ pub const LAYOUT_TWO_PLATFORMS: &str = "2 Platforms";
 pub const LAYOUT_NO_ROOF: &str = "No Roof";
 pub const LAYOUT_THREE_PLATFORMS: &str = "3 Platforms";
 pub const LAYOUT_THREE_PLATFORMS_1V1: &str = "3 Platforms 1 vs 1";
-
-/// The players a layout takes: "2-4 players", "4 players".
-pub fn players_line(min: f64, max: f64) -> String {
-    if min == max { format!("{min} players") } else { format!("{min}-{max} players") }
-}
 
 /// The card's number in the strip: "Stage 04" and its " / 10".
 pub fn stage_number(at: usize, of: usize) -> (String, String) {
@@ -1322,6 +1326,64 @@ pub fn place(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
+/// Comparison in the middle of the duel results screen.
+pub const DUEL_STATS: &str = "MATCH STATS";
+pub const HIGHLIGHTS: &str = "HIGHLIGHTS";
+pub const ATTACKS_DODGED: &str = "Attacks dodged";
+pub const DETAIL_ROWS: [&str; 9] = [
+    "Hits landed",
+    "Biggest hit",
+    "Longest combo",
+    "Longest juggle",
+    "Damage per minute",
+    "Hits taken",
+    "Hits armored",
+    "Ground jumps",
+    "Air jumps",
+];
+pub const DUEL_WON: &str = "YOU WIN!";
+pub const DUEL_LOST: &str = "YOU LOSE";
+pub const DUEL_DAMAGE: &str = "TIEBREAKER  •  LOWER DAMAGE AT TIME UP";
+pub const DUEL_ORDER: &str = "EXACT TIE  •  FIRST TEAM WINS";
+
+/// The port's extra results columns and individual highlights.
+pub const ASSISTS: &str = "Assists";
+pub const FALLS: &str = "Falls";
+pub(crate) fn highlight(award: crate::results::awards::Award) -> (&'static str, String) {
+    use crate::results::awards::Award::*;
+    let hits = |n: i32| format!("{n} hits");
+    let damage = |n: f64| format!("{} damage", (n * 10.).round() / 10.);
+    match award {
+        DoubleKo(1) => ("Double KO", "2 KOs in under 6s".into()),
+        DoubleKo(n) => ("Double KO", format!("{n} double KOs")),
+        Flawless => ("Flawless win", "0 falls".into()),
+        HatTrick(n) => ("Hat trick", format!("{n} KOs")),
+        ComboMachine(n) => ("Combo machine", hits(n)),
+        HeavyHitter(n) => ("Heavy hitter", damage(n)),
+        IronDefense(n) => ("Iron defense", format!("{n} hits armored")),
+        TeamPlayer(n) => ("Team player", format!("Involved in all {n} KOs")),
+        MostDamage(n) => ("Most damage", format!("{n:.0} damage")),
+        MostKos(n) => ("Most KOs", if n == 1 { "1 KO".into() } else { format!("{n} KOs") }),
+        MostAssists(n) => ("Most assists", if n == 1 { "1 assist".into() } else { format!("{n} assists") }),
+        MostHits(n) => ("Most hits", format!("{n} landed")),
+        LongestCombo(n) => ("Longest combo", hits(n)),
+        LongestJuggle(n) => ("Longest juggle", hits(n)),
+        HardestHitter(n) => ("Hardest hitter", damage(n)),
+        MostDodges(n) => ("Most dodges", format!("{n} dodged")),
+        Untouchable(n) => ("Untouchable", format!("Fewest hits taken ({n})")),
+        Offstage(n) => ("Offstage KO", if n == 1 { "1 offstage KO".into() } else { format!("{n} offstage KOs") }),
+        Assisted(n) => ("Assisted finish", if n == 1 { "1 team finish".into() } else { format!("{n} team finishes") }),
+        HelpingHand(n) => ("Helping hand", format!("{n} assists")),
+        DamageDealer(n) => ("Damage dealer", format!("{n:.0}% of team damage")),
+        BestCombo(n) => ("Best combo", hits(n)),
+        BiggestHit(n) => ("Biggest hit", damage(n)),
+        Armored(n) => ("Hits armored", if n == 1 { "1 hit".into() } else { format!("{n} hits") }),
+        Dodged(n) => ("Attacks dodged", if n == 1 { "1 attack".into() } else { format!("{n} attacks") }),
+    }
+}
+pub const DETAILS_KEY: &str = "TAB";
+pub const DETAILS_HINT: [&str; 2] = ["MORE STATS", "MATCH SUMMARY"];
+pub const EXTRA_STATS: [&str; 4] = ["Dodges", "Offstage KOs", "Double KOs", "Team finishes"];
 #[cfg(test)]
 mod gauntlet_words_tests {
     use super::gauntlet_level_effect as at;

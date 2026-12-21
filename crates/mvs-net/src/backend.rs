@@ -163,6 +163,11 @@ pub trait Backend: Send {
         let _ = (bucket, max, listed);
         None
     }
+    /// (the fork's own) A custom game is hosted on this backend before the relay (Steam's: its friends join over
+    /// Steam's peer-to-peer links, no relay of ours under them).
+    fn hosts_first(&self) -> bool {
+        false
+    }
     /// The listed lobbies of `bucket` with a free place (`full`: and those without), at most `limit`, none of this
     /// player's own; answered `Found`.
     fn search_lobbies(&mut self, bucket: &str, limit: u32, full: bool) -> Ask;

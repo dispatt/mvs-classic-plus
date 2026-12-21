@@ -478,10 +478,17 @@ impl MenuHost {
     fn apply_scene(&mut self, r: &mut Renderer, sink: &mut MenuAudio<'_>, cmds: Vec<SceneCmd>) -> Result<()> {
         for cmd in cmds {
             // (the stage select screen's backdrop is no part of the level: it draws without one)
-            if let SceneCmd::Backdrop(b) = cmd {
-                self.backdrop.want(b, self.clock);
-                continue;
-            }
+            let cmd = match cmd {
+                SceneCmd::Backdrop(b) => {
+                    self.backdrop.want(b, self.clock);
+                    continue;
+                }
+                SceneCmd::BackdropClosed => {
+                    self.backdrop.want(None, self.clock);
+                    continue;
+                }
+                other => other,
+            };
             if self.scene_failed {
                 return Ok(());
             }
@@ -524,7 +531,7 @@ impl MenuHost {
             // (the main menu's click voice, taken by apply_scene)
             SceneCmd::ClickVo => {}
             // (the stage select screen's backdrop, taken by apply_scene; the pre-match's level has none)
-            SceneCmd::Backdrop(_) => {}
+            SceneCmd::Backdrop(_) | SceneCmd::BackdropClosed => {}
         }
         Ok(())
     }
@@ -1311,6 +1318,12 @@ fn run_do(
             let instructions = s(2);
             screen.with_cx(run, |cx| Manager::show_modal(cx, &cls, &id, &instructions, ""));
         }
+        // (the port's own, dev) `localPlay` (args [a settings.json "local_play" section]): a test run's Local Play
+        // preferences, read as the file's are (what the section leaves out takes its default), before the screen opens
+        "localPlay" => {
+            let root = serde_json::json!({ "local_play": args.get(0).cloned().unwrap_or_default() });
+            run.prefs.local_play = mvs_settings::Settings::from_value(&root).local_play;
+        }
         // (the port's own, dev) the stage select screen over the menus on the offline maps, its live backdrop drawn;
         // args ["multi"]: a rotation's toggles; ["start"] / ["confirm"]: a rotation with that accept button
         "stageSelect" => screen.with_cx(run, |cx| {
@@ -1322,7 +1335,8 @@ fn run_do(
                 _ => None,
             };
             let multi = accept.is_some() || s(0) == "multi";
-            stage_select::open(cx, StageSpec { maps, multi, accept, backdrop: true, ..StageSpec::default() });
+            let weather = s(1) == "weather";
+            stage_select::open(cx, StageSpec { maps, multi, accept, backdrop: true, weather, ..StageSpec::default() });
         }),
         "dismissModal" => {
             let id = args.as_str().unwrap_or_default().to_owned();
@@ -1379,7 +1393,7 @@ fn run_do(
             cx.visit::<mvs_ui::menu::widgets::custom_game::CustomGame, _>(m, |g, _| g.script_spectators(&names));
         }),
         "spectatePreMatch" => screen.with_cx(run, |cx| script_spectate_pre_match(cx, frame)),
-        // `lobbyOption` (args [key, value]: "teams" with a count, "rotation" or "friendlyFire" with a bool, "duration"
+        // `lobbyOption` (args [key, value]: "teams" with a count, "rotation", "koZoom" or "friendlyFire" (bool), "duration"
         // with the match's seconds) is the port's own: a test run's change of a lobby option, online ones included
         "lobbyOption" => screen.with_cx(run, |cx| {
             use mvs_protocol::lobby_rules::{OptionKey, OptionValue};
@@ -1400,6 +1414,9 @@ fn run_do(
                     .map(|n| (OptionKey::Teams, OptionValue::Count(n))),
                 Some("rotation") => {
                     value.and_then(serde_json::Value::as_bool).map(|b| (OptionKey::Rotation, OptionValue::Bool(b)))
+                }
+                Some("koZoom") => {
+                    value.and_then(serde_json::Value::as_bool).map(|b| (OptionKey::KoZoom, OptionValue::Bool(b)))
                 }
                 Some("friendlyFire") => {
                     value.and_then(serde_json::Value::as_bool).map(|b| (OptionKey::FriendlyFire, OptionValue::Bool(b)))

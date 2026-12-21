@@ -49,6 +49,8 @@ const RI_KEY_BREAK: u16 = 1;
 const RI_KEY_E0: u16 = 2;
 /// The OS cursor is not shown over the window (WM_SETCURSOR).
 static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Keep the launcher's hand across WM_SETCURSOR messages between frames.
+static CURSOR_HAND: AtomicBool = AtomicBool::new(false);
 
 /// MONITORINFO.dwFlags: the primary monitor.
 const MONITORINFOF_PRIMARY: u32 = 1;
@@ -169,7 +171,7 @@ enum Placement {
     /// Borderless over the primary monitor.
     FullScreen,
     /// The launcher's: `page` (its layout's size, in the monitor's 96-DPI units) at the monitor's scale, made smaller
-    /// to fit its work area down to `least` of that, centred there; frameless and of a fixed size.
+    /// to fit its work area even below `least` if needed, centred there; frameless and of a fixed size.
     Launcher { page: [u32; 2], least: f32 },
 }
 
@@ -216,7 +218,7 @@ impl Window {
     }
 
     /// The launcher's window (window.ts openLauncher): frameless and of a fixed size, `page` at the monitor's scale
-    /// or smaller to fit, down to `least` of it; centred on the work area of the monitor under the pointer.
+    /// or smaller to fit even below the preferred minimum; centred on the work area of the monitor under the pointer.
     pub fn launcher(title: &str, page: [u32; 2], least: f32) -> Result<Window> {
         Self::open(title, Placement::Launcher { page, least })
     }
@@ -544,6 +546,19 @@ impl Window {
     /// `key` is held now, on any keyboard.
     pub fn held(&self, key: &str) -> bool {
         self.keys.held.iter().any(|&(_, k)| k == key)
+    }
+
+    /// Refresh the launcher cursor even if a control changed under a still pointer.
+    pub fn set_hand_cursor(&mut self, hand: bool) {
+        if CURSOR_HAND.swap(hand, Ordering::Relaxed) == hand || self.pointer_in_client().is_none() {
+            return;
+        }
+        // SAFETY: shared system cursors on the window thread.
+        unsafe {
+            if let Ok(cursor) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(Some(cursor));
+            }
+        }
     }
 
     /// Hide the OS cursor over the window, or show it again. Windows asks for the cursor (WM_SETCURSOR) only when the
@@ -1086,6 +1101,15 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             unsafe { SetCursor(None) };
             return LRESULT(1);
         }
+        WM_SETCURSOR if CURSOR_HAND.load(Ordering::Relaxed) && (lparam.0 & 0xffff) as u32 == HTCLIENT => {
+            // SAFETY: Windows owns the shared hand cursor.
+            unsafe {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                    SetCursor(Some(cursor));
+                    return LRESULT(1);
+                }
+            }
+        }
         // The launcher's title bar drags its frameless window (Window::set_drag_band).
         WM_NCHITTEST if DRAG_BAND.load(Ordering::Relaxed) > 0 => {
             // SAFETY: the default procedure, then plain reads of the window's own rectangle.
@@ -1165,10 +1189,10 @@ mod tests {
 
     #[test]
     fn the_launcher_fits_its_work_area() {
-        // (the page at the monitor's scale when it fits; smaller to fit; never below the least zoom)
+        // (the page at the monitor's scale when it fits; smaller to fit even below the preferred minimum)
         assert_eq!(launcher_size([1200, 720], 1.0, [1920, 1040], 0.6), [1200, 720]);
         assert_eq!(launcher_size([1200, 720], 1.5, [3840, 2100], 0.6), [1800, 1080]);
         assert_eq!(launcher_size([1200, 720], 1.5, [1920, 1040], 0.6), [1733, 1040]);
-        assert_eq!(launcher_size([1200, 720], 1.0, [600, 400], 0.6), [720, 432]);
+        assert_eq!(launcher_size([1200, 720], 1.0, [600, 400], 0.6), [600, 360]);
     }
 }

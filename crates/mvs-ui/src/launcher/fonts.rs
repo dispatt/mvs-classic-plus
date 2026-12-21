@@ -1,4 +1,4 @@
-//! The launcher's type (app/launcher/styles.css's faces): the bundled Barlow, Barlow Condensed and Rubik, the
+//! The launcher's type (app/launcher/styles.css's faces): the bundled Barlow Condensed and Rubik, the
 //! system's Segoe UI for body text and its monospace face for paths and logs; glyphs rasterised by FreeType at the size the window shows them,
 //! packed in the painter's atlas; a line's width, its glyphs placed, paragraphs wrapped at word boundaries.
 
@@ -24,7 +24,7 @@ pub enum Face {
     Bold,
     /// Barlow Condensed 800 italic (`--display`, the headings).
     Display,
-    /// Barlow 900 italic (the wordmark's MVS).
+    /// (the fork's own: upstream 0.4.0 dropped it) Barlow 900 italic, the MVS wordmark.
     Wordmark,
     /// Cascadia Mono, else Consolas, else Rubik (`--mono`).
     Mono,

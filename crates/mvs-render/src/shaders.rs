@@ -8,7 +8,8 @@ use crate::menuscene::holiday;
 use crate::post::skip::src;
 use crate::weather::WeatherKind;
 use crate::{
-    blackout, capture, card, decor, hole, lava, lighting, post, scenery, stage_look, translucency, wind, winter,
+    blackout, capture, card, decor, hole, ko_zoom, lava, lighting, post, scenery, stage_look, translucency, wind,
+    winter,
 };
 
 /// One compiled shader: its blob's name (`<module>.<const>.<entry>.<target>`), the source, entry and target it is
@@ -61,6 +62,16 @@ fn weather_source(kind: WeatherKind) -> String {
     crate::weather::form(kind, false).expect("a written look").source()
 }
 
+pub(crate) const MOONBRIDGE: (&str, &str) = ("river.hlsl", include_str!("look/moonbridge.hlsl"));
+
+pub(crate) fn moonbridge_file() -> crate::look::LookFile {
+    serde_json::from_str(include_str!("look/moonbridge.json")).expect("Moonbridge look")
+}
+
+fn moonbridge_source() -> String {
+    crate::look::source(&moonbridge_file(), Some(MOONBRIDGE))
+}
+
 /// Every shader this crate compiles, one entry per `compile` call site.
 pub(crate) fn shaders() -> Vec<Shader> {
     use post::pass::SCREEN_POSITION_VS;
@@ -99,6 +110,9 @@ pub(crate) fn shaders() -> Vec<Shader> {
         shader!(hole, SOURCE, "ShapeVS", "vs_5_0", hole::look_source()),
         shader!(hole, SOURCE, "ScreenVS", "vs_5_0", hole::look_source()),
         shader!(hole, SOURCE, "Lens", "ps_5_0", hole::look_source()),
+        shader!(ko_zoom, SOURCE, "ShapeVS", "vs_5_0", ko_zoom::look_source()),
+        shader!(ko_zoom, SOURCE, "ScreenVS", "vs_5_0", ko_zoom::look_source()),
+        shader!(ko_zoom, SOURCE, "Impact", "ps_5_0", ko_zoom::look_source()),
         shader!(blackout, SOURCE, "ShapeVS", "vs_5_0", blackout::look_source()),
         shader!(blackout, SOURCE, "ScreenVS", "vs_5_0", blackout::look_source()),
         shader!(blackout, SOURCE, "Blackout", "ps_5_0", blackout::look_source()),
@@ -127,10 +141,15 @@ pub(crate) fn shaders() -> Vec<Shader> {
         shader!(decor, SOURCE, "LookShape5", "ps_5_0", decor::look_source()),
         shader!(decor, SOURCE, "LookShape6", "ps_5_0", decor::look_source()),
         shader!(decor, SOURCE, "LookShape7", "ps_5_0", decor::look_source()),
-        shader!(decor, SOURCE, "LookShape8", "ps_5_0", decor::look_source()),
-        shader!(decor, SOURCE, "LookShape9", "ps_5_0", decor::look_source()),
-        shader!(decor, SOURCE, "LookShape10", "ps_5_0", decor::look_source()),
-        shader!(decor, SOURCE, "LookShape11", "ps_5_0", decor::look_source()),
+        shader!(moonbridge, SOURCE, "ShapeVS", "vs_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "ScreenVS", "vs_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape0", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape1", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape2", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape3", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape4", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "LookShape5", "ps_5_0", moonbridge_source()),
+        shader!(moonbridge, SOURCE, "Dusk", "ps_5_0", moonbridge_source()),
         shader!(stage_look, SOURCE, "ShapeVS", "vs_5_0", stage_look::look_source()),
         shader!(stage_look, SOURCE, "ScreenVS", "vs_5_0", stage_look::look_source()),
         shader!(stage_look, SOURCE, "LookShape0", "ps_5_0", stage_look::look_source()),
@@ -186,16 +205,18 @@ mod look_tests {
     #[test]
     fn every_look_entry_is_listed() {
         let snow = |indoor| crate::weather::form(crate::weather::WeatherKind::Snow, indoor).expect("written");
-        let looks: [(LookFile, String); 14] = [
+        let looks = [
             (crate::lava::look_file(), crate::lava::look_source()),
             (crate::wind::look_file(), crate::wind::look_source()),
             (crate::menuscene::holiday::look_file(), crate::menuscene::holiday::look_source()),
             (crate::hole::look_file(), crate::hole::look_source()),
             (crate::card::look_file(), crate::card::look_source()),
+            (crate::ko_zoom::look_file(), crate::ko_zoom::look_source()),
             (crate::blackout::look_file(), crate::blackout::look_source()),
             (crate::flood::look_file(FloodStyle::Tropical), crate::flood::look_source(FloodStyle::Tropical)),
             (crate::flood::look_file(FloodStyle::Storm), crate::flood::look_source(FloodStyle::Storm)),
             (crate::flood::look_file(FloodStyle::Ice), crate::flood::look_source(FloodStyle::Ice)),
+            (super::moonbridge_file(), super::moonbridge_source()),
             (crate::stage_look::look_file(), crate::stage_look::look_source()),
             (crate::decor::look_file(), crate::decor::look_source()),
             (crate::winter::look_file(), crate::winter::look_source()),

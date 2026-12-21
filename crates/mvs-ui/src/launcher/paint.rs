@@ -100,6 +100,8 @@ pub struct Shape {
     /// The 2x2 transform's rows and its origin.
     pub xform: [f32; 4],
     pub origin: [f32; 2],
+    /// Right edge of a slanted reveal, in target pixels at the top of the window.
+    reveal: f32,
     /// A segment's ends; a ring's gap (start angle, length, radians; clockwise from +x).
     pub p: [f32; 4],
     /// The picture's fade: its left side from u p0 (clear) to p1 (whole), its bottom from v p2 (whole) to p3 (clear).
@@ -125,6 +127,7 @@ impl Shape {
             clip: [-1e6, -1e6, 1e6, 1e6],
             xform: [1.0, 0.0, 0.0, 1.0],
             origin: [0.0; 2],
+            reveal: 1e6,
             p: [0.0; 4],
             fade: [0.0; 4],
             picture: 0,
@@ -133,10 +136,10 @@ impl Shape {
     }
 }
 
-/// The instance the shader reads: 12 rows of four floats (SOURCE's Shape).
+/// The instance the shader reads: 13 rows of four floats (SOURCE's Shape).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Row([f32; 48]);
+struct Row([f32; 52]);
 
 fn row_of(s: &Shape, atlas_scale: f32) -> Row {
     let (color, grad, mode, params, repeat, shift) = match s.fill {
@@ -149,8 +152,8 @@ fn row_of(s: &Shape, atlas_scale: f32) -> Row {
         }
     };
     let uv = if s.kind == Kind::Glyph { s.uv.map(|x| x * atlas_scale) } else { s.uv };
-    let mut r = [0.0f32; 48];
-    let rows: [[f32; 4]; 12] = [
+    let mut r = [0.0f32; 52];
+    let rows: [[f32; 4]; 13] = [
         s.rect,
         color,
         s.border_color,
@@ -160,9 +163,11 @@ fn row_of(s: &Shape, atlas_scale: f32) -> Row {
         uv,
         s.clip,
         s.xform,
-        [s.origin[0], s.origin[1], s.opacity, f32::from(u8::from(s.add))],
+        [s.origin[0], s.origin[1], s.opacity, s.reveal],
         s.p,
         s.fade,
+        // (the fork's own) x: laid over with an additive blend
+        [f32::from(u8::from(s.add)), 0.0, 0.0, 0.0],
     ];
     for (k, x) in rows.iter().enumerate() {
         r[k * 4..k * 4 + 4].copy_from_slice(x);
@@ -173,7 +178,7 @@ fn row_of(s: &Shape, atlas_scale: f32) -> Row {
 pub(crate) const SOURCE: &str = r#"
 struct Shape {
     float4 rect; float4 color; float4 border_color; float4 misc; float4 grad; float4 gparams;
-    float4 uv; float4 clip; float4 xform; float4 origin; float4 p; float4 fade;
+    float4 uv; float4 clip; float4 xform; float4 origin; float4 p; float4 fade; float4 extra;
 };
 StructuredBuffer<Shape> shapes : register(t0);
 Texture2D<float> atlas : register(t1);
@@ -232,7 +237,7 @@ float4 fill_color(Shape s, float2 p) {
 
 float4 MainPS(V v) : SV_Target {
     Shape s = shapes[v.id];
-    if (v.pos.x < s.clip.x || v.pos.y < s.clip.y || v.pos.x >= s.clip.z || v.pos.y >= s.clip.w) discard;
+    if (v.pos.x < s.clip.x || v.pos.y < s.clip.y || v.pos.x >= s.clip.z || v.pos.y >= s.clip.w || v.pos.x + 0.18 * v.pos.y >= s.origin.w) discard;
     float2 p = v.local;
     float soft = max(s.misc.z, 1e-3);
     float4 c;
@@ -307,7 +312,7 @@ float4 MainPS(V v) : SV_Target {
         o.rgb = max(o.rgb + (n - 0.5) / 255.0 * o.a, 0);
     }
     // (added: no alpha, so the blend's one-minus-alpha keeps all of what is under it)
-    if (s.origin.w > 0) o.a = 0;
+    if (s.extra.x > 0) o.a = 0;
     return o;
 }
 "#;
@@ -511,6 +516,26 @@ impl Painter {
             return;
         }
         self.list.push(s);
+    }
+
+    #[allow(dead_code)] // (upstream's Tree Fort transitions: off in MVS Classic +)
+    pub(super) fn mark(&self) -> usize {
+        self.list.len()
+    }
+
+    #[allow(dead_code)] // (upstream's Tree Fort transitions: off in MVS Classic +)
+    pub(super) fn fade_since(&mut self, mark: usize, opacity: f32) {
+        for s in &mut self.list[mark..] {
+            s.opacity *= opacity;
+        }
+    }
+
+    /// The diagonal follows the same -0.18 skew as the edge drawn over it.
+    #[allow(dead_code)] // (upstream's Tree Fort transitions: off in MVS Classic +)
+    pub(super) fn reveal_since(&mut self, mark: usize, edge: f32) {
+        for s in &mut self.list[mark..] {
+            s.reveal = edge;
+        }
     }
 
     /// Glyph coverage written into the atlas at `at` (`w` x `h` bytes).

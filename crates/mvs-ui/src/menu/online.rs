@@ -123,6 +123,8 @@ pub enum SessionLink {
     Relay,
     /// A player's game hosts it, over Epic Online Services.
     Epic,
+    /// (the fork's own) A player's game hosts it, over Steam's peer-to-peer links (Steam in Epic's place).
+    Steam,
     /// A player's game hosts it on a direct link: `at` the host's `address:port`.
     Lan { at: String },
     /// This game hosts it with no connection: this PC's players and bots alone.

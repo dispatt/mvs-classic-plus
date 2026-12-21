@@ -197,12 +197,13 @@ fn the_prefix_is_the_sims() {
     assert_eq!(CUSTOM_PREFIX, mvs_sim::stages::statics::CUSTOM_PREFIX);
 }
 
-/// The layout that ships reads and passes the checks.
+/// The platform tests' layout stays out of the game.
 #[test]
-fn the_shipped_layout_checks() {
-    let l = Layout::read(include_str!("../layouts/rising.json")).expect("rising");
+fn rising_is_a_fixture_only() {
+    let l = Layout::read(include_str!("../fixtures/rising.json")).expect("rising");
     check(&l).expect("rising");
     assert_eq!(l.key, "rising");
+    assert!(layout_of_map("map_custom_rising").is_none());
 }
 
 /// A new map over a base takes its blast box, starts, waypoints and item area, parks the floor and composes.
@@ -268,7 +269,7 @@ fn the_shipped_layouts_read_and_pass() {
         assert_eq!(all.iter().filter(|x| x.key == l.key).count(), 1, "{}: two layouts", l.key);
     }
     assert!(layout_of_map("map_m011").is_none());
-    assert!(!fingerprint().is_empty());
+    assert_eq!(fingerprint().is_empty(), all.is_empty());
 }
 
 /// Coral Cove's boxes are all given by hand (it composes with no mesh bounds, as the sim's tests compose it), its sea
@@ -349,4 +350,39 @@ fn solids_are_numbered_by_their_place() {
     let c = compose_stage(&base(), &[], &l, &|_| None).expect("composed");
     let ids: Vec<i32> = c.data.solids.iter().flatten().map(|s| s.id).collect();
     assert_eq!(ids, (0..5).collect::<Vec<i32>>());
+}
+
+#[test]
+fn moonbridge_registers_the_deck_outline_only_for_a_real_floor() {
+    let mut l = read(layout());
+    let edges = |l: &Layout| compose_stage(&base(), &[], l, &bounds).unwrap().data.edges.unwrap();
+    l.key = "moonbridge".into();
+    assert_eq!(edges(&l).len(), 1);
+    l.floor.parked = false;
+    l.floor.center = Some([0.0, 100.0, -900.0]);
+    l.floor.half_extent = Some([410.0, 2450.0, 900.0]);
+    let e = edges(&l);
+    assert_eq!(e.len(), 2);
+    assert_eq!(e[0].platform, Some(0));
+    assert_eq!(e[1].floor, Some(true));
+    assert_eq!(e[1].platform, None);
+    assert_eq!(e[1].loc, [0.0, 100.0, -900.0]);
+    assert_eq!(e[1].points, [[2450.0, 900.0], [-2450.0, 900.0], [-2450.0, -900.0], [2450.0, -900.0]]);
+    l.key = "test".into();
+    assert_eq!(edges(&l).len(), 1);
+}
+
+#[test]
+fn the_shipped_moonbridge_has_one_continuous_deck() {
+    let l = layout_of_map("map_custom_moonbridge").expect("Moonbridge");
+    assert_eq!(l.base, "m011");
+    let d = compose_stage(&base(), &[], &l, &|_| None).expect("explicit deck bounds").data;
+    assert_eq!(d.floor.top, 0.0);
+    assert_eq!(d.floor.half_extent[1], 2500.0);
+    assert!(d.platforms.is_none());
+    let edges = d.edges.expect("deck");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].floor, Some(true));
+    assert_eq!(edges[0].loc, d.floor.center);
+    assert_eq!(d.spawns.len(), 8);
 }

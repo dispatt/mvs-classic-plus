@@ -35,6 +35,7 @@ pub fn line(link: &SessionLink) -> LineText {
     let (state, head, detail) = match link {
         SessionLink::Relay => (LineState::Online, t::LOBBY_HEAD_ONLINE, t::LOBBY_ON_RELAY.to_owned()),
         SessionLink::Epic => (LineState::Online, t::LOBBY_HEAD_ONLINE, t::LOBBY_ON_EPIC.to_owned()),
+        SessionLink::Steam => (LineState::Online, t::LOBBY_HEAD_ONLINE, t::LOBBY_ON_STEAM.to_owned()),
         SessionLink::Lan { at } => (LineState::LocalNetwork, t::LOBBY_HEAD_LAN, at.clone()),
         SessionLink::Local(why) => {
             let (reason, how) = local_reason(why);
@@ -99,7 +100,7 @@ mod tests {
 
     #[test]
     fn no_line_has_a_separator() {
-        let mut links = vec![SessionLink::Relay, SessionLink::Epic];
+        let mut links = vec![SessionLink::Relay, SessionLink::Epic, SessionLink::Steam];
         for why in [LocalReason::RelayVersion, LocalReason::CannotHost, LocalReason::MadeOffline] {
             links.push(SessionLink::Local(why));
         }

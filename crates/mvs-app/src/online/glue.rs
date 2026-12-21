@@ -76,6 +76,11 @@ fn eos_files_from(
 /// cache in the data folder; else not set up. MVS_EOS_FRESH_DEVICE set: a Device ID of its own (a dev run's second
 /// player on one PC).
 fn epic_of(data: &Path, version: &str) -> EpicBackend {
+    // (the fork's own) the game signed in to Steam (the Steam package on): Steam in Epic's place, whether or not
+    // Epic's SDK is here, unless MVS_NO_STEAM_P2P is set (the player's Steam friends meet over Steam)
+    if steam_p2p() {
+        return EpicBackend { options: None, missing: None, steam: true };
+    }
     match eos_files() {
         Some((dll, credentials)) => EpicBackend {
             options: Some(EosOptions {
@@ -88,16 +93,13 @@ fn epic_of(data: &Path, version: &str) -> EpicBackend {
             missing: None,
             steam: false,
         },
-        // (the fork's own) no Epic SDK here: Steam in its place when the player turned it on (MVS_STEAM_P2P) and
-        // the game signed in to Steam
-        None if steam_p2p() => EpicBackend { options: None, missing: None, steam: true },
         None => EpicBackend { options: None, missing: Some(EpicMissing::NotSetUp), steam: false },
     }
 }
 
-/// (the fork's own) MVS_STEAM_P2P set, and the game signed in to Steam (`crate::steam`).
-fn steam_p2p() -> bool {
-    std::env::var_os("MVS_STEAM_P2P").is_some() && mvs_steam::get().is_some()
+/// (the fork's own) The game signed in to Steam (`crate::steam`) and MVS_NO_STEAM_P2P not set (a test run's choice).
+pub fn steam_p2p() -> bool {
+    std::env::var_os("MVS_NO_STEAM_P2P").is_none() && mvs_steam::get().is_some()
 }
 
 /// The online config as the service takes it: Epic's from `epic_of`; `loopback` keeps every listen and announce
@@ -564,9 +566,23 @@ fn hash53(s: &str) -> String {
 /// The fork's name in the compatibility id: its games never meet the original's, whatever the version says.
 const FORK: &str = "mvs-classic-mod";
 
-/// The compatibility id of the game on `store` ([`compat_id`] with the store's custom fighters).
+/// The compatibility id of the game on `store` ([`compat_id`] with the store's custom fighters and, the fork's own,
+/// the packages laid over it: two games meet only with the same packages on, at the same files).
 pub fn store_compat_id(store: &mvs_store::Store) -> String {
-    compat_id(store.manifest(), &custom_characters(store))
+    let packages = store.packages_layer().map(|m| m.packages.as_slice()).unwrap_or_default();
+    compat_id(store.manifest(), &with_packages(&custom_characters(store), packages))
+}
+
+/// The compatibility id's fighters part with the packages on after it (each its key and package file hash, in key
+/// order); as it was with none, so the plain game's id (and the self check's reference) does not change.
+/// Deviation: the loose mods (`mvs_store::layer`) are not a part: their layer never gives what the sim reads.
+fn with_packages(characters: &str, packages: &[mvs_store::package::LayerPackage]) -> String {
+    if packages.is_empty() {
+        return characters.to_owned();
+    }
+    let mut on: Vec<String> = packages.iter().map(|p| format!("{}:{}", p.key, p.hash)).collect();
+    on.sort();
+    format!("{characters}|p{}", on.join(","))
 }
 
 /// The custom fighters the store holds, each its key and a hash of its character data, in roster order ('' for a
@@ -650,6 +666,19 @@ fn compat_of<'a>(build_id: &str, kinds: impl Iterator<Item = (&'a str, u64)>, ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_packages_on_are_a_part_and_none_leaves_the_id_as_it_was() {
+        let p = |key: &str, hash: &str| mvs_store::package::LayerPackage {
+            key: key.into(),
+            version: "1".into(),
+            hash: hash.into(),
+        };
+        assert_eq!(with_packages("jason1", &[]), "jason1");
+        let a = with_packages("jason1", &[p("jason", "aa"), p("feat", "bb")]);
+        assert_eq!(a, "jason1|pfeat:bb,jason:aa");
+        assert_ne!(a, with_packages("jason1", &[p("jason", "aa"), p("feat", "cc")]));
+    }
 
     /// A store holding this version's import gets the code's id, whatever kinds an earlier importer left in it;
     /// a kind at another version is another id.
@@ -773,6 +802,7 @@ mod tests {
             parry: true,
             teams: None,
             friendly_fire: true,
+            ko_zoom: true,
             dodge: mvs_protocol::lobby_rules::DodgeOptions {
                 on: true,
                 count: 24,
@@ -783,7 +813,7 @@ mod tests {
             spectators: vec![SpectatorWire { account_id: "s".into(), username: "Ann".into() }],
         };
         let setup = setup_of_wire(&wire).expect("the set-up reads");
-        assert!(setup.players.len() == 2 && setup.parry);
+        assert!(setup.players.len() == 2 && setup.parry && setup.ko_zoom == mvs_sim::setup::KoZoomRule::FinalKo);
         let d = setup.dodge;
         assert!(d.count == 24 && d.recharge == 4 && d.on_hits && !d.steady, "the dodge rules read: {d:?}");
         let none = MatchSetupWire { spectators: Vec::new(), ..wire };

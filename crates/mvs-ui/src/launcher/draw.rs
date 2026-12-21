@@ -81,6 +81,7 @@ pub struct Canvas<'a> {
     pub t: f64,
     /// A part over the page takes the pointer: the page under it sees none.
     pub blocked: bool,
+    pub hand: bool,
     /// The transform the shapes that follow take (a 2x2 about an origin, page pixels).
     pub xf: Option<([f32; 4], [f32; 2])>,
     /// (the fork's own) Page pixels every shape that follows is moved by (Home's mode slide).
@@ -424,13 +425,32 @@ impl Canvas<'_> {
     /// The pointer is over `r` (and no part over the page takes it).
     pub fn hover(&self, r: [f32; 4]) -> bool {
         !self.blocked
-            && self.pointer.at.is_some_and(|[x, y]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
+            && self.pointer.at.is_some_and(|[x, y]| {
+                // Scroll panes clip drawing in device pixels. Hidden rows must not take a toolbar click.
+                let [left, top, right, bottom] = self.p.clip;
+                let (px, py) = (x * self.s, y * self.s);
+                px >= left
+                    && px < right
+                    && py >= top
+                    && py < bottom
+                    && x >= r[0]
+                    && y >= r[1]
+                    && x < r[0] + r[2]
+                    && y < r[1] + r[3]
+            })
+    }
+
+    /// Only a live control asks for the hand. Plain hover tests also cover text and whole panels.
+    pub fn clickable(&mut self, r: [f32; 4]) -> bool {
+        let over = self.hover(r);
+        self.hand |= over;
+        over
     }
 
     /// `r` was clicked this frame. (the fork's own) `r` is a control the keyboard reaches.
-    pub fn clicked(&self, r: [f32; 4]) -> bool {
+    pub fn clicked(&mut self, r: [f32; 4]) -> bool {
         self.control(r);
-        self.pointer.click && self.hover(r)
+        self.clickable(r) && self.pointer.click
     }
 
     /// (the fork's own) `r` is a control the keyboard reaches: Tab stops on it, and Enter or Space presses it as a
@@ -506,10 +526,23 @@ impl Canvas<'_> {
         if !disabled {
             self.control(r);
         }
-        let hover = !disabled && self.hover(r);
+        let hover = !disabled && self.clickable(r);
         let op = if disabled { 0.45 } else { 1.0 };
         let (face, px) = (if look == Btn::Primary { Face::Bold } else { Face::Semi }, if small { 14.0 } else { 14.5 });
+        let lift = if look == Btn::Primary && hover {
+            if super::tree_fort_enabled() && self.pointer.down { 2. } else { -1. }
+        } else {
+            0.
+        };
+        let r = [x, y + lift, w, h];
+        let classic = super::tree_fort_enabled();
         match look {
+            Btn::Primary if classic => {
+                self.solid([x, r[1] + 3., w, h], hex(0xd67a10, op), 0.);
+                let f =
+                    self.down(&[(0., hex(if hover { 0xfff39c } else { 0xffe270 }, op)), (1., hex(0xffbf22, op))], r);
+                self.rect(r, f, 0.);
+            }
             Btn::Plain => {
                 let bg = rgba(0, 0, 0, if hover { 0.1 } else { 0.04 });
                 let mut s = Shape::new(Kind::Rect, r, Fill::Solid(bg));
@@ -533,11 +566,16 @@ impl Canvas<'_> {
             }
         }
         let color = match look {
+            Btn::Primary if classic => hex(0x102255, 1.),
             Btn::Ghost if !hover => DIM,
             Btn::Primary => [1.0; 4],
             _ => WHITE,
         };
         let tx = x + if small { 12.0 } else { 16.0 };
+        if look == Btn::Primary && !classic {
+            // text-shadow: 0 1px 2px rgba(100,52,12,.8)
+            self.text_with(face, px, 0.0, tx, r[1] + 1.0, h, label, Fill::Solid(rgba(100, 52, 12, 0.8)), None, op);
+        }
         self.text_with(face, px, 0.0, tx, r[1], h, label, Fill::Solid(color), None, op);
         (hover && self.pointer.click, w)
     }

@@ -461,3 +461,17 @@ fn a_local_lobby_plays_its_matches_with_bots() {
     l.run(100.0);
     assert_eq!(closed(&l.seen), [ClosedWhy::Left]);
 }
+
+/// (the fork's own) Steam in Epic's place hosts a custom game before a relay that would host it; a Steam lobby that
+/// cannot be made puts the game on the relay, with one `Opened`.
+#[test]
+fn steam_hosts_a_custom_game_before_the_relay_and_the_relay_takes_it_when_steam_fails() {
+    for (fails, want) in [(None, SessionOn::Epic), (Some("no lobby"), SessionOn::Relay)] {
+        let mut r = Rig::new(config(), true, false, PROTOCOL);
+        let steam = r.net.player(Some("S1"), BackendKind::Epic).as_steam(fails);
+        r.svc.start_backend(BackendKind::Epic, Box::new(steam), r.t);
+        let (_, seen) = r.open(SessionTarget::Host);
+        let (on, _, chosen) = one_open(&seen, "Steam first");
+        assert_eq!((on, chosen), (want, true), "Steam's make failing: {fails:?}");
+    }
+}

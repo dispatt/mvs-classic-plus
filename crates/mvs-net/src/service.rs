@@ -685,6 +685,11 @@ impl NetService {
 
     /// sessions.ts Page.open.
     fn open(&mut self, page: PageId, target: SessionTarget, now: f64) {
+        self.open_on(page, target, true, now);
+    }
+
+    /// `open`; `steam_first`: a custom game may be hosted on Steam before the relay (false: Steam's lobby failed).
+    fn open_on(&mut self, page: PageId, target: SessionTarget, steam_first: bool, now: f64) {
         let host = match target {
             SessionTarget::Join(code) => return self.join(page, &code, now),
             SessionTarget::Host => true,
@@ -697,6 +702,15 @@ impl NetService {
         let relay = signed && other.is_none();
         let lan = self.lan.is_some();
         let other_text = other.as_ref().map(|p| format!("it runs protocol {p} (this game {PROTOCOL})"));
+        // (the fork's own) Steam in Epic's place hosts a custom game before the relay: the game's Steam friends join
+        // it over Steam's peer-to-peer links (players on the relay alone cannot)
+        let epic_first = steam_first && self.eos_of(BackendKind::Epic).is_some_and(|e| lock(&e).hosts_first());
+        if host && epic_first {
+            self.log("custom: hosted on Steam (peer-to-peer first)");
+            let mut h = HostSession::open(self, page, BackendKind::Epic, now);
+            h.relay_after = true;
+            return self.place(page, Session::Host(Box::new(h)), now);
+        }
         if host {
             // (the relay first, which hosts the lobby's core itself and lets the match's path go over Epic where that
             // is shorter; then Epic: direct links and the host's own core and referee; then LAN, whose direct host's
@@ -987,6 +1001,17 @@ impl NetService {
     /// in.
     pub fn relay_other_proto(&self) -> Option<u32> {
         self.relay_other.as_deref().filter(|_| self.eos_of(BackendKind::Relay).is_some()).and_then(|p| p.parse().ok())
+    }
+
+    /// (the fork's own) A custom game whose Steam lobby could not be made (`HostSession::to_relay`) is hosted again
+    /// in the order without Steam first: the relay, else LAN, else a local lobby.
+    fn relay_after_steam(&mut self, page: PageId, now: f64) {
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        if !matches!(&p.session, Some(Session::Host(h)) if h.to_relay) {
+            return;
+        }
+        p.session = None;
+        self.open_on(page, SessionTarget::Host, false, now);
     }
 
     fn retire(&mut self, s: Session) {
@@ -2249,6 +2274,7 @@ impl NetService {
         let pages: Vec<PageId> = self.pages.keys().copied().collect();
         for p in &pages {
             if self.with_session(*p, now, |svc, s| s.answered(svc, via, ask, &r, now)) == Some(true) {
+                self.relay_after_steam(*p, now);
                 return;
             }
         }

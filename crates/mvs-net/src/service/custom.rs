@@ -84,6 +84,10 @@ pub struct HostSession {
     pub h: Option<Hosting>,
     /// The create out (its ask).
     creating: Option<Ask>,
+    /// (the fork's own) Hosted on Steam before the relay: a lobby that cannot be made hosts it again without Steam.
+    pub relay_after: bool,
+    /// The Steam lobby was not made: the service hosts the page's game again (`NetService::relay_after_steam`).
+    pub to_relay: bool,
     /// The lobby's id on the backend.
     id: String,
     listing: Listing,
@@ -96,6 +100,8 @@ impl HostSession {
             base,
             h: None,
             creating: None,
+            relay_after: false,
+            to_relay: false,
             id: String::new(),
             listing: Listing::default(),
             timers: Timers::default(),
@@ -285,6 +291,12 @@ impl HostSession {
                 Ok(other) => {
                     svc.log(&format!("custom: the lobby's make answered {other:?}"));
                     self.base.finish(svc, ClosedWhy::BadAnswer, now)
+                }
+                Err(e) if self.relay_after => {
+                    svc.log(&format!("custom: Steam's lobby was not made ({e}): hosted without Steam"));
+                    svc.drop_asks(self.base.page);
+                    svc.epic_closed(self.base.page, false, now);
+                    self.to_relay = true;
                 }
                 Err(e) => self.base.finish(svc, make_why(e), now),
             }

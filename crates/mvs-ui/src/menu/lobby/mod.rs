@@ -456,6 +456,7 @@ impl LocalLobby {
             dodge,
             teams,
             friendly_fire,
+            ko_zoom,
         } = &setup;
         let map = match &self.starting {
             Some(s) => s.map.clone(),
@@ -493,6 +494,7 @@ impl LocalLobby {
             dodge: sim_dodge(*dodge),
             teams: teams.map(|t| u8::try_from(t).expect("a lobby's team count")),
             friendly_fire: *friendly_fire,
+            ko_zoom: if *ko_zoom { mvs_sim::setup::KoZoomRule::FinalKo } else { mvs_sim::setup::KoZoomRule::Off },
             ..MatchSetup::default()
         };
         // the perks each player locked on the pre-match screen, and their pick's fighter and skin

@@ -1,9 +1,12 @@
 //! The renderer: one frame from a FrameInput, offscreen into the scene targets and out to a texture, with its CPU
 //! and GPU times.
 
+mod surfaces;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
+pub(crate) use surfaces::SurfacePrep;
+mod moonbridge_geometry;
 
 use mvs_d3d::Direct3D11::*;
 use mvs_d3d::Dxgi::Common::*;
@@ -145,6 +148,7 @@ pub(crate) enum Owner {
     BlastBorder(u32),
     /// An effect's component mesh, by its slot (crate::cmesh).
     Component(u32),
+    Surface(u32),
     /// A mesh drawn into custom depth alone, by its place in `Renderer::custom_depth_only`.
     CustomDepth(u32),
     /// A mesh of the menus' level (its planes, banner pieces and glow shells), by its place in the frame.
@@ -235,6 +239,9 @@ pub struct Renderer {
     pub floor_decals: Vec<FloorDecal>,
     /// The effects' shown component meshes of the frame (`set_component_meshes`).
     components: Vec<(u32, u32, ComponentMesh)>,
+    // Keep Moonbridge's static geometry across menu selections.
+    surfaces: Option<Box<surfaces::Surfaces>>,
+    show_surfaces: bool,
     /// Per component mesh slot: the generation drawn last and the GPU mesh of an own geometry with its vertex and
     /// index room.
     component_gpu: HashMap<u32, (u32, Option<OwnMesh>)>,
@@ -257,6 +264,9 @@ pub struct Renderer {
     /// this frame (None: not drawn).
     blackout: Option<crate::blackout::Blackout>,
     pub blackout_at: Option<mvs_view::blackout::Blackout>,
+    /// KO Zoom's live contact point (UE Y and Z in cm) and age in frames, then launch angle.
+    pub ko_zoom: Option<[f32; 4]>,
+    ko_zoom_look: Option<crate::look::Look>,
     /// Flood's and Storm Flood's looks (`load_flood`) and the water this frame (None: not drawn).
     flood: crate::flood::Flood,
     pub flood_at: Option<crate::flood::FloodAt>,
@@ -535,6 +545,8 @@ impl Renderer {
             hole_at: None,
             blackout: None,
             blackout_at: None,
+            ko_zoom: None,
+            ko_zoom_look: None,
             flood: crate::flood::Flood::default(),
             stage_look: crate::stage_look::StageLook::default(),
             decor: crate::decor::Decor::default(),
@@ -580,6 +592,8 @@ impl Renderer {
             scenery: None,
             floor_decals: Vec::new(),
             components: Vec::new(),
+            surfaces: None,
+            show_surfaces: false,
             component_gpu: HashMap::new(),
             list: DrawList::default(),
             primitives: PrimitiveRows::default(),
@@ -1027,6 +1041,7 @@ impl Renderer {
                 passes = passes.with(PassKind::CustomDepth);
             }
             let item = DrawItem {
+                clip: None,
                 mesh: Some(MeshSlice { mesh: mesh.clone(), lod: lod as u8, section: k as u16 }),
                 vf,
                 vf_input: vf_input.clone(),
@@ -1152,7 +1167,8 @@ impl Renderer {
                         if g.indices.is_empty() || g.positions.is_empty() {
                             continue;
                         }
-                        let mesh = self.own_mesh(*slot, &m.material, g)?;
+                        let kept = &mut self.component_gpu.get_mut(slot).expect("the slot's record").1;
+                        let mesh = Self::own_mesh(&self.gpu, &mut self.bytes, kept, Some(*slot), &m.material, g)?;
                         p.to_world = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
                         component_materials(&mut p.materials, 1, m);
                         self.add_mesh_pose(owner, mesh, &p, None, 1, false, None)?;
@@ -1176,14 +1192,19 @@ impl Renderer {
     /// stream is zeros; without colours every vertex reads the one white colour (ColorIndexMask 0).
     // Unverified: zero tangents and the one white colour for a cable and a spline mesh of no colour stream (the
     // geometry is position, uv, colour 1 only); the build's cable component builds its own.
-    fn own_mesh(&mut self, slot: u32, material: &Arc<str>, g: &OwnGeometry) -> Result<Arc<Mesh>> {
+    fn own_mesh(
+        gpu: &Gpu,
+        v: &mut Vec<u8>,
+        kept: &mut Option<OwnMesh>,
+        slot: Option<u32>,
+        material: &Arc<str>,
+        g: &OwnGeometry,
+    ) -> Result<Arc<Mesh>> {
         let (positions, uvs, indices) = (&g.positions, &g.uvs, &g.indices);
         let (nv, ni) = (positions.len() as u32, indices.len() as u32);
         let colored = g.colors.len() == positions.len();
-        let kept = &mut self.component_gpu.get_mut(&slot).expect("the slot's record").1;
         if !matches!(kept, Some((_, v, i, c)) if *v >= nv && *i >= ni && *c == colored) {
             let (vcap, icap) = (nv.next_power_of_two().max(64), ni.next_power_of_two().max(192));
-            let gpu = &self.gpu;
             let dynamic = |kind: BufKind, size: u32| gpu.buffer(&BufDesc { kind, size, dynamic: true }, None);
             let color = if colored {
                 dynamic(BufKind::Typed { format: DXGI_FORMAT_R8G8B8A8_UNORM }, vcap * 4)?
@@ -1213,7 +1234,6 @@ impl Renderer {
         let b = &kept.as_ref().expect("made above").0;
         // VertexFetch_PackedTangentsBuffer: TangentX, TangentZ per vertex (FPackedNormal: x 127, rounded)
         let snorm = |v: f32| ((v.clamp(-1.0, 1.0) * 127.0).round() as i8).cast_unsigned();
-        let v = &mut self.bytes;
         v.clear();
         v.resize(positions.len() * 8, 0);
         if g.tangent_x.len() == positions.len() && g.tangent_z.len() == positions.len() {
@@ -1222,9 +1242,9 @@ impl Renderer {
                 *t = [x[0], x[1], x[2], 0.0, z[0], z[1], z[2], z[3]].map(snorm);
             }
         }
-        self.gpu.write(b.tangents.as_ref().expect("made above"), v);
+        gpu.write(b.tangents.as_ref().expect("made above"), v);
         if colored {
-            self.gpu.write(b.color.as_ref().expect("made above"), g.colors.as_flattened());
+            gpu.write(b.color.as_ref().expect("made above"), g.colors.as_flattened());
         }
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
@@ -1236,20 +1256,20 @@ impl Renderer {
         }
         v.clear();
         v.extend(positions.iter().flatten().flat_map(|f| f.to_le_bytes()));
-        self.gpu.write(&b.position, v);
+        gpu.write(&b.position, v);
         v.clear();
         for k in 0..positions.len() {
             let t = uvs.get(k).copied().unwrap_or([0.0; 2]);
             v.extend_from_slice(&t[0].to_le_bytes());
             v.extend_from_slice(&t[1].to_le_bytes());
         }
-        self.gpu.write(b.tex_coords.as_ref().expect("made above"), v);
+        gpu.write(b.tex_coords.as_ref().expect("made above"), v);
         v.clear();
         v.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
-        self.gpu.write(&b.index, v);
+        gpu.write(&b.index, v);
         let sections = vec![MeshSection { material: 0, first_index: 0, triangles: ni / 3, cast_shadow: true }];
         Ok(Arc::new(Mesh {
-            path: format!("<component mesh {slot}>"),
+            path: slot.map_or_else(|| format!("<surface {material}>"), |i| format!("<component mesh {i}>")),
             lods: vec![MeshLod { sections, vertices: nv, buffers: b.clone() }],
             materials: vec![material.clone()],
             bones: 0,
@@ -1317,6 +1337,16 @@ impl Renderer {
         if let Some(l) = self.landscape.as_mut().filter(|_| stage) {
             l.add_items(&self.gpu, f.camera, &mut self.list, &mut self.primitives, &mut self.lightmaps)?;
         }
+        if stage
+            && self.show_surfaces
+            && let Some(surfaces) = self.surfaces.take()
+        {
+            let result = surfaces.meshes.iter().enumerate().try_for_each(|(i, (mesh, pose))| {
+                self.add_mesh_pose(Owner::Surface(i as u32), mesh.clone(), pose, None, 1, false, None)
+            });
+            self.surfaces = Some(surfaces);
+            result?;
+        }
         self.add_fighters(f)?;
         self.add_components()?;
         if stage {
@@ -1369,6 +1399,9 @@ impl Renderer {
                 self.particles.set_params(&[]);
             }
             self.particles.prepare(&self.gpu, &self.assets, &self.emitter_draws)?;
+            if menu && !self.menu.effect_windows.is_empty() {
+                self.particles.clip_previews(&self.menu.effect_windows);
+            }
         }
         if self.lightmaps.0.is_empty() {
             self.lightmaps.push(&LightmapParams::default());
@@ -1488,7 +1521,7 @@ impl Renderer {
         // (the port's own: the Christmas decorations lit by the scene, under the fog so the stage's haze takes them
         // as it takes what stands beside them, and under the weather and the translucent effects)
         if stage {
-            self.decor.draw(&fr, (f.time.real, f.time.game), false, self.scenery.as_ref().map(|s| &s.state))?;
+            self.decor.draw(&fr, f.time.real, false, self.scenery.as_ref().map(|s| &s.state))?;
             self.timer.mark(gpu, "decorations");
         }
         if passes.fog && studio.is_none() {
@@ -1503,6 +1536,15 @@ impl Renderer {
         // (the port's own: a custom stage's snow on its tops, under the translucent effects)
         if stage {
             self.stage_look.draw_snow(&fr, f.time.real)?;
+        }
+        // Moonbridge replaces the sky from opaque depth. Draw it before translucent fighters' effects and ringouts.
+        if stage
+            && self.show_surfaces
+            && let Some(surfaces) = &mut self.surfaces
+        {
+            let look = &mut surfaces.look;
+            look.time = f.time.real;
+            look.draw(&fr)?;
         }
         // (the port's own: the main menu's Festiversus picture, under the slants and the preview's effects)
         if menu {
@@ -1577,14 +1619,15 @@ impl Renderer {
         let storm = self.flood_at.as_ref().map_or(0.0, crate::flood::storm_fade);
         // (a stage's blizzard drives the snow weather's flakes)
         self.weather.blizzard = self.winter_at.as_ref().map_or([0.0; 4], |w| self.winter.prepare(w));
+        // (Moonbridge's own sky and moon over Sky Arena take the weathers' rows of its layout's key)
         if let (true, Some(at), Some((key, data))) = (stage, self.weather_at, &self.stage_shown)
-            && self.weather.draw(&fr, &at, key, data, storm)?
+            && self.weather.draw(&fr, &at, if self.show_surfaces { "moonbridge" } else { key }, data, storm)?
         {
             self.timer.mark(gpu, "weather");
         }
         if stage {
             // (the decorations' bulbs, over the weather so they shine at night)
-            self.decor.draw(&fr, (f.time.real, f.time.game), true, self.scenery.as_ref().map(|s| &s.state))?;
+            self.decor.draw(&fr, f.time.real, true, self.scenery.as_ref().map(|s| &s.state))?;
             self.timer.mark(gpu, "decoration bulbs");
             self.stage_look.draw(&fr, f.time.real)?;
         }
@@ -1613,6 +1656,12 @@ impl Renderer {
             wind.look.draw(&fr)?;
         }
         self.timer.mark(gpu, "looks");
+        // The impact pass precedes Blackout so it cannot reveal a fighter outside a light pool.
+        if let (false, Some(impact), Some(look)) = (menu, self.ko_zoom, &mut self.ko_zoom_look) {
+            look.file.params[0] = impact;
+            look.bind_scene_stencil(gpu, &self.targets)?;
+            look.draw(&fr)?;
+        }
         // (last of the looks: everything drawn so far is dark outside the pools)
         if let (false, Some(at), Some(b)) = (menu, &self.blackout_at, &mut self.blackout) {
             b.place(at);
@@ -1688,17 +1737,12 @@ impl Renderer {
         self.show_presents();
     }
 
-    /// The decorations' presents and tree shown or hidden by the switch, the tree's lights lit or dark.
+    /// The decorations' presents shown or hidden by the switch.
     pub(crate) fn show_presents(&mut self) {
         let on = !self.decor.off;
         if let Some(s) = self.statics.get_mut(self.decor.statics.clone()) {
             for m in s {
                 m.pose.shown.fill(on);
-            }
-        }
-        if let Some(l) = self.lights.radial.get_mut(self.decor.lights.clone()) {
-            for (l, c) in l.iter_mut().zip(&self.decor.light_colors) {
-                l.color = if on { *c } else { [0.0; 3] };
             }
         }
     }
@@ -1725,6 +1769,14 @@ impl Renderer {
     pub fn load_hole(&mut self) -> Result<()> {
         if self.hole.is_none() {
             self.hole = Some(crate::hole::Hole::load(&self.gpu, &self.assets)?);
+        }
+        Ok(())
+    }
+
+    /// Prepare the full-screen impact pass when a match has KO Zoom enabled.
+    pub fn load_ko_zoom(&mut self) -> Result<()> {
+        if self.ko_zoom_look.is_none() {
+            self.ko_zoom_look = Some(crate::ko_zoom::load(&self.gpu, &self.assets)?);
         }
         Ok(())
     }
