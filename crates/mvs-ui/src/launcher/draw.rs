@@ -35,6 +35,15 @@ pub const FAINT: Rgba = hex(0x767676, 1.0);
 pub const PANEL: Rgba = rgba(249, 247, 243, 0.97);
 pub const PANEL_SOLID: Rgba = hex(0xf9f7f3, 1.0);
 pub const LINE: Rgba = rgba(0, 0, 0, 0.1);
+/// (the fork's own) A button's tip, in the look of the game's (the main menu's background and relay switches'):
+/// a pale box leaning as PLAY! does, its words dark, centred above the button.
+pub const TIP_BG: Rgba = hex(0xf3fcf0, 1.0);
+pub const TIP_INK: Rgba = hex(0x121928, 1.0);
+const TIP_PX: f32 = 13.5;
+const TIP_H: f32 = 27.0;
+const TIP_PAD: f32 = 14.0;
+const TIP_GAP: f32 = 8.0;
+
 /// (the fork's own) Selected text's highlight, over its words: the orange, faint.
 pub const SELECTION: Rgba = rgba(194, 65, 12, 0.28);
 /// The page and the raised surfaces: the design's light face.
@@ -88,6 +97,9 @@ pub struct Canvas<'a> {
     /// (the fork's own) The lines of text drawn this frame, in order (`text_with`; turned or transformed text is
     /// left out).
     pub runs: Vec<TextRun>,
+    /// (the fork's own) The tip of the button under the pointer (`tip`): its box and words, drawn over the page at
+    /// the frame's end (`draw_tip`).
+    pub tip: std::cell::RefCell<Option<([f32; 4], String)>>,
 }
 
 /// (the fork's own) A line of text drawn this frame, for selecting and copying (`select`): its face, size and
@@ -431,6 +443,34 @@ impl Canvas<'_> {
         if !list.contains(&r) {
             list.push(r);
         }
+    }
+
+    /// (the fork's own) `text` is the tip of the button at `r` while the pointer is on it.
+    pub fn tip(&self, r: [f32; 4], text: &str) {
+        if self.hover(r) {
+            let [dx, dy] = self.shift;
+            *self.tip.borrow_mut() = Some(([r[0] + dx, r[1] + dy, r[2], r[3]], text.to_owned()));
+        }
+    }
+
+    /// (the fork's own) The frame's tip over everything: above its button, below it where the page's top is too
+    /// near, kept inside the page.
+    pub fn draw_tip(&mut self) {
+        let Some((r, text)) = self.tip.take() else { return };
+        (self.xf, self.shift) = (None, [0.0; 2]);
+        self.clip(None);
+        let w = self.width(Face::Medium, TIP_PX, 0.0, &text) + 2.0 * TIP_PAD;
+        let x = (r[0] + r[2] * 0.5 - w * 0.5).clamp(8.0, (self.size[0] - w - 8.0).max(8.0));
+        let above = r[1] - TIP_GAP - TIP_H;
+        let y = if above < 8.0 { r[1] + r[3] + TIP_GAP } else { above };
+        let b = [x, y, w, TIP_H];
+        let lean = (-12.0f32).to_radians().tan();
+        let xf = ([1.0, lean, 0.0, 1.0], [x + w * 0.5, y + TIP_H * 0.5]);
+        self.xf = Some(xf);
+        self.shadow([b[0], b[1] + 2.0, b[2], b[3]], SHADE, 0.0, 6.0);
+        self.solid(b, TIP_BG, 0.0);
+        self.xf = None;
+        self.text_with(Face::Medium, TIP_PX, 0.0, x + TIP_PAD, y, TIP_H, &text, Fill::Solid(TIP_INK), Some(xf), 1.0);
     }
 
     /// (the fork's own) `r` is the control Enter presses while no control has the keyboard's focus.

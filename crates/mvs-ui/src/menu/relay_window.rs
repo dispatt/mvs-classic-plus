@@ -3,7 +3,9 @@
 //! saved), its name, address and, on the one in use, the connection's line. The one in use is marked in yellow.
 //! Picking another (a click, or the keys' and the pad's confirm) hands it to the program, which writes it to the
 //! settings file; the game then moves to it (`relay_pick`). While a lobby, queue or party holds the relay, the note
-//! under the list says so and nothing changes. Relays are added and removed in the launcher only.
+//! under the list says so and nothing changes. (the fork's own) Two rows follow the relays: No relay (online play
+//! off), and Add a relay, which asks for an address, then a name, and hands them to the program to save; relays are
+//! removed in the launcher only.
 
 use std::any::Any;
 
@@ -17,6 +19,7 @@ use super::view::MenuView;
 use super::widgets::common::{ModalBase, fill_page};
 use super::widgets::controls::interactor::{batch_set_context, batch_set_scroll_box, set_focused};
 use super::widgets::controls::{bind, find};
+use super::widgets::dialogs::SetUsername;
 use super::widgets::nav::{GlobalNav, live};
 use super::widgets::social::SocialPanel;
 use super::window_look::{
@@ -30,6 +33,9 @@ pub const MODAL_ID: &str = "relays";
 
 const H_CLOSE: u32 = 1;
 const H_SCROLL: u32 = 2;
+/// The boxes' answers: the address typed, then the name.
+const H_ADD_ADDRESS: u32 = 3;
+const H_ADD_NAME: u32 = 4;
 /// A row's click, focus and focus lost: these plus its index.
 const H_ROW_CLICK: u32 = 100;
 const H_ROW_FOCUS: u32 = 200;
@@ -45,23 +51,61 @@ const STATUS_W: f64 = 340.0;
 const NAME_FONT: f64 = 23.0;
 const DETAIL_FONT: f64 = 20.0;
 
+/// What a row is: a relay, (the fork's own) no relay, or adding one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Relay,
+    None,
+    Add,
+}
+
 /// What a row shows: the relay, whether it is the one in use, and its status ('' none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowView {
     pub choice: RelayChoice,
     pub in_use: bool,
     pub status: String,
+    pub kind: RowKind,
 }
 
-/// The rows the window shows: each choice in its order, the one in use with the connection's `line`.
+/// The rows the window shows: each choice in its order, the one in use with the connection's `line`; then No relay
+/// (in use when none is) and Add a relay.
 pub fn row_views(list: &[RelayChoice], in_use: Option<&str>, line: &str) -> Vec<RowView> {
-    list.iter()
+    let mut rows: Vec<RowView> = list
+        .iter()
         .take(MOST_ROWS)
         .map(|c| {
             let on = in_use == Some(c.address.as_str());
-            RowView { choice: c.clone(), in_use: on, status: if on { line.to_owned() } else { String::new() } }
+            let status = if on { line.to_owned() } else { String::new() };
+            RowView { choice: c.clone(), in_use: on, status, kind: RowKind::Relay }
         })
-        .collect()
+        .collect();
+    let extra = |name: &str, line: &str| RelayChoice { name: name.to_owned(), address: line.to_owned() };
+    rows.push(RowView {
+        choice: extra(custom_text::RELAY_NONE_NAME, custom_text::RELAY_NONE_LINE),
+        in_use: in_use.is_none(),
+        status: String::new(),
+        kind: RowKind::None,
+    });
+    rows.push(RowView {
+        choice: extra(custom_text::RELAY_ADD_NAME, custom_text::RELAY_ADD_LINE),
+        in_use: false,
+        status: String::new(),
+        kind: RowKind::Add,
+    });
+    rows
+}
+
+/// The host of an address typed (`host:port`, `[v6]:port`, or a host alone): the name the name's box starts with.
+fn host_of(address: &str) -> &str {
+    let a = address.trim();
+    if let Some(rest) = a.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match a.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => a,
+    }
 }
 
 /// The relay window.
@@ -75,6 +119,8 @@ pub struct RelayScreen {
     rows: Vec<(Row, WidgetId)>,
     /// Why the last pick changed nothing (shown in the note while it holds).
     held: Option<&'static str>,
+    /// (the fork's own) The address typed in the first box, while its name is asked.
+    adding: Option<String>,
     /// The focus goes to the row in use at the first rows drawn.
     focus_first: bool,
 }
@@ -106,7 +152,7 @@ impl RelayScreen {
             MenuView::discard(cx, r.root);
         }
         if let Some(w) = &self.window {
-            w.status(cx, if views.is_empty() { custom_text::RELAY_WINDOW_EMPTY } else { "" });
+            w.status(cx, "");
         }
         for (k, v) in views.iter().enumerate() {
             let row = Row::new(cx, list, v.in_use, true, 0.0);
@@ -149,27 +195,43 @@ impl RelayScreen {
         if self.held.is_some() && held_by(&cx.view.session.online).is_none() {
             self.held = None;
         }
-        let empty = self.drawn.as_ref().is_none_or(Vec::is_empty);
-        let text = self.held.unwrap_or(if empty { "" } else { custom_text::RELAY_WINDOW_NOTE });
+        let said = cx.view.session.relays.said.clone();
+        let text = self.held.map(str::to_owned).or(said).unwrap_or_else(|| custom_text::RELAY_WINDOW_NOTE.to_owned());
         if let Some(w) = &self.window {
-            w.note(cx, text);
+            w.note(cx, &text);
         }
+    }
+
+    /// (the fork's own) A box of the relay to add: its title, the text in it, the answer's handler.
+    fn ask(&mut self, cx: &mut Cx<'_>, title: &str, current: &str, answer: u32) {
+        let extra = format!("text:{current}");
+        let Some(b) = Manager::show_modal(cx, "UI_SetUsername", "addRelay", title, &extra) else { return };
+        let me = cx.w;
+        cx.visit::<SetUsername, _>(b, |b, _| b.code_entered.add(Handler { owner: me, id: answer }));
     }
 
     /// Row `k` picked: handed to the program, or (a lobby, queue or party holds the relay) the note says why not.
     fn pick(&mut self, cx: &mut Cx<'_>, k: usize) {
-        let Some(address) = self.drawn.as_ref().and_then(|v| v.get(k)).map(|v| v.choice.address.clone()) else {
+        let Some(v) = self.drawn.as_ref().and_then(|v| v.get(k)).cloned() else { return };
+        if v.kind == RowKind::Add {
+            self.adding = None;
+            self.ask(cx, custom_text::RELAY_ADD_ADDRESS, "", H_ADD_ADDRESS);
             return;
-        };
-        let r = &cx.view.session.relays;
-        if r.in_use.as_deref() == Some(address.as_str()) {
+        }
+        if v.in_use {
             return;
         }
         self.held = held_by(&cx.view.session.online);
         if self.held.is_none() {
             let r = &mut cx.view.session.relays;
-            r.in_use = Some(address.clone());
-            r.pick = Some(address);
+            r.said = None;
+            if v.kind == RowKind::None {
+                r.in_use = None;
+                r.pick = Some(String::new());
+            } else {
+                r.in_use = Some(v.choice.address.clone());
+                r.pick = Some(v.choice.address);
+            }
         }
         self.note(cx);
     }
@@ -202,6 +264,8 @@ impl Modal for RelayScreen {
     fn post_show(&mut self, cx: &mut Cx<'_>, _instructions: &str, _extra_data: &str) {
         self.shown = true;
         self.held = None;
+        self.adding = None;
+        cx.view.session.relays.said = None;
         self.drawn = None;
         self.focus_first = true;
         // (the program fills the list again at the frame's end: a relay saved in the launcher meanwhile shows)
@@ -268,9 +332,8 @@ impl Controller for RelayScreen {
             w.glyphs_follow(cx);
         }
         self.follow(cx);
-        if self.held.is_some() {
-            self.note(cx);
-        }
+        // (the held line goes when it no longer holds; the program's word on a relay added shows when it comes)
+        self.note(cx);
     }
 
     fn destruct(&mut self, cx: &mut Cx<'_>) {
@@ -292,6 +355,18 @@ impl Controller for RelayScreen {
                 }
                 let Some(s) = self.window.as_ref().map(|w| w.list) else { return };
                 crate::menu::scroll::scroll_list(cx.view.tree_mut(), s, *amount);
+            }
+            H_ADD_ADDRESS => {
+                let Some(address) = arg.downcast_ref::<String>().filter(|a| !a.is_empty()) else { return };
+                self.adding = Some(address.clone());
+                let host = host_of(address).to_owned();
+                self.ask(cx, custom_text::RELAY_ADD_NAMED, &host, H_ADD_NAME);
+            }
+            H_ADD_NAME => {
+                let (Some(name), Some(address)) = (arg.downcast_ref::<String>(), self.adding.take()) else { return };
+                let r = &mut cx.view.session.relays;
+                r.add = Some((name.clone(), address));
+                r.wanted = true;
             }
             _ if (H_ROW_CLICK..H_ROW_FOCUS).contains(&id) => self.pick(cx, (id - H_ROW_CLICK) as usize),
             _ if (H_ROW_FOCUS..H_ROW_UNFOCUS).contains(&id) => {
@@ -329,9 +404,21 @@ mod tests {
         let list: Vec<RelayChoice> =
             (0..3).map(|i| RelayChoice { name: format!("R{i}"), address: format!("10.0.0.{i}:7777") }).collect();
         let v = row_views(&list, Some("10.0.0.1:7777"), "Online");
-        assert_eq!(v.iter().map(|r| r.in_use).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(v.iter().map(|r| r.in_use).collect::<Vec<_>>(), [false, true, false, false, false]);
         assert_eq!(v[1].status, "Online");
         assert!(v[0].status.is_empty());
-        assert!(row_views(&list, None, "Online").iter().all(|r| !r.in_use && r.status.is_empty()));
+        assert_eq!(v.iter().map(|r| r.kind).collect::<Vec<_>>()[3..], [RowKind::None, RowKind::Add]);
+        // (no relay in use: the No relay row is)
+        let off = row_views(&list, None, "Online");
+        assert_eq!(off.iter().map(|r| r.in_use).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert!(off.iter().all(|r| r.status.is_empty()));
+    }
+
+    #[test]
+    fn the_name_box_starts_with_the_address_host() {
+        assert_eq!(host_of("relay.example.org:7000"), "relay.example.org");
+        assert_eq!(host_of(" 203.0.113.5 "), "203.0.113.5");
+        assert_eq!(host_of("[2001:db8::1]:7777"), "2001:db8::1");
+        assert_eq!(host_of("2001:db8::1"), "2001:db8::1");
     }
 }

@@ -8,7 +8,8 @@
 //! "2026-03-01T12:00:00Z", "body": "<its Markdown>"}]`).
 //!
 //! `--art <dir>` (the fork's own): an `art` folder's pictures in place of the stand-ins (docs/launcher-art.md).
-//! `--only <prefix>` draws the screens whose name starts with it alone.
+//! `--only <prefix>` draws the screens whose name starts with it alone. `--pointer x,y` (the fork's own) puts the
+//! pointer there, in the picture's pixels, for the hovers and tips.
 //!
 //! (the port's own) The Mods page: empty, its list, a mod opened, the mods applied with a clash, an apply that failed,
 //! and Home with the mods on, applying and failed. `--mods <dir>` lists the `.pak` files of a folder and of the
@@ -16,7 +17,7 @@
 //! `mvs_pak::mods::ModReport`) for the applied shots. Without them the list is made up.
 //!
 //! Usage: launcher-shots --out <dir> [--size 1600x900] [--store <dir>] [--notes <file>] [--time <seconds>]
-//!        [--only <prefix>] [--art <dir>] [--mods <dir>] [--mods-report <file>]
+//!        [--only <prefix>] [--art <dir>] [--mods <dir>] [--mods-report <file>] [--pointer x,y]
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,7 @@ struct Args {
     art: Option<PathBuf>,
     mods: Option<PathBuf>,
     mods_report: Option<PathBuf>,
+    pointer: Option<[f32; 2]>,
 }
 
 fn args() -> Result<Args, String> {
@@ -57,6 +59,7 @@ fn args() -> Result<Args, String> {
         art: None,
         mods: None,
         mods_report: None,
+        pointer: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -70,6 +73,11 @@ fn args() -> Result<Args, String> {
             "--art" => a.art = Some(PathBuf::from(val()?)),
             "--mods" => a.mods = Some(PathBuf::from(val()?)),
             "--mods-report" => a.mods_report = Some(PathBuf::from(val()?)),
+            "--pointer" => {
+                let v = val()?;
+                let (x, y) = v.split_once(',').ok_or("--pointer: x,y")?;
+                a.pointer = Some([x.parse().map_err(|_| "--pointer")?, y.parse().map_err(|_| "--pointer")?]);
+            }
             "--size" => {
                 let v = val()?;
                 let (x, y) = v.split_once('x').ok_or("--size: WxH")?;
@@ -637,7 +645,7 @@ fn main() -> Result<(), String> {
             ui.set_art(art, Some(std::sync::Arc::new(t)));
         }
     }
-    let pointer = Pointer { at: None, down: false, click: false, wheel: 0.0 };
+    let pointer = Pointer { at: a.pointer, down: false, click: false, wheel: 0.0 };
     // (the patch notes over Home, after the others: the newest release's, an older one's, one with no text)
     let notes: [(&str, Option<usize>); 3] = [("notes", Some(0)), ("notes-older", Some(1)), ("notes-empty", Some(2))];
     let shots = shots.into_iter().map(|s| (s, None)).chain(notes.map(|(name, k)| {

@@ -3,7 +3,8 @@
 //! (`launcher::online::set_relay`): the address over online.json's (none when it is online.json's own), the switch
 //! on. The running game then follows the file (`glue::follow_settings`), once no lobby or queue is open. The game's
 //! own settings are not changed: its later saves write only what it changed (`Settings::save_changes`), so the
-//! file's relay stays.
+//! file's relay stays. (the fork's own) A pick of "" turns the relay off (the launcher's switch off, its address
+//! kept), and a relay added in the window is saved to the launcher's list (`add`), its result in `said`.
 
 use std::path::Path;
 
@@ -24,7 +25,10 @@ pub fn serve(state: &mut RelayChoices) {
         return;
     };
     let picked = state.pick.take().is_some_and(|a| write_pick(&data, release.as_deref(), &a));
-    if state.wanted || picked {
+    let added = state.add.take().map(|(name, address)| {
+        state.said = Some(add_relay(&data, &name, &address));
+    });
+    if state.wanted || picked || added.is_some() {
         let (list, in_use) = choices(&data, release.as_deref());
         state.set(list, in_use, true);
     }
@@ -56,12 +60,29 @@ fn in_use(s: &OnlineSetting, release: Option<&str>) -> Option<String> {
     }
 }
 
-/// `address` written as the relay in use: true when the file was written.
+/// (the fork's own) The relay `name` at `address` saved to the launcher's list; what to tell the player.
+fn add_relay(data: &Path, name: &str, address: &str) -> String {
+    let said = |t: &str| t.replace("{name}", name.trim()).replace("{address}", address.trim());
+    match SavedRelays::read(data).save(name, address) {
+        Ok(true) => {
+            eprintln!("mvs: online: the relay window added {address}");
+            said(custom_text::RELAY_ADDED)
+        }
+        Ok(false) => said(custom_text::RELAY_NOT_ADDRESS),
+        Err(e) => custom_text::RELAY_NOT_SAVED.replace("{why}", &e.to_string()),
+    }
+}
+
+/// `address` written as the relay in use ("": the relay off, its address kept): true when the file was written.
 fn write_pick(data: &Path, release: Option<&str>, address: &str) -> bool {
     let mut s = Settings::load(data);
-    let value = Some(address.to_owned());
-    s.online.relay = (release.map(str::to_owned) != value).then_some(value);
-    s.online.relay_on = None;
+    if address.is_empty() {
+        s.online.relay_on = Some(false);
+    } else {
+        let value = Some(address.to_owned());
+        s.online.relay = (release.map(str::to_owned) != value).then_some(value);
+        s.online.relay_on = None;
+    }
     match s.save(data) {
         Ok(()) => {
             eprintln!("mvs: online: the relay switch picked {address}");
@@ -104,6 +125,16 @@ mod tests {
         s.online.relay_on = Some(false);
         s.save(&d).unwrap();
         assert_eq!(choices(&d, release).1, None);
+        // (the fork's own) a relay picked again turns it on; No relay ("") turns it off, the address kept
+        assert!(write_pick(&d, release, "203.0.113.5:7777"));
+        assert_eq!(choices(&d, release).1.as_deref(), Some("203.0.113.5:7777"));
+        assert!(write_pick(&d, release, ""));
+        assert_eq!(choices(&d, release).1, None);
+        assert_eq!(Settings::load(&d).online.relay, Some(Some("203.0.113.5:7777".to_owned())));
+        // a relay added in the window is saved; a line that is no address is not
+        assert_eq!(add_relay(&d, "Mine", "relay.mine.example:7000"), "Mine added. Pick it to play on it.");
+        assert!(choices(&d, release).0.iter().any(|c| c.name == "Mine"));
+        assert!(add_relay(&d, "Bad", "not an address").starts_with("Not added"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

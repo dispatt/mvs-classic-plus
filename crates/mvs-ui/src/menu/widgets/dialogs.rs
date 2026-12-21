@@ -238,6 +238,8 @@ static LOBBY_NAME_REFUSED: std::sync::LazyLock<mvs_protocol::names::Profanity> =
     std::sync::LazyLock::new(|| mvs_protocol::names::Profanity::new(&mvs_protocol::names::BAD_WORDS));
 /// The longest lobby code the join box takes (an invitation's code of up to 64 characters).
 const CODE_LIMIT: f64 = 64.0;
+/// (the fork's own) The most characters of a plain line (`text:`): a relay's address.
+const PLAIN_LIMIT: f64 = 255.0;
 
 fn srgb(hex: u32) -> Rgba {
     let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
@@ -285,6 +287,8 @@ pub struct SetUsername {
     join: bool,
     /// (the port's own) The box of a custom game's name.
     named: bool,
+    /// (the fork's own) A plain line of text for its owner (the relay window's address and name), any text.
+    plain: bool,
     /// The tree's text of UsernameTakenText.
     taken_text: String,
     /// The name asked of the online client (identity.updateUsername), until its answer.
@@ -301,6 +305,7 @@ impl SetUsername {
             change: false,
             join: false,
             named: false,
+            plain: false,
             taken_text: String::new(),
             asked: None,
         })
@@ -383,6 +388,12 @@ impl SetUsername {
             cx.emit(self, |c| &c.code_entered, &code);
             return;
         }
+        if self.plain {
+            let id = self.modal_id.clone();
+            Manager::dismiss_modal(cx, &id);
+            cx.emit(self, |c| &c.code_entered, &t.trim().to_string());
+            return;
+        }
         if self.named {
             let name = mvs_protocol::names::clean_lobby_name(&t);
             if LOBBY_NAME_REFUSED.refuses(&name) {
@@ -441,9 +452,16 @@ impl Modal for SetUsername {
         self.join = extra_data == "join";
         let current = extra_data.strip_prefix("name:");
         self.named = current.is_some();
-        self.change = self.join || self.named || extra_data == "change";
+        let plain = extra_data.strip_prefix("text:");
+        self.plain = plain.is_some();
+        self.change = self.join || self.named || self.plain || extra_data == "change";
         let input = Self::input(cx);
-        if let Some(current) = current {
+        if let Some(current) = plain {
+            let t = find(cx, "Title");
+            wd(cx, t).text = instructions.to_string();
+            Self::set_input_limit(cx, PLAIN_LIMIT);
+            cx.visit::<TextInput, _>(input, |_, cx| TextInput::set_text(cx, current));
+        } else if let Some(current) = current {
             let t = find(cx, "Title");
             wd(cx, t).text = instructions.to_string();
             Self::set_input_limit(cx, LOBBY_NAME_LIMIT);

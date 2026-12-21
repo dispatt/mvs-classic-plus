@@ -311,7 +311,11 @@ impl Controller for ProfileStats {
         // menu bundle lacks. Deviation: (the fork's own) it opens the relay's leaderboard (`leaderboard.rs`).
         let b = find(cx, "buttonNormalLeaderboards");
         let h = Handler { owner: me, id: PS_LEADERBOARDS };
-        cx.visit::<ButtonSecondary, _>(b, |b, _| b.on_click.add(h));
+        cx.visit::<ButtonSecondary, _>(b, |b, cx| {
+            b.on_click.add(h);
+            // (the fork's own) "LEADERBOARDS": the relay's one board, no normal and ranked
+            b.set_label(cx, custom_text::LEADERBOARD_TITLE);
+        });
     }
 
     fn handle(&mut self, cx: &mut Cx<'_>, id: u32, _arg: &dyn Any) {

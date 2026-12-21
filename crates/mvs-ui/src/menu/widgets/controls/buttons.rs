@@ -314,6 +314,8 @@ impl ButtonSecondary {
     pub fn set_label(&mut self, cx: &mut Cx<'_>, t: &str) {
         let l = find(cx, "label");
         wd(cx, l).text = t.to_string();
+        // (the fork's own: kept, so the next construct shows it again rather than the tree's)
+        self.label = Some(t.to_string());
         let vis = shown(!t.is_empty());
         for n in ["ScaleBox_Label", "IconSpacer", "IconSpacer_Mirror"] {
             let w = find(cx, n);

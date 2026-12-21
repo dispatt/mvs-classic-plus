@@ -715,6 +715,13 @@ pub fn not_under(from: &str, target: &str) -> String {
 }
 
 // The two games (the fork's own): Home's switch, and Standard before the official game is set up.
+/// (the fork's own) The icon buttons' tips.
+pub const TIP_MINIMIZE: &str = "Minimize";
+pub const TIP_CLOSE: &str = "Close";
+pub const TIP_SETTINGS: &str = "Settings";
+pub const TIP_MORE: &str = "More";
+pub const TIP_TO_STANDARD: &str = "Switch to Classic";
+pub const TIP_TO_MODDED: &str = "Switch to Classic +";
 pub const MODE_STANDARD: &str = "Classic";
 pub const MODE_MODDED: &str = "Classic +";
 /// (the fork's own) Home's line under "Ready to play" in Modded, beside Standard's `STANDARD_DETAIL`.

@@ -566,7 +566,8 @@ impl Homescreen {
         let r = &cx.view.session.relays;
         if r.version != self.relay_version {
             self.relay_version = r.version;
-            let shown = r.can_switch && r.list.len() >= 2;
+            // (the fork's own: shown whenever the relay can change, as its window turns it off and adds relays)
+            let shown = r.can_switch;
             if shown && self.relay_switch.is_none() {
                 self.add_relay_switch(cx);
             }

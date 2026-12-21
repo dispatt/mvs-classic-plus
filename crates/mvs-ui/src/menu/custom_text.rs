@@ -303,8 +303,19 @@ pub const RELAY_WINDOW_TITLE: &str = "RELAYS";
 pub const RELAY_WINDOW_TOP: &str = "Saved relays";
 pub const RELAY_WINDOW_COLUMNS: [&str; 2] = ["Address", "Status"];
 pub const RELAY_WINDOW_NOTE: &str =
-    "Pick a relay to play on it. Add or remove relays in the launcher's Online settings.";
-pub const RELAY_WINDOW_EMPTY: &str = "No relays saved. Add them in the launcher's Online settings.";
+    "Pick a relay to play on it, or No relay to play offline. Remove relays in the launcher's Online settings.";
+/// (the fork's own) The window's last rows: no relay (online play off), and adding one; their lines.
+pub const RELAY_NONE_NAME: &str = "No relay";
+pub const RELAY_NONE_LINE: &str = "Offline: local play only";
+pub const RELAY_ADD_NAME: &str = "+ Add a relay";
+pub const RELAY_ADD_LINE: &str = "Type its address and a name";
+/// The boxes adding a relay: the address's title, then the name's (the address's host is typed in it already).
+pub const RELAY_ADD_ADDRESS: &str = "RELAY ADDRESS (HOST:PORT)";
+pub const RELAY_ADD_NAMED: &str = "NAME THE RELAY";
+/// What the program said of a relay added: {name}, {address}.
+pub const RELAY_ADDED: &str = "{name} added. Pick it to play on it.";
+pub const RELAY_NOT_ADDRESS: &str = "Not added: \"{address}\" is not a relay address (host or host:port).";
+pub const RELAY_NOT_SAVED: &str = "Not added: the relay list could not be saved ({why}).";
 /// (the fork's own) The switch's Random choice: another background each time the main menu opens. Its tip names the
 /// one shown after it, in brackets.
 pub const MENU_BACKGROUND_RANDOM: &str = "Random";

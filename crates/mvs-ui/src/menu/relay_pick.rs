@@ -2,7 +2,8 @@
 //! launcher (and the release's own), the one in use, and the pick the switch made. The menus read no file: the
 //! program fills `RelayChoices` when the home screen asks (`wanted`) and writes a pick to the settings file at the
 //! frame's end; the running game then moves to that relay once no lobby, queue or party holds it (mvs-app
-//! `online::glue::follow_settings`). Relays are added and removed in the launcher only.
+//! `online::glue::follow_settings`). (the fork's own) The relay window can also turn the relay off (a pick of "") and
+//! add a relay (`add`, saved by the program, which says how it went in `said`); relays are removed in the launcher.
 
 use super::online::OnlineView;
 
@@ -26,8 +27,12 @@ pub struct RelayChoices {
     pub in_use: Option<String>,
     /// False: this run's relay is its config's (a developer's run), and the switch is not shown.
     pub can_switch: bool,
-    /// The relay the switch picked, for the program to write.
+    /// The relay the switch picked, for the program to write ("": no relay, online play off).
     pub pick: Option<String>,
+    /// (the fork's own) A relay to save to the launcher's list: its name and address, for the program.
+    pub add: Option<(String, String)>,
+    /// What the program said of the last relay added.
+    pub said: Option<String>,
 }
 
 impl RelayChoices {

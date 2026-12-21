@@ -84,6 +84,7 @@ fn title_bar(c: &mut Canvas, out: &mut Vec<Action>) {
         c.control(r);
         let hover = c.hover(r);
         let close = action == Action::Close;
+        c.tip(r, if close { w::TIP_CLOSE } else { w::TIP_MINIMIZE });
         if hover {
             c.solid(r, if close { hex(0xe81123, 1.0) } else { rgba(255, 255, 255, 0.1) }, 0.0);
         }
@@ -1203,6 +1204,7 @@ fn close_button(c: &mut Canvas, x: f32, y: f32) -> bool {
     let r = [x, y, 38.0, 38.0];
     c.control(r);
     let hover = c.hover(r);
+    c.tip(r, w::TIP_CLOSE);
     c.framed(r, Fill::Solid(if hover { rgba(0, 0, 0, 0.1) } else { rgba(233, 233, 233, 0.5) }), 1.0, LINE, 19.0);
     icon(c, x + 10.0, y + 10.0, 18.0, 2.0, if hover { WHITE } else { DIM }, ICON_X);
     hover && c.pointer.click
@@ -1632,6 +1634,7 @@ fn home_buttons(c: &mut Canvas, st: &mut PageState, out: &mut Vec<Action>) {
     let r = [c.size[0] - 2.0 * WINDOW_BUTTON - 12.0 - 34.0, 7.0, 34.0, 34.0];
     c.control(r);
     let hover = c.hover(r);
+    c.tip(r, w::TIP_SETTINGS);
     if hover {
         c.solid(r, rgba(255, 255, 255, 0.1), 17.0);
     }
@@ -1822,6 +1825,9 @@ fn play_zone(c: &mut Canvas, m: &Model, st: &mut PageState, look: &Look, out: &m
         c.control(mode_r);
     }
     let mode_hover = free && !c.blocked && c.hover(mode_r);
+    if free {
+        c.tip(mode_r, if h.mode == Mode::Modded { w::TIP_TO_STANDARD } else { w::TIP_TO_MODDED });
+    }
     let rise = ease_hover(c, st, 1, mode_hover);
     let mode_down = mode_hover && c.pointer.down;
     let at = [right[0], right[1] + if mode_down { 2.0 } else { -RISE * rise }];
@@ -1849,6 +1855,9 @@ fn play_zone(c: &mut Canvas, m: &Model, st: &mut PageState, look: &Look, out: &m
     // The more button: its three dots climb to the right with the face's slant.
     let more_r = [art::MORE_BASE.r#box[0] + right[0], art::MORE_BASE.r#box[1] + right[1], 62.0, 49.0];
     let more_hover = !c.blocked && c.hover(more_r);
+    if !st.menu {
+        c.tip(more_r, w::TIP_MORE);
+    }
     let rise = ease_hover(c, st, 2, more_hover || st.menu);
     let more_down = more_hover && c.pointer.down;
     let at = [right[0], right[1] + if more_down { 2.0 } else { -RISE * rise }];

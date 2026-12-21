@@ -823,6 +823,7 @@ impl LauncherUi {
             controls: Default::default(),
             default_control: Default::default(),
             runs: Vec::new(),
+            tip: Default::default(),
         };
         let mut out = Vec::new();
         // (the fork's own) Ctrl+C copies the selected text, Ctrl+A selects all, while no text box has the keyboard
@@ -843,6 +844,7 @@ impl LauncherUi {
             self.page.kb = None;
         }
         self.page.select(&mut c, pointer);
+        c.draw_tip();
         let focused = self.page.kb.and_then(|i| self.page.kb_list.get(i).copied()).or(self.page.kb_default);
         if self.page.kb_shown
             && let Some(r) = focused
