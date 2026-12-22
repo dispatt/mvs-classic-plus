@@ -1,7 +1,8 @@
 //! The updater. A release is a zip the player unpacks into a folder of their choosing, and the
 //! exe updates that folder itself. The feed (`mvs_release::FEED`, set when the release was built; none: never
-//! checked) is the GitHub API's latest release, whose asset is the zip (`mvs_release::Release`). The launcher checks it when it opens, off the
-//! frame's thread; when the player asks, the zip is downloaded into `<exe dir>\data\update\`, its size and SHA-256
+//! checked) is the GitHub API's list of the fork's releases, or its latest one, whose asset is the zip
+//! (`mvs_release::Release`). The launcher checks it when it opens, off the frame's thread; when the player asks, it
+//! opens the updater's program beside it and quits ([`Updater::open_program`]). With no such program there, the zip is downloaded into `<exe dir>\data\update\`, its size and SHA-256
 //! checked, unpacked there, and the unpacked copy started with `--finish-update <exe dir> --wait-pid <pid>` while
 //! this one quits: a running exe cannot overwrite its own files. That copy waits for this one to end, copies its
 //! files over the exe's folder (`data\`, the player's, never), starts the folder's exe and ends. The next start
@@ -13,6 +14,8 @@
 #[cfg(windows)]
 pub mod finish;
 pub mod http;
+#[cfg(windows)]
+pub mod standalone;
 
 #[cfg(windows)]
 use std::io::Write;
@@ -25,7 +28,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use mvs_release::{DATA_DIR, Release, UPDATE_DIR, newer};
+use mvs_release::{DATA_DIR, Release, UPDATE_DIR};
 use mvs_ui::launcher::words as w;
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
@@ -100,22 +103,30 @@ impl Place {
 
 /// The feed's release when it is newer than `version`, else None.
 pub fn latest(feed: &str, version: &str) -> Result<Option<Release>, UpdateError> {
+    offered(feed, Some(version))
+}
+
+/// The feed's release that `version` is offered (None: a release that does not read, which any replaces), else None.
+fn offered(feed: &str, version: Option<&str>) -> Result<Option<Release>, UpdateError> {
+    // (a release's JSON is a few KB, its notes with it: a list that answers more than this is not one)
+    Release::offered(&feed_text(feed, 8 * 1024 * 1024)?, version).map_err(UpdateError::Latest)
+}
+
+/// The feed's answer, `most` bytes at most.
+fn feed_text(feed: &str, most: usize) -> Result<String, UpdateError> {
     let mut body = Vec::new();
     http::get(
         feed,
         |s| if (200..300).contains(&s) { Ok(()) } else { Err(UpdateError::FeedStatus(s)) },
         |chunk| {
-            // (a release's JSON is a few KB, its notes with it: a feed that answers more is not one)
-            if body.len() + chunk.len() > 1024 * 1024 {
+            if body.len() + chunk.len() > most {
                 return Err(UpdateError::Latest(w::LATEST_TOO_LONG.to_owned()));
             }
             body.extend_from_slice(chunk);
             Ok(())
         },
     )?;
-    let text = String::from_utf8(body).map_err(|e| UpdateError::Latest(e.to_string()))?;
-    let r = Release::from_github(&text).map_err(UpdateError::Latest)?;
-    Ok(newer(&r.version, version).then_some(r))
+    String::from_utf8(body).map_err(|e| UpdateError::Latest(e.to_string()))
 }
 
 /// Removes a file or a folder whole; a missing one is fine. A virus scanner may hold a file just written for a
@@ -377,6 +388,33 @@ impl Updater {
         if let Err(e) = std::thread::Builder::new().name("update download".into()).spawn(run) {
             let _ = self.tx.send(Msg::Staged(Err(UpdateError::Io(e.to_string()))));
         }
+    }
+
+    /// (the fork's own) Opens the updater's program in the release folder, which downloads and installs the release
+    /// found once this launcher has ended: the caller quits next. None: it is not there.
+    #[cfg(windows)]
+    pub fn open_program(&self) -> Option<Result<(), UpdateError>> {
+        let dir = &self.place.as_ref()?.app_dir;
+        let exe = dir.join(mvs_release::UPDATER_EXE);
+        if !exe.is_file() {
+            return None;
+        }
+        let started = Command::new(&exe)
+            .args(["--from-launcher", "--feed"])
+            .arg(self.feed.as_ref()?)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(SPAWN_FLAGS)
+            .spawn();
+        Some(started.map(drop).map_err(io_at(&exe)))
+    }
+
+    /// The updater's program is Windows' only.
+    #[cfg(not(windows))]
+    pub fn open_program(&self) -> Option<Result<(), UpdateError>> {
+        None
     }
 
     /// Starts the staged release to copy itself over this folder; the caller quits next.

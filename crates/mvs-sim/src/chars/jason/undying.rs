@@ -5,8 +5,9 @@
 //! `tuning.rs` and read from the classes' data:
 //! - `Buff_Jason_Undying_C` (the special's grant, AnimNotify_JasonUndying): gray health (a temp health pack) from
 //!   GrayHealthMin to GrayHealthMax by the charge, and the class's ArmorStruct, which the shared buff code adds as an
-//!   armor pack: no knockback and no hitstun while it holds (Relentless). It ends when the gray health is gone, its
-//!   pack breaks or its time runs out; then the special's cooldown (ability slot 0) starts.
+//!   armor pack: no knockback, no hitstun and no hit pause while it holds (Relentless), and an armor-breaking hit does
+//!   not break it. It ends when the gray health is gone, its pack breaks or its time runs out; then the special's
+//!   cooldown (ability slot 0) starts.
 //! - `Buff_Jason_UndyingAlly_C`: the allies within AllyRange get GrayHealth of gray health for its time.
 //! - `Buff_Jason_UndyingRage_C`: the class's DealtDamageMods (damage and knockback multipliers) on his next attack:
 //!   the grant readies it, the attack's rage window (AnimNotify_JasonRage) spends it and ends it at the window's end,
@@ -52,6 +53,12 @@ pub(super) fn def_num(w: &World, f: FighterId, cls: Name, k: &str, d: Real) -> R
 /// He has Undying (Mvs_Condition_Jason_HasUndying).
 pub fn has_undying(w: &World, f: FighterId) -> bool {
     buff_of(w, f, name!("Buff_Jason_Undying_C")).is_some()
+}
+
+/// Armor pack `kind` is his rage armor, which holds against an armor-breaking hit as against any other and gives its
+/// hits no hit pause (`combat::defense::calculate_armor`). Deviation: the fork's Jason.
+pub fn is_rage_armor(kind: Name) -> bool {
+    kind == PACK
 }
 
 /// The held group (StateGroups::NewEnumerator12): every grab's hold buff (Buff_HeldByEnemy and its children, the eats,
@@ -203,7 +210,7 @@ fn undying_begin(w: &mut World, f: FighterId, _b: BuffRef, _from: Option<Fighter
     add_temp_health_pack(w, f, PACK, lo + (hi - lo) * c, true, dur.unwrap_or(0.0));
 }
 
-/// The gray health gone or the armor broken (a piercing hit) ends Undying.
+/// The gray health gone or the armor broken ends Undying.
 fn undying_on(_w: &mut World, _f: FighterId, _b: BuffRef, s: BuffSignal, a: &BuffSignalArg) -> bool {
     match s {
         BuffSignal::TempHealthPackRemoved => a.pack == Some(PACK),

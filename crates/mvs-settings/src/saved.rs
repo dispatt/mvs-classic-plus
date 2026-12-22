@@ -237,31 +237,54 @@ impl LocalPlaySettings {
         self.team_style == 1 && self.teams > 2
     }
 
-    /// (the port's own) The most seats the match takes: two a team with three or four teams (`many_teams`), else
-    /// `LOCAL_PLAY_MAX`. The seats past it are kept for another style and sit this one out.
+    /// (the port's own) The most seats the match takes, the pads' four counted: two a team with three or four teams
+    /// (`many_teams`), one bot in 1 vs 1, else `LOCAL_PLAY_MAX`. The seats past it are kept for another style and sit this one out.
     pub fn seat_cap(&self) -> usize {
-        if self.many_teams() { 2 * usize::from(self.teams) } else { LOCAL_PLAY_MAX }
+        match self.team_style {
+            0 => LOCAL_PLAY_PADS + 1,
+            1 if self.many_teams() => 2 * usize::from(self.teams),
+            _ => LOCAL_PLAY_MAX,
+        }
     }
 
-    /// (the port's own big matches) The team of seat `i`: a bot seat's own index in Free For All, its turn `i %
-    /// teams` with three or four teams (a bot seat has no team step: the turn spreads the bots over the teams);
-    /// else its saved `team_index` where it is below the style's team count, or the default turn `i % 2` (`i %
-    /// teams` with three or four), so the bots past the pads split evenly in Teams.
+    /// (the port's own) The team of pad seat `i`: its saved `team_index` where it is below the style's team count, else
+    /// its turn `i % 2` (`i % teams` with three or four). The bots' are `bot_teams`.
     pub fn seat_team(&self, i: usize) -> u8 {
-        let own = u8::try_from(i).unwrap_or(u8::MAX);
-        let turn = own % if self.many_teams() { self.teams } else { 2 };
-        if i >= LOCAL_PLAY_PADS {
-            if self.team_style == 2 {
-                return own;
-            }
-            if self.many_teams() {
-                return turn;
-            }
-        }
+        let turn = u8::try_from(i).unwrap_or(u8::MAX) % if self.many_teams() { self.teams } else { 2 };
         match self.players.get(i) {
             Some(p) if usize::from(p.team_index) < self.team_count() => p.team_index,
             _ => turn,
         }
+    }
+
+    /// (the fork's own) The bots a match of `pads` pad players takes: every saved bot seat up to `seat_cap`; in 1 vs 1
+    /// one, for a player alone.
+    pub fn match_bots(&self, pads: usize) -> usize {
+        let saved = self.players.len().min(self.seat_cap()).saturating_sub(LOCAL_PLAY_PADS);
+        if self.team_style == 0 { saved.min(2usize.saturating_sub(pads)) } else { saved }
+    }
+
+    /// (the fork's own) The teams of the first `n` bot seats beside pad players on the teams `pads`: each bot in turn
+    /// joins the team with the fewest players (the first of them), so the first one is against a player alone and the
+    /// sides come out even. In Free For All each has its own seat's.
+    pub fn bot_teams(&self, pads: &[u8], n: usize) -> Vec<u8> {
+        let own = |k: usize| u8::try_from(LOCAL_PLAY_PADS + k).unwrap_or(u8::MAX);
+        if self.team_style == 2 {
+            return (0..n).map(own).collect();
+        }
+        let mut count = vec![0usize; self.team_count().max(1)];
+        for &t in pads {
+            if let Some(c) = count.get_mut(usize::from(t)) {
+                *c += 1;
+            }
+        }
+        (0..n)
+            .map(|_| {
+                let t = (0..count.len()).min_by_key(|&t| count[t]).unwrap_or(0);
+                count[t] += 1;
+                u8::try_from(t).unwrap_or(0)
+            })
+            .collect()
     }
 
     /// InitLocalPlayPreferences (PreferencesManager @3477): every slot's character cleared; and OnResourcesLoaded
@@ -497,17 +520,28 @@ mod tests {
         let teams: Vec<u8> = lp.players.iter().map(|p| p.team_index).collect();
         assert_eq!(teams, [1, 1, 0, 0, 0, 1]);
         assert_eq!(lp.players[5].bot_difficulty, 6);
-        assert_eq!((0..6).map(|i| lp.seat_team(i)).collect::<Vec<_>>(), [1, 1, 0, 0, 0, 1]);
+        assert_eq!((0..4).map(|i| lp.seat_team(i)).collect::<Vec<_>>(), [1, 1, 0, 0]);
         let three = LocalPlaySettings { teams: 3, ..lp.clone() };
         assert_eq!((three.team_count(), three.seat_cap()), (3, 6));
-        // (three teams: the pads keep a saved team below three; the bots take their turn i % 3)
-        assert_eq!((0..6).map(|i| three.seat_team(i)).collect::<Vec<_>>(), [1, 1, 0, 0, 1, 2]);
+        // (three teams: the pads keep a saved team below three)
+        assert_eq!((0..4).map(|i| three.seat_team(i)).collect::<Vec<_>>(), [1, 1, 0, 0]);
+        // (the bots fill the smaller teams: the first against a player alone, on either team)
+        assert_eq!(lp.bot_teams(&[0], 4), [1, 0, 1, 0]);
+        assert_eq!(lp.bot_teams(&[1], 3), [0, 0, 1]);
+        assert_eq!(lp.bot_teams(&[0, 0], 2), [1, 1]);
+        assert_eq!(lp.bot_teams(&[1, 1, 0, 0], 2), [0, 1]);
+        assert_eq!(three.bot_teams(&[0], 2), [1, 2]);
+        assert_eq!(LocalPlaySettings { teams: 4, ..lp.clone() }.bot_teams(&[0], 4), [1, 2, 3, 0]);
+        // (1 vs 1 takes one bot, for a player alone)
+        let solo = LocalPlaySettings { team_style: 0, ..lp.clone() };
+        assert_eq!((solo.match_bots(1), solo.match_bots(2), solo.bot_teams(&[0], 1)), (1, 0, vec![1]));
+        assert_eq!((lp.match_bots(1), lp.match_bots(4)), (2, 2));
         let back = Settings::from_value(&json!({ "local_play": { "team_style": 1, "teams": 4 } })).local_play;
         assert_eq!((back.teams, back.team_count(), back.seat_cap()), (4, 4, LOCAL_PLAY_MAX));
         let odd = Settings::from_value(&json!({ "local_play": { "teams": 5 } })).local_play;
         assert_eq!(odd.teams, 2, "a count past TEAM_COUNTS reads as two");
         let ffa = LocalPlaySettings { team_style: 2, ..lp };
-        assert_eq!((ffa.team_count(), ffa.seat_team(1), ffa.seat_team(5)), (6, 1, 5));
+        assert_eq!((ffa.team_count(), ffa.seat_team(1), ffa.bot_teams(&[0], 2)), (6, 1, vec![4, 5]));
         assert!(!LocalPlaySettings { teams: 3, ..ffa }.many_teams(), "a team count in Free For All is not read");
         // (an older file's Lab Tools keys are not read)
         let old = Settings::from_value(&json!({ "lab": { "tools_on": true, "page": 2, "show": { "hit": true } } }));

@@ -65,7 +65,7 @@ fn files_under(root: &Path) -> std::io::Result<Vec<String>> {
 
 /// The files the release in `root` lists in its [`RELEASE_FILES`]; None when there is no list (a release before it)
 /// or a line is not a plain path inside the folder outside `data\` (then the list is not trusted at all).
-fn listed(root: &Path) -> Option<Vec<String>> {
+pub(super) fn listed(root: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(root.join(GAME_DIR).join(RELEASE_FILES)).ok()?;
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -79,7 +79,7 @@ fn listed(root: &Path) -> Option<Vec<String>> {
 }
 
 /// A `/`-separated path under `root`.
-fn at(root: &Path, rel: &str) -> PathBuf {
+pub(super) fn at(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s))
 }
 

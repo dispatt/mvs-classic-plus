@@ -20,8 +20,8 @@ use crate::menu::lobby::loadout::BadgeRef;
 use crate::menu::manager::Manager;
 use crate::menu::map_tag::{self, MapTag};
 use crate::menu::screens::lab_selectors::{
-    CollectionCharacterItem, GridItemList, SkinTile, T_CLICK, T_FOCUS, Tile, TileData, TileEvent, run_on, run_tile,
-    set_color, set_text, set_vis,
+    CollectionCharacterItem, EquipperItem, GridItemList, SkinTile, T_CLICK, T_FOCUS, Tile, TileData, TileEvent, run_on,
+    run_tile, set_color, set_text, set_vis,
 };
 use crate::menu::stat_trackers::badge_item;
 use crate::menu::view::MenuView;
@@ -1285,10 +1285,16 @@ impl PMSkinSelector {
             cx.visit::<GridItemList, _>(list, |l, cx| l.populate(cx, data));
             let scroll = find(cx, "listScrollbox");
             let items = cx.visit::<GridItemList, _>(list, |l, _| l.items()).unwrap_or_default();
+            let local = prop_bool(cx, "LocalPlaySetting");
             for (item, skin) in items.into_iter().zip(self.skins.clone()) {
                 let i = cx.view.tree().find_in(item, "UI_Interactor");
                 batch_set_scroll_box(cx, &[i], scroll);
                 cx.view.tree_mut().set_prop(item, "DimsIcon", json!(false));
+                // Local Play's strip: up to four players choose at once and the name is under the strip, so no tile
+                // opens a tip (a tile focused as the step opens would put it in the screen's corner, not yet laid out)
+                if local {
+                    run_on::<EquipperItem>(cx, item, |t, cx| t.set_shows_tooltip(cx, false));
+                }
                 if Some(&skin.slug) == saved.as_ref() {
                     self.update_selection(&skin, true);
                 }

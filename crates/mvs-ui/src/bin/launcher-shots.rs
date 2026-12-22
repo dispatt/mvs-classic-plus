@@ -527,6 +527,36 @@ fn main() -> Result<(), String> {
             (false, Some(2), false, false),
         ),
         (
+            // (the fork's own) the Steam peer-to-peer switch greyed out: no Steam package
+            "settings-online-no-steam",
+            |m| {
+                m.screen = Screen::Home;
+                let o = &mut m.settings.online;
+                online_default(o);
+                o.steam = true;
+                o.steam_installed = false;
+                o.steam_now = Note::new(w::STEAM_MISSING, Tone::Warn);
+            },
+            (false, Some(2), false, false),
+        ),
+        (
+            // (the fork's own) the Steam package installed, the switch on and Steam signed in
+            "settings-online-steam",
+            |m| {
+                m.screen = Screen::Home;
+                let o = &mut m.settings.online;
+                online_default(o);
+                o.steam = true;
+                o.steam_installed = true;
+                o.steam_now = Note::new(w::STEAM_SIGNED_IN, Tone::Ok);
+                o.relay_on = false;
+                o.relay_far = String::new();
+                o.relay_now = Note::new(w::RELAY_OFF, Tone::Plain);
+                o.summary = OnlineSummary { custom: Way::Steam, queue: Way::Steam };
+            },
+            (false, Some(2), false, false),
+        ),
+        (
             "settings-online-relay-off",
             |m| {
                 m.screen = Screen::Home;
@@ -749,6 +779,7 @@ fn main() -> Result<(), String> {
         ui.scroll_online(match name {
             "settings-online-advanced" => 10_000.0,
             "settings-online-saved" => 200.0,
+            "settings-online-no-steam" => 200.0,
             _ => 0.0,
         });
         // (Tree Fort's sweep to a page starts on the frame after it is opened: settled by `a.time`)

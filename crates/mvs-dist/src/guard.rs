@@ -88,6 +88,7 @@ fn own_files(kind: Zip) -> Vec<String> {
         }
         Zip::Game => vec![
             mvs_release::LAUNCHER_EXE.to_owned(),
+            mvs_release::UPDATER_EXE.to_owned(),
             LICENSE.to_owned(),
             in_game(GAME_EXE),
             in_game(ONLINE_JSON),

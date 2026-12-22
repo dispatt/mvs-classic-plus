@@ -134,9 +134,12 @@ pub fn refused_damage_and_launch(
         total_charged_time: 0.0,
         weight: weight(w, w.fighter(vic)),
     };
-    let (k, _) = knock_pair(&hp, w.fighter(vic).stats.damage, t.hit_pause);
+    let (mut k, _) = knock_pair(&hp, w.fighter(vic).stats.damage, t.hit_pause);
     let V2 { x: dx, y: dy } = taken_dir(&t, d0);
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    if light && ar.rage {
+        k.clear_pause(); // Deviation: the fork's Jason (as apply_hit)
+    }
     if light {
         fh::receive_light_hit(w, vic, 0.0, crate::real(k.hitpause_frames), k.hitpause_sec);
     } else {
@@ -480,7 +483,7 @@ pub fn apply_hit_behind_entry(
     // Comp_Armor CalculateTempHealthDamage: the victim's temp health packs take their share first.
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage; // CurrentDamage after ApplyDamage, a float32
-    let (mut k, kd) = knock_pair(&hp, post, t.hit_pause);
+    let (mut k, mut kd) = knock_pair(&hp, post, t.hit_pause);
     let V2 { x: mut dx, y: mut dy } = taken_dir(&t, d0);
     // Calculate Knock Back with VacuumInfo.UseVacuumKnockBack: the vacuum velocity replaces the hit's direction, and
     // after the multipliers and the tier the distance (hitstun) and the launch are lerped toward the vacuum.
@@ -516,6 +519,12 @@ pub fn apply_hit_behind_entry(
     }
     // Light path when both are zeroed (armor): damage and the scaled hitpause, no launch or hitstun.
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    // Deviation: the fork's Jason: a hit his rage armor absorbs pauses neither fighter (`chars::jason::undying`); it
+    // still lands, so the attacker can cancel on it.
+    if light && ar.rage {
+        k.clear_pause();
+        kd.clear_pause();
+    }
     fh::record_damage(w, vic, taken, Some(att));
     crate::world::flow::update_ffa_team_damage(w, vic, taken);
     crate::world::flow::broadcast_take_any_damage(w, ActorRef::Fighter(vic), pre.dmg, Some(ActorRef::Fighter(att)));

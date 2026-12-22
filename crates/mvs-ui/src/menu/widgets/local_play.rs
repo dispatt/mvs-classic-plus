@@ -60,8 +60,18 @@ fn state_of(name: &str) -> i32 {
         .unwrap_or(CHARACTER)
 }
 
-/// GetPlayersWithState's Requirement Met (@895): the players a style takes
+/// GetPlayersWithState's Requirement Met (@895): the players a style takes. (the fork's own) With no bots; with bots
+/// any number of players starts (`LocalPlay::missing`).
 const REQUIRED: [usize; 4] = [2, 4, 4, 0];
+
+/// (the fork's own) What the joined players and the bots' seats lack for the style's match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    /// More players or bots.
+    Players,
+    /// Players on other teams.
+    Teams,
+}
 
 /// UE's Ease (EEasingFunc 6 EaseOut, 7 EaseInOut) at blend exponent e
 fn ease_out(a: f64, b: f64, t: f64, e: f64) -> f64 {
@@ -1310,16 +1320,83 @@ impl LocalPlay {
         self.handle_match_settings(cx);
     }
 
-    /// (the port's own big matches) The bot seats made again from the preferences, shown in Teams and Free For All
-    /// at the character grid's opacity.
+    /// (the port's own big matches) The bot seats made again from the preferences (`show_bots`).
     fn refresh_bots(&mut self, cx: &mut Cx<'_>) {
         let Some(mut b) = self.bots.take() else { return };
         let ctx = self.base.context.clone();
-        b.refresh(cx, &ctx);
-        let g = Self::grid(cx);
-        let opacity = cx.view.tree().widget(g).opacity;
-        b.show(cx, matches!(style_of(cx), 1 | 2), opacity);
+        let teams = self.bot_teams(cx);
+        b.refresh(cx, &ctx, &teams);
         self.bots = Some(b);
+        self.show_bots(cx);
+    }
+
+    /// (the fork's own) The bot seats' row at the character grid's opacity, its headers on the bots' teams; not in a
+    /// 1 vs 1 two players joined, which takes no bot.
+    fn show_bots(&mut self, cx: &mut Cx<'_>) {
+        let teams = self.bot_teams(cx);
+        let shown = match style_of(cx) {
+            0 => self.pad_teams().len() < 2,
+            style => style < 3,
+        };
+        let opacity = cx.view.tree().widget(Self::grid(cx)).opacity;
+        if let Some(b) = &mut self.bots {
+            b.set_teams(cx, &teams);
+            b.show(cx, shown, opacity);
+        }
+    }
+
+    /// (the fork's own) The teams of the pad players that joined, in seat order.
+    fn pad_teams(&self) -> Vec<u8> {
+        let joined = self.shadow.iter().filter(|s| s.state >= CHARACTER);
+        joined.map(|s| u8::try_from(s.team).unwrap_or(0)).collect()
+    }
+
+    /// (the fork's own) The teams of the bot seats and of the empty slot after them.
+    fn bot_teams(&self, cx: &Cx<'_>) -> Vec<u8> {
+        let most = mvs_settings::LOCAL_PLAY_MAX - mvs_settings::LOCAL_PLAY_PADS;
+        cx.prefs.local_play.bot_teams(&self.pad_teams(), most)
+    }
+
+    /// (the fork's own) What the match of the joined players and the bots lacks (None: it can start). With no bots the
+    /// build's rule: the players the style takes (`REQUIRED`), on teams of its size. With bots any players, by the
+    /// custom lobby's rules: `FFA_MIN_PLAYERS` in Free For All, else a player or a bot on every team and none too big.
+    fn missing(&self, cx: &Cx<'_>) -> Option<Missing> {
+        let style = style_of(cx);
+        let l = &cx.prefs.local_play;
+        let pads = self.pad_teams();
+        let bots = l.match_bots(pads.len());
+        if bots == 0 {
+            if pads.len() != REQUIRED[usize::from(style).min(3)] {
+                return Some(Missing::Players);
+            }
+            return (!self.are_teams_valid(cx, style)).then_some(Missing::Teams);
+        }
+        let least = if style == 2 { mvs_protocol::lobby_rules::FFA_MIN_PLAYERS } else { l.team_count() };
+        if pads.len() + bots < least {
+            return Some(Missing::Players);
+        }
+        if style == 2 {
+            return None;
+        }
+        let most = match style {
+            0 => 1,
+            _ if l.many_teams() => 2,
+            _ => mvs_settings::LOCAL_PLAY_PADS,
+        };
+        let count = self.team_counts(cx, None, None);
+        (!count[..l.team_count().min(4)].iter().all(|c| (1..=most).contains(c))).then_some(Missing::Teams)
+    }
+
+    /// (the fork's own) Every player that joined is in the state `s`.
+    fn all_in(&self, s: i32) -> bool {
+        let joined = self.pad_teams().len();
+        joined > 0 && self.players_with_state(s) == joined
+    }
+
+    /// (the fork's own) The match can go on past the state `s`: every player that joined is in it, and nothing is
+    /// missing.
+    fn all_set(&self, cx: &Cx<'_>, s: i32) -> bool {
+        self.all_in(s) && self.missing(cx).is_none()
     }
 
     /// (the port's own big matches) A bot seat's row asked for a change: a new seat (`B_ADD`: its fighter and
@@ -1357,12 +1434,7 @@ impl LocalPlay {
                 let Some(i) = arg.downcast_ref::<String>().and_then(|a| seat_of(a)).filter(|&i| i < seats.len()) else {
                     return;
                 };
-                let players = &mut cx.prefs.local_play.players;
-                players.remove(i);
-                // (a seat's team follows its place: the seats after it take the alternating team of theirs)
-                for (k, p) in players.iter_mut().enumerate().skip(i) {
-                    p.team_index = mvs_settings::LocalPlayPlayer::seat(k).team_index;
-                }
+                cx.prefs.local_play.players.remove(i);
             }
             _ => return,
         }
@@ -1638,9 +1710,14 @@ impl LocalPlay {
                 count[usize::try_from(s.team).unwrap_or(0).min(3)] += 1;
             }
         }
+        // (a pad's own step: the bots make room for it)
+        if joined.is_some() || but.is_some() {
+            return count;
+        }
         let l = &cx.prefs.local_play;
-        for i in mvs_settings::LOCAL_PLAY_PADS..l.players.len().min(l.seat_cap()) {
-            count[usize::from(l.seat_team(i)).min(3)] += 1;
+        let pads: Vec<u8> = (0..4u8).flat_map(|t| std::iter::repeat_n(t, count[usize::from(t)])).collect();
+        for t in l.bot_teams(&pads, l.match_bots(pads.len())) {
+            count[usize::from(t).min(3)] += 1;
         }
         count
     }
@@ -1755,9 +1832,10 @@ impl LocalPlay {
     fn show_map_selector(&mut self, cx: &mut Cx<'_>) {
         let style = usize::from(style_of(cx)).min(3);
         let prefs = &cx.prefs.local_play;
-        let big = crate::menu::local_play_match::match_seats(prefs) > mvs_settings::LOCAL_PLAY_PADS;
+        let pads = self.pad_teams().len();
+        let big = crate::menu::local_play_match::match_seats(prefs, pads) > mvs_settings::LOCAL_PLAY_PADS;
         let soft = if big { cx.view.offline_maps() } else { cx.view.offline_maps_local() }.to_vec();
-        let plays = |n: &&String| crate::menu::local_play_match::local_map_plays(&cx.view.bundle, prefs, n);
+        let plays = |n: &&String| crate::menu::local_play_match::local_map_plays(&cx.view.bundle, prefs, pads, n);
         let closed = soft.iter().filter(|n| !plays(n)).cloned().collect();
         // MapSlugsToData: the soft maps whose slug was saved
         let saved = cx.prefs.local_play.maps.clone();
@@ -1806,7 +1884,7 @@ impl LocalPlay {
     /// 1.25 s -> @2631 Save All Settings, RequestDismiss("", false), RemoveFromParent, BPI_RemoveMainMenu,
     /// BPI_LocalPlayBegin.
     fn begin_match(&mut self, cx: &mut Cx<'_>) {
-        if self.begin_pending || !self.players_with_state(READY, style_of(cx)).1 {
+        if self.begin_pending || !self.all_set(cx, READY) {
             return;
         }
         self.begin_pending = true;
@@ -1829,7 +1907,8 @@ impl LocalPlay {
         cx.view.session.set_is_local_play(true);
         let devices = local_player_devices();
         let r = cx.view.manager.random();
-        let Some(start) = begin_local_play_match(cx.view, cx.prefs, &devices, &mut || r) else {
+        let joined = std::array::from_fn(|i| self.shadow[i].state >= CHARACTER);
+        let Some(start) = begin_local_play_match(cx.view, cx.prefs, &devices, joined, &mut || r) else {
             eprintln!("menu: Local Play Begin Match: no map of the selection is in the menu data");
             return;
         };
@@ -1895,9 +1974,7 @@ impl LocalPlay {
         let g = Self::grid(cx);
         let opacity = if self.character_mode { a } else { 1.0 - a };
         wd(cx, g).opacity = opacity;
-        if let Some(b) = &self.bots {
-            b.show(cx, matches!(style_of(cx), 1 | 2), opacity);
-        }
+        self.show_bots(cx);
         let h = if self.character_mode { ease_out(70.0, 700.0, t, 3.0) } else { ease_out(700.0, 70.0, t, 3.0) };
         // WBP_MenuHeader.UpdateHeaderHeight (@2367): the HeaderHeight variable (the header's PreConstruct, after the
         // first step of OnInitialized, sizes Spacer_StripVert by it), SpacerFillVert's height HeaderHeight +
@@ -1936,8 +2013,6 @@ impl LocalPlay {
     fn on_player_state_changed(&mut self, cx: &mut Cx<'_>, player: usize, s: i32, at: f64) {
         self.shadow[player].state = s;
         self.shadow[player].last_change = at;
-        let style = style_of(cx);
-        let all = |this: &Self, state: i32| this.players_with_state(state, style).1;
         let pi = player as i32;
         if s == UNAVAILABLE || s == VACANT {
             Manager::unfocus_all(cx, pi);
@@ -1946,15 +2021,16 @@ impl LocalPlay {
             self.focus_character_for_player(cx, player);
         } else if s == SKIN {
             self.set_state(cx, 0, false);
-        } else if s == SOFT_LOCKED {
-            if all(self, SOFT_LOCKED) && self.are_teams_valid(cx, style) {
-                self.set_state(cx, 1, false);
-            }
-        } else if s == READY && all(self, READY) {
+        } else if s == READY && self.all_set(cx, READY) {
             self.set_state(cx, 2, false);
+        }
+        // (the fork's own: a player leaving goes on too, the others all locked in with enough bots)
+        if [SOFT_LOCKED, VACANT].contains(&s) && self.all_set(cx, SOFT_LOCKED) {
+            self.set_state(cx, 1, false);
         }
         self.refresh_character_selected_indicators(cx);
         self.refresh_interactive_state(cx);
+        self.show_bots(cx);
         self.update_appearance(cx);
     }
 
@@ -2005,10 +2081,9 @@ impl LocalPlay {
         }
     }
 
-    /// GetPlayersWithState @895 (Not Equal false): the count and Requirement Met
-    fn players_with_state(&self, s: i32, style: u8) -> (usize, bool) {
-        let count = self.shadow.iter().filter(|p| p.state == s).count();
-        (count, count == REQUIRED[usize::from(style).min(3)])
+    /// GetPlayersWithState @895 (Not Equal false): the count (Requirement Met is `missing`'s)
+    fn players_with_state(&self, s: i32) -> usize {
+        self.shadow.iter().filter(|p| p.state == s).count()
     }
 
     /// AreTeamsValid? @1061: the joined slots per team against the style's team size and team count. (the port's own)
@@ -2033,26 +2108,32 @@ impl LocalPlay {
     /// Update Appearance @27484: the validation warning (Update Validation Warning @31712: Conditional Visibility 4 /
     /// 2)
     fn update_appearance(&mut self, cx: &mut Cx<'_>) {
-        let style = style_of(cx);
-        let soft = self.players_with_state(SOFT_LOCKED, style);
-        let vacant = self.players_with_state(VACANT, style);
-        let (mut title, mut description, mut show) = ("", "", false);
-        if soft.1 && !self.are_teams_valid(cx, style) {
-            (title, description, show) =
-                ("TEAM MISMATCH", "Please ensure all players are on correct teams for the game mode.", true);
-        } else if soft.0 > 0 && soft.0 + vacant.0 == REQUIRED[usize::from(style).min(3)] && !soft.1 {
-            (title, description, show) = (
+        // Deviation: the fork's own words, which say what to add (the build's: "Please ensure the number of players fits
+        // the selected game mode or change your match settings.")
+        let l = &cx.prefs.local_play;
+        let missing = if self.all_in(SOFT_LOCKED) { self.missing(cx) } else { None };
+        let (title, description) = match missing {
+            Some(Missing::Players) => (
                 "NOT ENOUGH PLAYERS",
-                "Please ensure the number of players fits the selected game mode or change your match settings.",
-                true,
-            );
-        }
+                match l.team_style {
+                    0 => custom_text::LOCAL_PLAY_NEEDS_1V1,
+                    1 if l.many_teams() => custom_text::LOCAL_PLAY_NEEDS_MANY_TEAMS,
+                    1 => custom_text::LOCAL_PLAY_NEEDS_TEAMS,
+                    _ => custom_text::LOCAL_PLAY_NEEDS_FFA,
+                },
+            ),
+            Some(Missing::Teams) => {
+                ("TEAM MISMATCH", "Please ensure all players are on correct teams for the game mode.")
+            }
+            None => ("", ""),
+        };
+        let show = missing.is_some();
         let (t, d, w) = (find(cx, "validationTitle"), find(cx, "validationDescription"), find(cx, "validationWarning"));
         wd(cx, t).text = title.to_string();
         wd(cx, d).text = description.to_string();
         wd(cx, w).vis = if show { Vis::SelfHitTestInvisible } else { Vis::Hidden };
         // @16521-16714: every slot's ready card waits until all the style takes are ready
-        let waiting = !self.players_with_state(READY, style).1;
+        let waiting = !self.all_set(cx, READY);
         for i in 0..4 {
             let slot = Self::slot_w(cx, i);
             let r = cx.view.tree().find_in(slot, "UI_LP_Player_Ready");
@@ -2169,8 +2250,7 @@ impl LocalPlay {
     }
 
     fn exit_or_ask(&mut self, cx: &mut Cx<'_>) {
-        let style = style_of(cx);
-        if self.players_with_state(VACANT, style).0 + self.players_with_state(UNAVAILABLE, style).0 == 3 {
+        if self.players_with_state(VACANT) + self.players_with_state(UNAVAILABLE) == 3 {
             self.exit(cx);
             return;
         }
@@ -2328,6 +2408,7 @@ impl Controller for LocalPlay {
                     let old = self.shadow[p].team;
                     self.shadow[p].team = t;
                     self.keep_teams_of_two(cx, p, old, t);
+                    self.show_bots(cx);
                 }
             }
             L_SKIN => {
@@ -2419,7 +2500,16 @@ impl Controller for LocalPlay {
                     },
                 );
             }
-            L_BOTS_REFRESH => self.refresh_bots(cx),
+            L_BOTS_REFRESH => {
+                self.refresh_bots(cx);
+                // (the fork's own) the bot that was missing came with every player locked in: the first is back at the
+                // skin step, whose Ready goes on, so that more bots can still be added
+                let first = self.shadow.iter().position(|p| p.state == SOFT_LOCKED);
+                if let Some(first) = first.filter(|_| self.setup_state == 0 && self.all_set(cx, SOFT_LOCKED)) {
+                    Self::slot_do(cx, first, |p, cx| p.set_state(cx, SKIN, false));
+                }
+                self.update_appearance(cx);
+            }
             L_BEGIN_SAVE => {
                 self.begin_pending = false;
                 self.save_all_settings(cx);

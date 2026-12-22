@@ -97,9 +97,15 @@ fn epic_of(data: &Path, version: &str) -> EpicBackend {
     }
 }
 
-/// (the fork's own) The game signed in to Steam (`crate::steam`) and MVS_NO_STEAM_P2P not set (a test run's choice).
+/// (the fork's own) The player's Steam peer-to-peer switch (Settings > Online), as the last `backends_of` read it.
+static STEAM_P2P_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// (the fork's own) The game signed in to Steam (`crate::steam`), the player's switch on and MVS_NO_STEAM_P2P not set
+/// (a test run's choice).
 pub fn steam_p2p() -> bool {
-    std::env::var_os("MVS_NO_STEAM_P2P").is_none() && mvs_steam::get().is_some()
+    std::env::var_os("MVS_NO_STEAM_P2P").is_none()
+        && STEAM_P2P_ON.load(std::sync::atomic::Ordering::Relaxed)
+        && mvs_steam::get().is_some()
 }
 
 /// The online config as the service takes it: Epic's from `epic_of`; `loopback` keeps every listen and announce
@@ -129,7 +135,11 @@ pub fn backends_of(
         eprintln!("mvs: online: the relay's key is not pinned (no relayId in the online config, no id kept for it)");
     }
     let version = mvs_version::VERSION.to_owned();
-    let epic = c.eos.then(|| epic_of(data, &version));
+    // (the fork's own) Steam peer-to-peer takes Epic's lane on its own switch, whether or not Epic's is on
+    STEAM_P2P_ON.store(settings.online.steam_p2p != Some(false), std::sync::atomic::Ordering::Relaxed);
+    // (a player's saved Epic switch, which the launcher no longer shows, opens no lane without Epic's files)
+    let eos = c.eos && (dev || eos_files().is_some());
+    let epic = (eos || steam_p2p()).then(|| epic_of(data, &version));
     let key_file = data.join("relay.key");
     let direct =
         DirectOptions { key_file: key_file.clone(), product: PRODUCT.to_owned(), version: version.clone(), loopback };

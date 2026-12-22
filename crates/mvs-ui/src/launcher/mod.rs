@@ -264,6 +264,8 @@ pub enum Way {
     #[default]
     Relay,
     Epic,
+    /// (the fork's own) Steam peer-to-peer, in Epic's place.
+    Steam,
     Lan,
     /// A custom game with no connection: a local lobby, this PC's players and bots.
     Local,
@@ -331,6 +333,11 @@ pub struct OnlineSettingsView {
     pub relay_trust: bool,
     pub relay_now: Note,
     pub epic_now: Note,
+    /// (the fork's own) Steam peer-to-peer's switch, whether the Steam package is installed (the switch is greyed
+    /// out without it), and its line.
+    pub steam: bool,
+    pub steam_installed: bool,
+    pub steam_now: Note,
     pub lan_now: Note,
     pub direct_now: Note,
     /// The boxes' text is not an address / a port.
@@ -468,6 +475,8 @@ pub enum Action {
     /// The relay's, Epic's, LAN's and the direct links' switches clicked.
     ToggleRelay,
     ToggleEos,
+    /// (the fork's own) Steam peer-to-peer's switch clicked.
+    ToggleSteam,
     ToggleLan,
     ToggleDirect,
     /// (the port's own) Test connection, its Copy (the result as text to the clipboard), and the Advanced fold.

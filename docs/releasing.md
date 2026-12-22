@@ -51,7 +51,8 @@ small crate `mvs-version`, and every other crate stays at `0.0.0`, so setting it
    running, but a version tag cannot be moved or deleted on this repo, so a tag on a commit whose build then fails
    costs its version number. A suffix (`v0.2.0-test1`) makes a prerelease: a test tag. For one,
    `mvs-version`'s version must be `0.2.0-test1` exactly (step 1 and `self-check.json` are made for it), and the zips
-   are named by it. The updater never offers it.
+   are named by it. The updater never offers it. (A `-plus.N` release is a
+   prerelease to GitHub too, but the launcher and `MVSC Updater.exe` read its version and offer it.)
    A tag that already has a release, a draft included, is refused before anything runs: delete that release (and
    the tag, if it is to move) first.
 4. When `release.yml` has run, the release is a draft on the repo's Releases page: three zips (the Windows game, the
@@ -60,8 +61,8 @@ small crate `mvs-version`, and every other crate stays at `0.0.0`, so setting it
    the release's text with a picture its version chooses; a line `<!-- picture: festiversus -->` in the text picks
    one by name instead (the names are `NAMED` in `mvs-ui` `launcher/notes.rs`; GitHub's page does not show the line).
 
-The game's updater offers only the newest published release that is not a prerelease, so players never see a draft
-or a prerelease.
+The launcher and `MVSC Updater.exe` offer the newest published `x.y.z` or `x.y.z-plus.N` release, by its version, so
+players never see a draft or a test tag.
 
 The release needs two secrets, set in the repo's Settings, then "Secrets and variables", then "Actions". Either one
 missing stops the release, by name.

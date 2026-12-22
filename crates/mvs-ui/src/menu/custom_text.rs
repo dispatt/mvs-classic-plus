@@ -794,6 +794,11 @@ pub fn stage_number(at: usize, of: usize) -> (String, String) {
 pub fn rules_line(parts: &[String]) -> String {
     parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" \u{00B7} ")
 }
+/// (the fork's own) Local Play's warning when every player that joined is locked in and the match needs more, by style.
+pub const LOCAL_PLAY_NEEDS_1V1: &str = "Add a bot, or have a second player join.";
+pub const LOCAL_PLAY_NEEDS_TEAMS: &str = "Add at least one bot, or have four players join.";
+pub const LOCAL_PLAY_NEEDS_MANY_TEAMS: &str = "Every team needs at least one player or bot.";
+pub const LOCAL_PLAY_NEEDS_FFA: &str = "Add bots to make three or more, or have four players join.";
 pub const RULES_1V1: &str = "1 vs 1";
 pub const RULES_2V2: &str = "2 vs 2";
 pub const RULES_FFA: &str = "Free for all";

@@ -1427,7 +1427,7 @@ fn every_playable_map_can_be_the_only_map_of_a_big_match() {
             for map in maps {
                 r.set_maps(std::slice::from_ref(map));
                 assert_eq!(r.match_maps(&|m, s| map_plays(b, m, s)), std::slice::from_ref(map));
-                assert!(local_map_plays(b, &lp, map), "{map} {style:?} {i}");
+                assert!(local_map_plays(b, &lp, 4, map), "{map} {style:?} {i}");
             }
         }
     }

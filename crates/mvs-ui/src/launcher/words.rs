@@ -194,6 +194,15 @@ pub const RELAY_PLACEHOLDER: &str = "Server address, for example relay.example.o
 pub const EOS_LABEL: &str = "Epic Online Services";
 pub const EOS_DESC: &str = "Use Epic Online Services for custom games and party invites, and for matchmaking when no \
                             relay server is available.";
+/// (the fork's own) Steam peer-to-peer's switch, in Epic's place.
+pub const STEAM_LABEL: &str = "Steam peer-to-peer";
+pub const STEAM_DESC: &str = "Play custom games and send invites to your Steam friends straight over Steam, with no \
+                              relay or port forwarding. Steam must be open.";
+pub const STEAM_MISSING: &str = "Install the Steam package from the Mods page to use this.";
+pub const STEAM_OFF: &str = "Disabled.";
+pub const STEAM_SIGNED_IN: &str = "Connected to Steam.";
+pub const STEAM_ON_SAVED: &str = "Steam peer-to-peer enabled";
+pub const STEAM_OFF_SAVED: &str = "Steam peer-to-peer disabled";
 pub const LAN_LABEL: &str = "Local network (LAN)";
 pub const LAN_DESC: &str = "Host and join custom games with players on the same local network. The first time you \
                             host, Windows may ask you to allow MVS Classic + through its firewall.";
@@ -503,6 +512,7 @@ pub fn way(w: Way) -> (&'static str, &'static str) {
     match w {
         Way::Relay => ("Relay server", ""),
         Way::Epic => ("Epic Online Services", ""),
+        Way::Steam => ("Steam peer-to-peer", ""),
         Way::Lan => ("Local network", ""),
         Way::Local => ("Local lobby", "this PC and bots only"),
         Way::SigningIn => ("Signing in…", ""),
@@ -758,7 +768,7 @@ pub const MODE_MODDED: &str = "Classic +";
 pub const MODDED_DETAIL: &str = "Your mods are now enabled in-game";
 /// (the fork's own) A built-in mod's tag in the place of its switch, in Modded and in Standard.
 pub const BUILT_IN: &str = "Built in";
-pub const NOT_IN_STANDARD: &str = "Off in Standard";
+pub const NOT_IN_STANDARD: &str = "Off in Classic";
 /// (the fork's own) The question before a rebuild from the more menu.
 pub const REBUILD_TITLE: &str = "Rebuild the game?";
 pub const REBUILD_ASK: &str = "MVS Classic + builds the game again from your Open Beta. This takes several minutes, and PLAY waits until it is done.";
@@ -784,21 +794,21 @@ pub const KIND_FEATURES: &str = "Feature packs";
 pub const KIND_LOOKS: &str = "Look and sound";
 pub const KIND_CHARACTER: &str = "Character";
 pub const KIND_FEATURE: &str = "Feature pack";
-pub const CHARACTER_LINE: &str = "Character, Modded only";
-pub const FEATURE_LINE: &str = "Feature pack, Modded only";
+pub const CHARACTER_LINE: &str = "Character, Classic + only";
+pub const FEATURE_LINE: &str = "Feature pack, Classic + only";
 // The picked mod's panel.
 pub const FEATURE_ABOUT: &str = "Adds something new to the game, such as a mode, a rule or a menu.";
 pub const LOOK_ABOUT: &str = "Changes how a fighter, a stage or a sound looks or sounds in your own game.";
 pub const WORKS_IN: &str = "Works in";
-pub const WORKS_MODDED_NOW: &str = "Modded for now";
+pub const WORKS_MODDED_NOW: &str = "Classic + for now";
 pub const MOD_ONLINE: &str = "Online";
 pub const ONLINE_SAME: &str = "Everyone in the match needs the same version";
 pub const ONLINE_ALONE: &str = "Only you see and hear it";
 pub const MOD_SWITCH: &str = "Switch";
-pub const SWITCH_BUILT_IN: &str = "Always on in Modded for now: it is built into the game";
+pub const SWITCH_BUILT_IN: &str = "Always on in Classic + for now: it is built into the game";
 /// (the fork's own) A package's switch, in its panel.
 pub const SWITCH_PACKAGE: &str =
-    "Turn it off to play the modded game without it. Players online need the same characters on to meet you.";
+    "Turn it off to play Classic + without it. Players online need the same characters on to meet you.";
 pub const MOD_CHANGES: &str = "Changes";
 pub const MOD_SIZE: &str = "Size";
 pub const MOD_ORDER: &str = "Order";
@@ -820,8 +830,8 @@ pub fn mod_removed(name: &str, folder: &str) -> String {
 pub fn mod_not_removed(name: &str, e: &str) -> String {
     format!("{name} could not be removed: {e}")
 }
-pub const NO_CHARACTERS: &str = "No added characters in the modded game yet.";
-pub const NO_FEATURE_PACKS: &str = "No feature packs in the modded game yet.";
+pub const NO_CHARACTERS: &str = "No added characters in Classic + yet.";
+pub const NO_FEATURE_PACKS: &str = "No feature packs in Classic + yet.";
 /// A character's name from its key ("jason": Jason).
 pub fn character_name(key: &str) -> String {
     let mut c = key.chars();
@@ -832,15 +842,15 @@ pub fn character_name(key: &str) -> String {
 pub const MODS: &str = "Mods";
 pub const OPEN_MODS_FOLDER: &str = "Open mods folder";
 pub const ADD_MOD: &str = "Add mod\u{2026}";
-pub const PICK_MOD: &str = "Select a mod (.pak or .zip)";
+pub const PICK_MOD: &str = "Select a mod (.pak, .zip or .mvs)";
 pub const PICK_MOD_TYPES: &str = "Mods (.pak, .zip, .mvs)";
 pub const MODS_WHAT: &str = "A look or sound mod is a .pak file made for the 2022-2023 Open Beta by its players. It changes how a fighter, a stage or a sound looks or sounds in your game.";
 pub const MODS_WORKS: &str = "Looks and sound work: models, textures, recolours, stages, voices and music. Moves, stats and stage collision always stay as the beta had them, so a match plays the same for everyone.";
 pub const MODS_HOW: &str = "Three ways to add one";
 pub const MODS_WAYS: [&str; 3] = [
     "Open mods folder and put the mod's .pak file in it.",
-    "Add mod\u{2026} and choose a .pak, or a .zip as mod sites ship them.",
-    "Drag a .pak or .zip onto this window.",
+    "Add mod\u{2026} and choose a .pak, a .zip as mod sites ship them, or a character's .mvs.",
+    "Drag a .pak, .zip or .mvs onto this window.",
 ];
 pub const MODS_SIG: &str = "A .sig file that comes with a mod is not needed: MVS Classic + does not read it.";
 pub const MODS_TEAM_COLOURS: &str = "Team colours cover a model mod's own colours: turn off \u{201c}Characters use team colors\u{201d} in the game's Interface settings to see them.";
@@ -934,7 +944,7 @@ pub fn not_a_mod(file: &str) -> String {
 }
 /// (the fork's own) A package (`.mvs`) added, removed, or one that could not be.
 pub fn package_added(name: &str, version: &str) -> String {
-    format!("Added {name} ({version}). Play builds it into the modded game first.")
+    format!("Added {name} ({version}). Play builds it into Classic + first.")
 }
 pub fn package_removed(name: &str) -> String {
     format!("{name} was removed. Your .mvs file was not touched.")
@@ -1097,8 +1107,8 @@ pub const TEST_WAIT: &str = "Checking your connection…";
 pub const TEST_WAIT_HELP: &str = "Checking which games you can join with your current settings.";
 pub fn play_scope(route: Way, queue: bool) -> &'static str {
     match route {
-        Way::Relay | Way::Epic if queue => "Find matches online",
-        Way::Relay | Way::Epic => "Play with friends online",
+        Way::Relay | Way::Epic | Way::Steam if queue => "Find matches online",
+        Way::Relay | Way::Epic | Way::Steam => "Play with friends online",
         Way::Lan => "Same network only",
         Way::Local => "This PC only",
         Way::SigningIn => "Signing in…",
@@ -1112,6 +1122,8 @@ pub const ABOUT_BODY: &str = "MVS Classic is a free fan project that brings back
 pub fn play_success(route: Way) -> &'static str {
     if route == Way::Epic {
         "Epic is available for custom games and matchmaking."
+    } else if route == Way::Steam {
+        "Steam is available for custom games and matchmaking."
     } else {
         "The game server is available for custom games and matchmaking."
     }
@@ -1126,7 +1138,7 @@ pub fn route_detail(route: Way) -> &'static str {
         Way::Off => "Game server and Epic are off",
         Way::SignedOut => "No online connection",
         Way::RelayVersion => "Different game version",
-        Way::Relay | Way::Epic => way(route).0,
+        Way::Relay | Way::Epic | Way::Steam => way(route).0,
     }
 }
 pub const COMMUNITY: &str = "MVS Classic community server";

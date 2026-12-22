@@ -195,6 +195,10 @@ pub struct OnlineSetting {
     pub lan: Option<Option<u16>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direct: Option<bool>,
+    /// (the fork's own) Steam peer-to-peer's switch: Some(false) off; None on (it runs only with the Steam package
+    /// installed). The player's alone: online.json has no such field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_p2p: Option<bool>,
     pub known_relays: Vec<KnownRelay>,
 }
 
@@ -345,6 +349,7 @@ pub fn online_setting_of(v: &Value, file: &OnlineConfig) -> OnlineSetting {
     }
     // (only an off switch is kept: on is the field left out)
     out.relay_on = o.get("relay_on").and_then(Value::as_bool).filter(|on| !on);
+    out.steam_p2p = o.get("steam_p2p").and_then(Value::as_bool).filter(|on| !on);
     // (one entry an address: a later one's id replaces an earlier's, in the earlier's place)
     if let Some(list) = o.get("known_relays").and_then(Value::as_array) {
         for k in list.iter().filter_map(known_relay_of) {
@@ -562,6 +567,9 @@ mod tests {
         assert_eq!(online_setting_of(&v, &file), s);
         // (on is the field left out)
         assert_eq!(online_setting_of(&json!({ "relay_on": true }), &file).relay_on, None);
+        // (Steam peer-to-peer: only an off switch is kept)
+        assert_eq!(online_setting_of(&json!({ "steam_p2p": false }), &file).steam_p2p, Some(false));
+        assert_eq!(online_setting_of(&json!({ "steam_p2p": true }), &file).steam_p2p, None);
         s.relay_on = None;
         assert_eq!(effective_online(&file, &s).relay.as_deref(), Some("mine.example:9000"));
         // the release's relay off, then on: its id and region again

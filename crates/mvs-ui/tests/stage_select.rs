@@ -551,3 +551,37 @@ fn a_kept_rave_pick_shows_its_cell_unfound() {
     assert_eq!(kept_time(&m, &stages[0]), TimePick::Default);
     assert_eq!(shown_times(&mut m), 5, "off the kept Rave, unfound, the cell hides");
 }
+
+/// Match Options' Join Lobby card: on while online play runs (`can_join`), opening the custom games list; off without.
+#[test]
+fn the_join_lobby_card_opens_the_custom_games_list() {
+    for can_join in [true, false] {
+        let Some(env) = env() else { return };
+        let mut m = menu(env);
+        m.screen.view.session.online.can_join = can_join;
+        let mo = m
+            .screen
+            .with_cx(&mut m.env.run(), |cx| show_modal_generic(cx, true, "WBP_MatchOptions", "matchoptions", ""))
+            .expect("match options are shown");
+        m.frames(60, &[]);
+        let card = m.screen.view.tree().find_in(mo, "WBP_GameModeCard_Join");
+        let on = m.screen.with_cx(&mut m.env.run(), |cx| cx.visit::<GameModeCard, _>(card, |c, _| c.is_enabled));
+        assert_eq!(on, Some(can_join));
+        if !can_join {
+            continue;
+        }
+        let e = CardSelected {
+            card,
+            mode: 0,
+            mode_override: "JoinLobby".into(),
+            is_toggle: false,
+            selected: true,
+            enabled: true,
+        };
+        m.screen.with_cx(&mut m.env.run(), |cx| {
+            cx.visit::<GameModeCard, _>(card, |c, cx| cx.emit(c, |c| &c.on_selected_card, &e));
+        });
+        m.frames(30, &[]);
+        assert!(m.screen.view.manager.get_modal("customGames").is_some(), "the custom games list opens");
+    }
+}

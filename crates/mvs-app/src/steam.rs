@@ -118,7 +118,9 @@ pub fn online(view: &mut OnlineView) {
     let p2p = crate::online::glue::steam_p2p();
     LOCAL.with(|l| {
         let mut l = l.borrow_mut();
-        if l.published.as_deref() != Some(view.me.as_str()) {
+        // (a Steam id, the Steam lane signed in first, is no relay id: friends would invite it over the relay)
+        let relay_me = mvs_net::backend::steam::steam_id(&view.me).is_none();
+        if relay_me && l.published.as_deref() != Some(view.me.as_str()) {
             s.set_presence(mvs_steam::KEY_RELAY_ID, &view.me);
             l.published = Some(view.me.clone());
         }

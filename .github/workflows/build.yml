@@ -57,7 +57,7 @@ jobs:
       attestations: write
     env:
       # The update feed the game and launcher check, built in as text (tools/linux-build.sh passes it on).
-      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases?per_page=30
     steps:
       # The runner has 14 GB of disk for the container image (about 4 GB) and the build: remove preinstalled
       # toolchains this job never uses, for room to spare.
@@ -253,8 +253,8 @@ jobs:
       # The C runtime linked into each program, as mvs-dist builds them, so a player needs no Visual C++
       # Redistributable. Every cross step below shares it: a change of flags makes Cargo rebuild everything.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
-      # The update feed the game and launcher check, built in as text: this repo's latest release.
-      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+      # The update feed the game and launcher check, built in as text: this repo's list of releases.
+      MVS_UPDATE_FEED: https://api.github.com/repos/${{ github.repository }}/releases?per_page=30
     steps:
       # The whole history, for tools/ci-mtimes.sh (see test.yml's test job).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -360,7 +360,7 @@ jobs:
       - name: Build the game and launcher
         id: game
         run: >-
-          tools/windows-cross.sh build --release --locked -p mvs-app --bin mvs --bin mvs-launcher
+          tools/windows-cross.sh build --release --locked -p mvs-app --bin mvs --bin mvs-launcher --bin mvs-updater
           --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/game.json"
       - name: Build the relay
         id: relay
@@ -375,20 +375,21 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
           dir=target/xwin/x86_64-pc-windows-msvc/release
-          for p in mvs mvs-launcher mvs-relay; do
+          for p in mvs mvs-launcher mvs-updater mvs-relay; do
             [ -f "$dir/$p.exe" ] || fail "$dir/$p.exe was not built"
             [ "$(head -c 2 "$dir/$p.exe")" = MZ ] || fail "$dir/$p.exe is not a Windows program"
           done
           for p in mvs mvs-launcher; do
             grep -a -q -F "$MVS_UPDATE_FEED" "$dir/$p.exe" || fail "$dir/$p.exe was not built with the feed $MVS_UPDATE_FEED"
           done
-          sha256sum "$dir/mvs.exe" "$dir/mvs-launcher.exe" "$dir/mvs-relay.exe"
+          sha256sum "$dir/mvs.exe" "$dir/mvs-launcher.exe" "$dir/mvs-updater.exe" "$dir/mvs-relay.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mvs-classic-${{ steps.names.outputs.short }}-windows
           path: |
             target/xwin/x86_64-pc-windows-msvc/release/mvs.exe
             target/xwin/x86_64-pc-windows-msvc/release/mvs-launcher.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-updater.exe
             target/xwin/x86_64-pc-windows-msvc/release/mvs-relay.exe
           if-no-files-found: error
       # On pushes to the default branch only (see the linux job).
@@ -399,6 +400,7 @@ jobs:
           subject-path: |
             target/xwin/x86_64-pc-windows-msvc/release/mvs.exe
             target/xwin/x86_64-pc-windows-msvc/release/mvs-launcher.exe
+            target/xwin/x86_64-pc-windows-msvc/release/mvs-updater.exe
             target/xwin/x86_64-pc-windows-msvc/release/mvs-relay.exe
 
       # Saved when all three builds succeeded (see test.yml's test job).

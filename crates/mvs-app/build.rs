@@ -1,4 +1,4 @@
-//! The `mvs` and `mvs-launcher` exes' Windows resources: each its own icon and its version information, written as a `.res` file the MSVC
+//! The `mvs`, `mvs-launcher` and `mvs-updater` exes' Windows resources: each its own icon and its version information, written as a `.res` file the MSVC
 //! linker takes (no resource compiler needed); another target's build gets none, with a warning.
 
 use std::path::PathBuf;
@@ -6,10 +6,11 @@ use std::path::PathBuf;
 /// The product's name in the exe's version information.
 const PRODUCT: &str = "MVS Classic";
 /// Each program: its Cargo name, its icon file, its description (what Explorer and Task Manager name it) and its
-/// file name in a release (mvs_release GAME_EXE, LAUNCHER_EXE).
-const PROGRAMS: [(&str, &str, &str, &str); 2] = [
+/// file name in a release (mvs_release GAME_EXE, LAUNCHER_EXE, UPDATER_EXE).
+const PROGRAMS: [(&str, &str, &str, &str); 3] = [
     ("mvs", "res/icon.ico", "MVS Classic", "MVS Classic.exe"),
     ("mvs-launcher", "res/launcher.ico", "MVSC Launcher", "MVSC Launcher.exe"),
+    (UPDATER, "res/launcher.ico", "MVSC Updater", "MVSC Updater.exe"),
 ];
 
 /// The exes' manifest: the process heap is the segment heap (Windows 10 2004 on), which gives freed pages back to the
@@ -23,6 +24,23 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
   </application>
 </assembly>
 "#;
+
+/// The updater's Cargo name.
+const UPDATER: &str = "mvs-updater";
+/// In the updater's manifest alone: Windows' common controls 6, which hold the task dialogs its pages are.
+const COMMON_CONTROLS: &str = r#"  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#;
 
 /// The resource types and the ids used.
 const RT_ICON: u16 = 3;
@@ -118,7 +136,9 @@ fn main() {
         entry(&mut res, 0, 0, 0, &[]);
         icons(&mut res, &ico);
         entry(&mut res, RT_VERSION, 1, 0x0030, &version_info(bin, description, file, version, parts));
-        entry(&mut res, RT_MANIFEST, 1, 0x0030, MANIFEST.as_bytes());
+        let manifest =
+            if bin == UPDATER { MANIFEST.replace("</assembly>", COMMON_CONTROLS) } else { MANIFEST.to_owned() };
+        entry(&mut res, RT_MANIFEST, 1, 0x0030, manifest.as_bytes());
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(format!("{bin}.res"));
         std::fs::write(&out, &res).expect("the .res file writes");
         println!("cargo:rustc-link-arg-bin={bin}={}", out.display());

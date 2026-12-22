@@ -304,7 +304,7 @@ jobs:
         run: |
           a="$RUNNER_TEMP/artifacts"
           "$a/mvs-dist/mvs-dist" build --version "$version" \
-            --feed "https://api.github.com/repos/$REPO/releases/latest" $MVS_DIST_EOS \
+            --feed "https://api.github.com/repos/$REPO/releases?per_page=30" $MVS_DIST_EOS \
             --programs "$a/windows" --game-linux "$RUNNER_TEMP/linux-release" --relay-linux "$a/relay-linux/mvs-relay" \
             --self-check self-check.json --out dist 2>&1 | tee "$RUNNER_TEMP/dist.log"
           {
@@ -327,8 +327,11 @@ jobs:
           for f in "${zips[@]}"; do
             sha256sum -b "$f" > "$f.sha256"
           done
-          sha256sum -b "${zips[@]}" > SHA256SUMS
+          # (the fork's own) the updater alone too, for a folder whose release came without one
+          cp "$RUNNER_TEMP/artifacts/windows/mvs-updater.exe" MVSC-Updater.exe
+          sha256sum -b "${zips[@]}" MVSC-Updater.exe > SHA256SUMS
           cat SHA256SUMS
+          sha256sum -c SHA256SUMS
           sha256sum -c ./*.sha256   # each zip verifies before it is published
 
       # The release's text: where it came from, what each zip is, and how to check them.
@@ -347,6 +350,7 @@ jobs:
             echo "- \`MVS-Classic-$version.zip\`: the game for Windows, with its launcher."
             echo "- \`MVS-Classic-$version-linux.zip\`: the game for Linux (a Steam Deck included), with its launcher."
             echo "- \`MVS-Classic-Relay-$version.zip\`: the relay, for Windows (\`mvs-relay.exe\`) and Linux servers (\`mvs-relay\`)."
+            echo "- \`MVSC-Updater.exe\`: updates a Windows copy to the newest release and keeps the player's data (also in the zip)."
             echo "- \`*.sha256\`, \`SHA256SUMS\`: checksums."
             echo
             # (the fork's own) A private repo's release is not attested: GitHub attests a personal account's public
@@ -385,6 +389,7 @@ jobs:
           name: release-files
           path: |
             dist/*.zip
+            dist/MVSC-Updater.exe
             dist/*.sha256
             dist/SHA256SUMS
             dist/notes.md
@@ -422,7 +427,9 @@ jobs:
         # (the fork's own) Not while the repo is private (see Notes).
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/MVSC-Updater.exe
 
       # A draft, and left one: publishing is by hand. The game's updater reads only published releases, so it never
       # sees this one until then. The release is made for the tag that started this run.
@@ -438,6 +445,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.zip
+            dist/MVSC-Updater.exe
             dist/*.sha256
             dist/SHA256SUMS
 

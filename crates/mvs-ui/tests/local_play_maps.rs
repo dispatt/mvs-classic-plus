@@ -11,7 +11,10 @@ use mvs_ui::element::ElementList;
 use mvs_ui::menu::controller::{Cx, MenuRun};
 use mvs_ui::menu::input::Pointer;
 use mvs_ui::menu::screens::stage_select::StageSelect;
-use mvs_ui::menu::widgets::local_play::{CHARACTER, CONFIRM_READY, MatchSetupPlayer, READY};
+use mvs_ui::menu::widgets::local_play::{
+    CHARACTER, CONFIRM_READY, COSMETICS, LocalPlay, MatchSetupPlayer, READY, SKIN, SOFT_LOCKED, VACANT,
+};
+use mvs_ui::menu::widgets::local_play_bots::B_ADD;
 use mvs_ui::menu::widgets::modals::show_modal_generic;
 use mvs_ui::menu::{MenuInput, MenuScreen, MenuView, NoSound};
 use mvs_ui::slate::WidgetId;
@@ -145,6 +148,93 @@ impl Menu {
     fn started(&self) -> bool {
         self.screen.view.session.started.is_some()
     }
+}
+
+impl Menu {
+    fn set(&mut self, i: usize, s: i32) {
+        self.slot(i, move |p, cx| p.set_state(cx, s, false));
+        self.frames(20, &[]);
+    }
+
+    /// Adds a bot as its row's fighter picker does.
+    fn add_bot(&mut self) {
+        let lp = self.screen.view.manager.get_modal("localPlay").expect("Local Play is shown");
+        let bot = (self.screen.view.roster().iter().find_map(|r| r.fighter.clone()).expect("a fighter"), String::new());
+        self.screen.with_cx(&mut self.env.run(), |cx| {
+            cx.visit::<LocalPlay, _>(lp, |l, cx| {
+                use mvs_ui::menu::controller::Controller;
+                l.handle(cx, B_ADD, &bot);
+            })
+        });
+        self.frames(20, &[]);
+    }
+
+    /// The warning over the slots: its text ('' hidden).
+    fn warning(&self) -> String {
+        let lp = self.screen.view.manager.get_modal("localPlay").expect("Local Play is shown");
+        let t = self.screen.view.tree();
+        if t.widget(t.find_in(lp, "validationWarning")).vis == mvs_ui::slate::Vis::Hidden {
+            return String::new();
+        }
+        t.widget(t.find_in(lp, "validationDescription")).text.clone()
+    }
+}
+
+/// One player starts every style with bots: the warning says what to add while too few are in, the bot that was
+/// missing takes the player back to the skin step (more can be added), and its Ready goes on to the match.
+#[test]
+fn one_player_starts_with_bots() {
+    // (style, teams, bots needed)
+    for (style, teams, need) in [(0, 2, 1), (1, 2, 1), (1, 3, 2), (1, 4, 3), (2, 2, 2)] {
+        let Some(mut env) = env() else { return };
+        env.prefs.local_play.teams = teams;
+        let mut m = local_play_in(env, style, 1);
+        m.set(0, SOFT_LOCKED);
+        for _ in 0..need {
+            assert_eq!(m.state(0), SOFT_LOCKED, "style {style} of {teams}: waits");
+            assert!(m.warning().contains("bot"), "style {style} of {teams}: {:?}", m.warning());
+            m.add_bot();
+        }
+        assert_eq!((m.state(0), m.warning().as_str()), (SKIN, ""), "style {style} of {teams}: enough");
+        m.set(0, SOFT_LOCKED);
+        assert_eq!(m.state(0), COSMETICS, "style {style} of {teams}: goes on");
+        ready_n(&mut m, 1);
+        m.key("SpaceBar");
+        let start = m.start_button();
+        m.click(start);
+        m.frames(120, &[]);
+        let lobby = &m.screen.view.session.started.as_ref().expect("the match begins").lobby;
+        let teams_of: Vec<u8> = lobby.setup.players.iter().map(|p| p.team.expect("a team")).collect();
+        assert_eq!(teams_of, (0..=need).collect::<Vec<u8>>(), "a team each");
+        assert_eq!(lobby.setup.players.iter().filter(|p| !p.bot).count(), 1);
+    }
+}
+
+/// With a bot in, a second player that joins is waited for, and one that leaves is not.
+#[test]
+fn a_player_that_joins_is_waited_for() {
+    let Some(env) = env() else { return };
+    let mut m = local_play_in(env, 1, 1);
+    m.add_bot();
+    m.set(1, CHARACTER);
+    m.set(0, SOFT_LOCKED);
+    assert_eq!((m.state(0), m.warning().as_str()), (SOFT_LOCKED, ""), "player 2 still picks");
+    m.set(1, VACANT);
+    assert_eq!(m.state(0), COSMETICS, "player 2 left: goes on");
+    m.set(1, CHARACTER);
+    assert_eq!(m.state(0), SOFT_LOCKED, "player 2 joined late: back to the fighters");
+}
+
+/// Without bots the build's rule stays: Teams waits for four.
+#[test]
+fn teams_without_bots_waits_for_four() {
+    let Some(env) = env() else { return };
+    let mut m = local_play_in(env, 1, 3);
+    for i in 0..3 {
+        m.set(i, SOFT_LOCKED);
+    }
+    assert_eq!(m.state(0), SOFT_LOCKED);
+    assert!(m.warning().contains("four players"), "{:?}", m.warning());
 }
 
 /// Local Play up in its 1 vs 1 style, its two slots joined with a fighter each.

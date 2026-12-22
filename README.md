@@ -49,7 +49,11 @@ You need Windows 10/11 64-bit (Linux is experimental), MultiVersus in your Steam
    ```
 
 3. Run `MVSC Launcher.exe`, point it at the `depot_1818751` folder and let it build the game (once).
-4. Press **Play**. The launcher offers updates by itself.
+4. Press **Play**.
+
+**To update**, press **UPDATE** when the launcher shows it: it closes, updates and opens again. You can also close the
+launcher and run `MVSC Updater.exe`. Your settings, replays, mods and packages are kept. If your folder has no
+updater (0.4.0-plus.1 and older), download `MVSC-Updater.exe` from the release and put it beside the launcher.
 
 ## Online
 

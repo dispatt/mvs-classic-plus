@@ -185,10 +185,14 @@ pub struct TooltipTarget {
     is_open: bool,
     tip: Option<WidgetId>,
     modal_bound: bool,
+    /// Frames the wanted tip has waited for its anchor's first paint.
+    waited: u32,
 }
 
 const H_MODAL_SHOWN: u32 = 1;
 const R_AFTER_DELAY: u32 = 1;
+/// The most frames a tip waits for its anchor's first paint.
+const MAX_WAIT: u32 = 30;
 
 impl TooltipTarget {
     pub fn make(cx: &mut Cx<'_>) -> Box<dyn Controller> {
@@ -202,6 +206,7 @@ impl TooltipTarget {
             is_open: false,
             tip: None,
             modal_bound: false,
+            waited: 0,
         })
     }
 
@@ -219,6 +224,7 @@ impl TooltipTarget {
             return;
         }
         self.should_show = show;
+        self.waited = 0;
         if !show {
             return self.close_tooltip(cx);
         }
@@ -231,6 +237,14 @@ impl TooltipTarget {
 
     fn after_delay(&mut self, cx: &mut Cx<'_>) {
         if self.should_show {
+            // (the port's own) A target focused as its screen opens is not laid out yet, and its tip would sit in the
+            // viewport's corner: it waits for the first paint.
+            let a = find(cx, "TooltipAnchor");
+            if self.waited < MAX_WAIT && self.params.show && cx.view.tree().painted(a).is_none() {
+                self.waited += 1;
+                cx.view.delay(0.0, Handler { owner: cx.w, id: R_AFTER_DELAY });
+                return;
+            }
             self.open_tooltip(cx);
         } else {
             self.close_tooltip(cx);

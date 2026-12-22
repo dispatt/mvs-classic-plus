@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use mvs_release::{
-    BUILT_GAME_EXE, BUILT_LAUNCHER_EXE, EOS_CREDENTIALS, EOS_DLL, EOS_SO, GAME_EXE, LAUNCHER_EXE, LICENSE,
-    LICENSES_DIR, LINUX_GAME_EXE, LINUX_LAUNCHER_EXE, ONLINE_JSON, RELEASE_FILES, SELF_CHECK_JSON, SelfCheckRef,
-    game_zip_name_linux, in_game, parse_release_version,
+    BUILT_GAME_EXE, BUILT_LAUNCHER_EXE, BUILT_UPDATER_EXE, EOS_CREDENTIALS, EOS_DLL, EOS_SO, GAME_EXE, LAUNCHER_EXE,
+    LICENSE, LICENSES_DIR, LINUX_GAME_EXE, LINUX_LAUNCHER_EXE, ONLINE_JSON, RELEASE_FILES, SELF_CHECK_JSON,
+    SelfCheckRef, UPDATER_EXE, game_zip_name_linux, in_game, parse_release_version,
 };
 use sha2::{Digest, Sha256};
 
@@ -54,7 +54,8 @@ pub struct Options {
     pub game_linux: Option<PathBuf>,
     /// Skip the cargo builds and pack the last ones (a re-pack of the same version).
     pub no_build: bool,
-    /// Skip the cargo builds and pack the programs in this folder (`mvs.exe`, `mvs-launcher.exe`, `mvs-relay.exe`):
+    /// Skip the cargo builds and pack the programs in this folder (`mvs.exe`, `mvs-launcher.exe`, `mvs-updater.exe`,
+    /// `mvs-relay.exe`):
     /// the release workflow's (`release.yml`), downloaded from the build workflow's run.
     pub programs: Option<PathBuf>,
     /// The store the self check's match runs on (None: the one the built exe finds, its data root's).
@@ -464,6 +465,7 @@ struct Stamp {
     exe: String,
     #[serde(default)]
     launcher: String,
+    updater: String,
     relay: String,
 }
 
@@ -597,12 +599,12 @@ fn with_list(mut files: Vec<File>) -> Vec<File> {
     files
 }
 
-/// The files of the game's zips, in order: the Windows zip's from its two programs (`windows`: the game's, the
-/// launcher's), and with `linux`, the Linux zip's from that folder's platform files. Everything else both take alike
+/// The files of the game's zips, in order: the Windows zip's from its programs (`windows`: the game's, the
+/// launcher's, the updater's), and with `linux`, the Linux zip's from that folder's platform files. Everything else both take alike
 /// from `shared` and `eos`, each its own platform's EOS library.
 fn game_files(
     shared: &Shared,
-    windows: [Vec<u8>; 2],
+    windows: [Vec<u8>; 3],
     eos: Option<&EosBytes>,
     linux: Option<LinuxFolder>,
 ) -> Result<(Vec<File>, Option<Vec<File>>), String> {
@@ -620,8 +622,12 @@ fn game_files(
             (in_game(SELF_CHECK_JSON), shared.check.clone(), false),
         ]
     };
-    let [exe, launcher] = windows;
-    let mut files = vec![(in_game(GAME_EXE), exe, false), (LAUNCHER_EXE.to_owned(), launcher, false)];
+    let [exe, launcher, updater] = windows;
+    let mut files = vec![
+        (in_game(GAME_EXE), exe, false),
+        (LAUNCHER_EXE.to_owned(), launcher, false),
+        (UPDATER_EXE.to_owned(), updater, false),
+    ];
     files.extend(common());
     if let Some(e) = eos {
         files.push((in_game(EOS_DLL), e.dll.clone(), false));
@@ -793,11 +799,13 @@ pub fn run(o: &Options) -> Result<(), String> {
         .unwrap_or_else(|| built_dir(host, &o.repo, std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from)));
     let (exe, launcher_exe, relay_exe) =
         (built.join(BUILT_GAME_EXE), built.join(BUILT_LAUNCHER_EXE), built.join("mvs-relay.exe"));
+    let updater_exe = built.join(BUILT_UPDATER_EXE);
     let stamp = Stamp {
         version: o.version.clone(),
         feed: o.feed.clone(),
         exe: String::new(),
         launcher: String::new(),
+        updater: String::new(),
         relay: String::new(),
     };
     let stamp_file = built.join(STAMP);
@@ -827,19 +835,21 @@ pub fn run(o: &Options) -> Result<(), String> {
         }
         if had.exe != sha256_hex(&read(&exe)?)
             || had.launcher != sha256_hex(&read(&launcher_exe)?)
+            || had.updater != sha256_hex(&read(&updater_exe)?)
             || had.relay != sha256_hex(&read(&relay_exe)?)
         {
-            return Err("dist: --no-build: mvs.exe, mvs-launcher.exe or mvs-relay.exe was built again since mvs-dist \
+            return Err("dist: --no-build: mvs.exe, mvs-launcher.exe, mvs-updater.exe or mvs-relay.exe was built again since mvs-dist \
                         built them"
                 .to_owned());
         }
     } else {
         let _ = std::fs::remove_file(&stamp_file);
-        cargo_build(o, host, "mvs-app", &["mvs", "mvs-launcher"])?;
+        cargo_build(o, host, "mvs-app", &["mvs", "mvs-launcher", "mvs-updater"])?;
         cargo_build(o, host, "mvs-relay-server", &["mvs-relay"])?;
         let stamp = Stamp {
             exe: sha256_hex(&read(&exe)?),
             launcher: sha256_hex(&read(&launcher_exe)?),
+            updater: sha256_hex(&read(&updater_exe)?),
             relay: sha256_hex(&read(&relay_exe)?),
             ..stamp
         };
@@ -858,6 +868,7 @@ pub fn run(o: &Options) -> Result<(), String> {
         let runner = Runner::for_host(host, &o.out)?;
         check_version(&runner, &exe, &format!("mvs {}", o.version))?;
         check_version(&runner, &launcher_exe, &format!("mvs-launcher {}", o.version))?;
+        check_version(&runner, &updater_exe, &format!("mvs-updater {}", o.version))?;
         check_version(&runner, &relay_exe, &format!("mvs-relay {}", o.version))?;
         match &o.self_check {
             Some(file) => made_self_check(&runner, &exe, file, &o.repo)?,
@@ -889,7 +900,8 @@ pub fn run(o: &Options) -> Result<(), String> {
         }),
         None => None,
     };
-    let (files, linux_files) = game_files(&shared, [read(&exe)?, read(&launcher_exe)?], eos_bytes.as_ref(), linux)?;
+    let programs = [read(&exe)?, read(&launcher_exe)?, read(&updater_exe)?];
+    let (files, linux_files) = game_files(&shared, programs, eos_bytes.as_ref(), linux)?;
     let game_name = game_zip_name(&o.version);
     let game = lay_out(&o.out.join(format!("MVS-Classic-{}", o.version)), files)?;
     let game_zip = zip::write(&game)?;
@@ -1010,8 +1022,8 @@ mod tests {
         }
     }
 
-    fn windows() -> [Vec<u8>; 2] {
-        [b"MZ the game".to_vec(), b"MZ the launcher".to_vec()]
+    fn windows() -> [Vec<u8>; 3] {
+        [b"MZ the game".to_vec(), b"MZ the launcher".to_vec(), b"MZ the updater".to_vec()]
     }
 
     fn eos_bytes() -> EosBytes {
@@ -1183,6 +1195,7 @@ mod tests {
             let mut want = vec![
                 "game/MVS Classic.exe",
                 "MVSC Launcher.exe",
+                "MVSC Updater.exe",
                 "LICENSE.txt",
                 "game/licenses/NOTICE-importer.txt",
                 "game/licenses/LICENSE-CUE4Parse.txt",
@@ -1227,9 +1240,11 @@ mod tests {
 
     #[test]
     fn the_windows_build_command_is_unchanged() {
-        let bins = ["build", "--release", "--locked", "-p", "mvs-app", "--bin", "mvs", "--bin", "mvs-launcher"];
+        let bins: Vec<&str> =
+            "build --release --locked -p mvs-app --bin mvs --bin mvs-launcher --bin mvs-updater".split(' ').collect();
         for (slot, feed) in [(true, Some("https://feed")), (false, None)] {
-            let c = build_command(&options(feed), Host::Windows, slot, "mvs-app", &["mvs", "mvs-launcher"]);
+            let c =
+                build_command(&options(feed), Host::Windows, slot, "mvs-app", &["mvs", "mvs-launcher", "mvs-updater"]);
             if slot {
                 assert_eq!(c.get_program(), "powershell");
                 // (the script's path compared as a path: on Windows the join writes `/r\tools/...`)

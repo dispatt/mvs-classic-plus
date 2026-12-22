@@ -110,7 +110,11 @@ fn every_entry_decodes() {
         match read_entry(&materials, path).unwrap_or_else(|e| panic!("{e}")) {
             Entry::Material(m) => {
                 n += 1;
-                assert_eq!(m.path, path);
+                // a surface material cooked with no shaders is stored as the default material
+                // (C023A_MissileCoreBall_MAT)
+                if !m.path.eq("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial") {
+                    assert_eq!(m.path, path);
+                }
                 let rows = m.uniform_rows(&m.default_inputs()).unwrap_or_else(|e| panic!("{e}"));
                 // (the entry is JSON, which writes -0 as 0)
                 let got: Vec<u64> = rows.iter().flatten().map(|v| (v + 0.0).to_bits()).collect();

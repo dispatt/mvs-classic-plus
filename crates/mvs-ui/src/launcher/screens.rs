@@ -481,7 +481,8 @@ fn field_text(
         editor.dragging = false;
     }
     let caret = measure(c, editor.caret);
-    editor.scroll = editor.scroll.min(caret).max(caret - width + 2.0).min((measure(c, text.len()) - width + 2.0).max(0.0));
+    editor.scroll =
+        editor.scroll.min(caret).max(caret - width + 2.0).min((measure(c, text.len()) - width + 2.0).max(0.0));
     let tx = left - editor.scroll;
     c.p.clip[0] = old[0].max(left * c.s);
     c.p.clip[2] = old[2].min((left + width) * c.s);
@@ -505,15 +506,33 @@ fn field_text(
 
 /// A switch with its label and words (styles.css .toggle.switch); whether it was clicked; the y after it.
 fn switch(c: &mut Canvas, x: f32, y: f32, wd: f32, label: &str, text: &str, on: bool) -> (bool, f32) {
+    switch_if(c, x, y, wd, label, text, on, true)
+}
+
+/// A switch, greyed out and not clickable unless `enabled` (shown off then).
+#[allow(clippy::too_many_arguments)]
+fn switch_if(c: &mut Canvas, x: f32, y: f32, wd: f32, label: &str, text: &str, on: bool, enabled: bool) -> (bool, f32) {
     let sw = [x + wd - 44.0, y + 2.0, 44.0, 24.0];
-    c.text(Face::Bold, 15.0, x, y, 20.0, label, WHITE);
-    let h = c.para(Face::Body, 14.0, 14.0 * 1.45, x, y + 22.0, wd - 64.0, text, DIM);
-    let hover = c.hover(sw);
+    let on = on && enabled;
+    c.text(Face::Bold, 15.0, x, y, 20.0, label, if enabled { WHITE } else { FAINT });
+    let h = c.para(Face::Body, 14.0, 14.0 * 1.45, x, y + 22.0, wd - 64.0, text, if enabled { DIM } else { FAINT });
+    let hover = enabled && c.hover(sw);
     // (the fork's own) monochrome: (white and orange) on is the orange track with a white knob
-    c.solid(sw, if on { ACCENT } else { rgba(0, 0, 0, if hover { 0.2 } else { 0.14 }) }, 12.0);
+    let track = if on {
+        ACCENT
+    } else if !enabled {
+        rgba(0, 0, 0, 0.06)
+    } else {
+        rgba(0, 0, 0, if hover { 0.2 } else { 0.14 })
+    };
+    c.solid(sw, track, 12.0);
     let kx = if on { sw[0] + 22.0 } else { sw[0] + 2.0 };
-    c.solid([kx, sw[1] + 2.0, 20.0, 20.0], INK, 10.0);
-    (c.clicked([x, y, wd, 22.0 + h]), y + 22.0 + h)
+    let mut knob = INK;
+    if !enabled {
+        knob[3] = 0.6;
+    }
+    c.solid([kx, sw[1] + 2.0, 20.0, 20.0], knob, 10.0);
+    (enabled && c.clicked([x, y, wd, 22.0 + h]), y + 22.0 + h)
 }
 
 /// A test line's mark at `at` (10 px round): a check, a cross, a "!" or a dot in its tone on a tinted disc; a dot
@@ -736,11 +755,12 @@ fn online_switches(
     y += 16.0;
     c.hline(x, y, wd, LINE);
     y += 17.0;
-    let (hit, ny) = switch(c, x, y, wd, w::EOS_LABEL, w::EOS_DESC, o.eos);
+    // (the fork's own) Steam peer-to-peer's switch in Epic's place, greyed out without the Steam package
+    let (hit, ny) = switch_if(c, x, y, wd, w::STEAM_LABEL, w::STEAM_DESC, o.steam, o.steam_installed);
     if hit {
-        out.push(Action::ToggleEos);
+        out.push(Action::ToggleSteam);
     }
-    y = note_line(c, &o.epic_now, x, ny, wd);
+    y = note_line(c, &o.steam_now, x, ny, wd);
     y += 16.0;
     c.hline(x, y, wd, LINE);
     y += 17.0;
@@ -776,7 +796,8 @@ fn online_switches(
             let lw = c.width(Face::Bold, 15.0, 0.0, w::LAN_PORT);
             let pb = [x + lw + 16.0, y, 90.0, 38.0];
             let port_text = st.port_box.clone();
-            let hit = field(c, pb, &port_text, "", st.focus == Focus::Port, o.port_bad, false, &mut st.editor, Focus::Port);
+            let hit =
+                field(c, pb, &port_text, "", st.focus == Focus::Port, o.port_bad, false, &mut st.editor, Focus::Port);
             inside |= hit || c.hover(pb);
             if hit {
                 st.focus = Focus::Port;
@@ -834,7 +855,16 @@ fn relay_box(
     let nb = [x + ab[2], y, name_w, LINE_H];
     let sb = [nb[0] + name_w, y, sw, LINE_H];
     let text = st.relay_box.clone();
-    if field_text(c, ab, &text, w::RELAY_PLACEHOLDER, st.focus == Focus::Relay, !o.relay_on, &mut st.editor, Focus::Relay) {
+    if field_text(
+        c,
+        ab,
+        &text,
+        w::RELAY_PLACEHOLDER,
+        st.focus == Focus::Relay,
+        !o.relay_on,
+        &mut st.editor,
+        Focus::Relay,
+    ) {
         st.focus = Focus::Relay;
     }
     let text = st.relay_name_box.clone();

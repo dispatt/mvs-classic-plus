@@ -282,18 +282,30 @@ pub fn match_team_style(style: u8) -> TeamStyle {
     }
 }
 
-/// The seats of the Local Play match the preferences start: two in 1 vs 1; in Teams and Free For All every seat of
-/// the preferences, the pads' four at the least and `seat_cap` at the most.
-pub fn match_seats(prefs: &mvs_settings::LocalPlaySettings) -> usize {
-    let seats = prefs.players.len().clamp(mvs_settings::LOCAL_PLAY_PADS, prefs.seat_cap());
-    if matches!(prefs.team_style, 1 | 2) { seats } else { 2 }
+/// The seats of the Local Play match `pads` pad players start: theirs and the bots' the match takes
+/// (`LocalPlaySettings::match_bots`).
+pub fn match_seats(prefs: &mvs_settings::LocalPlaySettings, pads: usize) -> usize {
+    pads + prefs.match_bots(pads)
 }
 
-/// Local Play follows the same rotation and capacity rules as the custom lobby.
-pub fn local_map_plays(bundle: &crate::Bundle, prefs: &mvs_settings::LocalPlaySettings, name: &str) -> bool {
-    let style = match_team_style(prefs.team_style);
-    let big = match_seats(prefs) > mvs_settings::LOCAL_PLAY_PADS;
-    bundle.match_map_fits(name, style, big)
+/// (the fork's own) The team style of the match `pads` pad players start: Teams of one against one is a 1 vs 1, as a
+/// custom lobby's (`LobbyRules::match_shape`).
+fn style_of_seats(prefs: &mvs_settings::LocalPlaySettings, pads: usize) -> TeamStyle {
+    match match_team_style(prefs.team_style) {
+        TeamStyle::TwoVsTwo if !prefs.many_teams() && match_seats(prefs, pads) == 2 => TeamStyle::OneVsOne,
+        style => style,
+    }
+}
+
+/// Local Play follows the same rotation and capacity rules as the custom lobby. `pads`: the pad players in the match.
+pub fn local_map_plays(
+    bundle: &crate::Bundle,
+    prefs: &mvs_settings::LocalPlaySettings,
+    pads: usize,
+    name: &str,
+) -> bool {
+    let big = match_seats(prefs, pads) > mvs_settings::LOCAL_PLAY_PADS;
+    bundle.match_map_fits(name, style_of_seats(prefs, pads), big)
 }
 
 /// D8 TranslateTeamStyleToGameModeAlias (exec 14087d9a0): Free For All "FreeForAll", every other style "Versus".
@@ -315,11 +327,13 @@ pub struct LocalPlayStart {
 
 /// LocalPlayFacilitator.BeginMatch (@1718 -> @15): None when the preferences give no team style or no map.
 /// `devices`: the device each menu local player holds (the Local Play
-/// screen makes four).
+/// screen makes four). `joined`: the pad seats that joined; an empty one is left out of the match, the seats after it
+/// moving up (the fork's own: the build's match starts with every seat its style takes joined).
 pub fn begin_local_play_match(
     view: &MenuView,
     settings: &Settings,
     devices: &[Option<Device>],
+    joined: [bool; mvs_settings::LOCAL_PLAY_PADS],
     random: &mut dyn FnMut() -> f64,
 ) -> Option<LocalPlayStart> {
     let prefs = &settings.local_play;
@@ -340,13 +354,18 @@ pub fn begin_local_play_match(
     // seats a team at the most (`seat_cap`) and name the count in the set-up (`MatchSetup::teams`), as a custom
     // lobby's; the build's Teams has two teams.
     let pads = mvs_settings::LOCAL_PLAY_PADS;
-    let count = match_seats(prefs);
+    let mut seats: Vec<usize> = (0..pads).filter(|&i| joined[i]).collect();
+    let humans_in = seats.len();
+    let pad_teams: Vec<u8> = seats.iter().map(|&i| prefs.seat_team(i)).collect();
+    let bots = prefs.match_bots(humans_in);
+    let teams: Vec<u8> = pad_teams.iter().copied().chain(prefs.bot_teams(&pad_teams, bots)).collect();
+    seats.extend(pads..pads + bots);
     let no_seat = mvs_settings::LocalPlayPlayer::default();
     let mut players = Vec::new();
     let mut usernames = Vec::new();
     let mut humans = Vec::new();
     let perk_ids = &view.bundle.menu.as_ref()?.perks;
-    for i in 0..count {
+    for (slot, &i) in seats.iter().enumerate() {
         let s = prefs.players.get(i).unwrap_or(&no_seat);
         // SetPlayerSelections (@1286): AssignPlayerAndTeamIndex(index, teamIndex) @55, AssignFighter of the slug's
         // CharacterData @218, AssignSkin @641 (the skin skinReference loads @524: a path no skin of the fighter has
@@ -384,9 +403,9 @@ pub fn begin_local_play_match(
             loadout::picked_skin(fi, name)
         };
         // (a bot's seat: its lobby difficulty as the match's level; every seat's team below the style's team count,
-        // a bot's its own in Free For All: `LocalPlaySettings::seat_team`)
+        // its slot in Free For All: `LocalPlaySettings::seat_team` and `bot_teams`)
         let bot = i >= pads;
-        let team = prefs.seat_team(i);
+        let team = if style == 2 { u8::try_from(slot).unwrap_or(u8::MAX) } else { teams[slot] };
         players.push(MatchPlayer {
             bot,
             difficulty: bot.then(|| mvs_sim::math::narrow(f64::from(s.bot_difficulty.clamp(2, 6) - 2))),
@@ -399,20 +418,21 @@ pub fn begin_local_play_match(
         usernames.push(if bot {
             mvs_protocol::lobby_rules::bot_name(fighter.unwrap_or(""))
         } else {
-            format!("Player {}", i + 1)
+            // (by slot, as the HUD numbers them)
+            format!("Player {}", slot + 1)
         });
-        // slot i is local player i, whose device is the menu's local player i's
+        // seat i is local player i, whose device is the menu's local player i's
         if let Some(device) = devices.get(i).copied().flatten().filter(|_| !bot) {
-            humans.push(LocalHuman { slot: i, device, set: i });
+            humans.push(LocalHuman { slot, device, set: i });
         }
     }
     // Maps: GetMapsFromSlugs(prefs Maps), Array_Random, LoadAsset -> OnLoad (@1723), of the selection the maps in
     // the style's rotation (the map step ticks no other: `Bundle::map_fits`)
     // (the port's own big matches: of the selection, the maps whose stage holds one; a selection with none
     // plays on any of Local Play's maps that holds one, so the match the screen faded out for starts)
-    let team_style = match_team_style(style);
-    let big = count > pads;
-    let plays = |n: &&String| local_map_plays(&view.bundle, prefs, n);
+    let team_style = style_of_seats(prefs, humans_in);
+    let big = seats.len() > pads;
+    let plays = |n: &&String| local_map_plays(&view.bundle, prefs, humans_in, n);
     let maps = &view.bundle.menu.as_ref()?.maps;
     let mut names: Vec<&String> = prefs
         .maps
@@ -450,9 +470,9 @@ pub fn begin_local_play_match(
         &mut setup,
         &settings.hydra,
         view.roster(),
-        &mut |_, i| ring_out_asset_of(&settings.hydra, &prefs.players.get(i).unwrap_or(&no_seat).ringout_slug),
-        &mut |_, i| prefs.players.get(i).unwrap_or(&no_seat).banner_slug.clone(),
-        &mut |_, i| Some(crate::menu::prefs::sim_input_prefs(&settings.input, i)),
+        &mut |_, i| ring_out_asset_of(&settings.hydra, &prefs.players.get(seats[i]).unwrap_or(&no_seat).ringout_slug),
+        &mut |_, i| prefs.players.get(seats[i]).unwrap_or(&no_seat).banner_slug.clone(),
+        &mut |_, i| Some(crate::menu::prefs::sim_input_prefs(&settings.input, seats[i])),
     );
     let lobby = LobbyMatch { setup, me: 0, usernames, map: Some(map.clone()), humans: Some(humans), lobby: None };
     // OnLoad @1877: BPI_SetIsLocalPlay(true); BPI_SetMatchState("InMatch") @1994 (the port's match state is the
@@ -520,7 +540,7 @@ mod tests {
             .collect();
         let devices: Vec<Option<Device>> = (0..4).map(|p| Some(Device::Pad(p))).collect();
         for r in [0.0, 0.99] {
-            let start = begin_local_play_match(&view, &settings, &devices, &mut || r).expect("a start");
+            let start = begin_local_play_match(&view, &settings, &devices, [true; 4], &mut || r).expect("a start");
             let setup = &start.lobby.setup;
             assert_eq!(setup.team_style, TeamStyle::FreeForAll);
             assert_eq!(setup.players.len(), 8);
@@ -545,7 +565,7 @@ mod tests {
             })
             .collect();
         teams.local_play.players[2].team_index = 3;
-        let start = begin_local_play_match(&view, &teams, &devices, &mut || 0.0).expect("a start");
+        let start = begin_local_play_match(&view, &teams, &devices, [true; 4], &mut || 0.0).expect("a start");
         let got: Vec<Option<u8>> = start.lobby.setup.players.iter().map(|p| p.team).collect();
         assert_eq!(got, [0, 1, 0, 1, 0, 1, 0, 1].map(Some));
         assert_eq!(start.lobby.setup.team_style, TeamStyle::TwoVsTwo);
@@ -556,7 +576,7 @@ mod tests {
         for (p, t) in three.local_play.players.iter_mut().zip([0, 1, 2, 0]) {
             p.team_index = t;
         }
-        let start = begin_local_play_match(&view, &three, &devices, &mut || 0.0).expect("a start");
+        let start = begin_local_play_match(&view, &three, &devices, [true; 4], &mut || 0.0).expect("a start");
         let setup = &start.lobby.setup;
         let got: Vec<Option<u8>> = setup.players.iter().map(|p| p.team).collect();
         assert_eq!(got, [0, 1, 2, 0, 1, 2].map(Some), "the seats past six sit out");
@@ -565,16 +585,16 @@ mod tests {
         assert_eq!(start.map, "map_big", "six seats: a stage that holds a big 2v2");
         // two teams name no count
         assert_eq!(
-            begin_local_play_match(&view, &teams, &devices, &mut || 0.0).expect("a start").lobby.setup.teams,
+            begin_local_play_match(&view, &teams, &devices, [true; 4], &mut || 0.0).expect("a start").lobby.setup.teams,
             None
         );
         // no selected map holds eight: the match plays on one of Local Play's maps that does
         settings.local_play.maps = vec!["s_small".to_owned()];
-        let start = begin_local_play_match(&view, &settings, &devices, &mut || 0.0).expect("a start");
+        let start = begin_local_play_match(&view, &settings, &devices, [true; 4], &mut || 0.0).expect("a start");
         assert_eq!(start.map, "map_big");
         // four seats play on the selected one
         settings.local_play.players.truncate(4);
-        let start = begin_local_play_match(&view, &settings, &devices, &mut || 0.0).expect("a start");
+        let start = begin_local_play_match(&view, &settings, &devices, [true; 4], &mut || 0.0).expect("a start");
         assert_eq!(start.map, "map_small");
     }
 
@@ -584,16 +604,69 @@ mod tests {
         let mut lp = mvs_settings::LocalPlaySettings { team_style: 1, teams: 3, ..Default::default() };
         lp.players = (0..6).map(mvs_settings::LocalPlayPlayer::seat).collect();
         let plays = |lp: &mvs_settings::LocalPlaySettings| {
-            ["map_big", "map_small"].map(|m| local_map_plays(&view.bundle, lp, m))
+            ["map_big", "map_small"].map(|m| local_map_plays(&view.bundle, lp, 4, m))
         };
-        assert_eq!(match_seats(&lp), 6);
+        assert_eq!(match_seats(&lp, 4), 6);
         assert_eq!(plays(&lp), [true, false], "six seats: only the stage that holds a big 2v2");
         lp.players.truncate(4);
         assert_eq!(plays(&lp), [true, true], "the pads' four fit every map of the style");
         lp.team_style = 0;
         lp.players = (0..8).map(mvs_settings::LocalPlayPlayer::seat).collect();
-        assert_eq!(match_seats(&lp), 2, "1 vs 1 takes two seats whatever is saved");
+        assert_eq!((match_seats(&lp, 2), match_seats(&lp, 1)), (2, 2), "1 vs 1 takes two seats whatever is saved");
         assert_eq!(plays(&lp), [true, true], "a 1 vs 1 is never big (its CustomDuos maps fit)");
+    }
+
+    /// One player with bots, and two with an empty seat between them: the empty seats are left out, each player keeps
+    /// its own device and settings, and the bots even the sides.
+    #[test]
+    fn empty_pad_seats_are_left_out() {
+        let view = eight_seat_view();
+        let mut settings = Settings::default();
+        let lp = &mut settings.local_play;
+        lp.maps = vec!["s_small".to_owned()];
+        lp.players = (0..5)
+            .map(|i| mvs_settings::LocalPlayPlayer {
+                character_slug: "character_shaggy".to_owned(),
+                banner_slug: format!("banner{i}"),
+                ..mvs_settings::LocalPlayPlayer::seat(i)
+            })
+            .collect();
+        let devices: Vec<Option<Device>> = (0..4).map(|p| Some(Device::Pad(p))).collect();
+        let solo = [true, false, false, false];
+        let start = |settings: &Settings, joined| {
+            let lobby = begin_local_play_match(&view, settings, &devices, joined, &mut || 0.0).expect("a start").lobby;
+            let of = |p: &MatchPlayer| (p.bot, p.team.expect("a team"));
+            let players: Vec<(bool, u8)> = lobby.setup.players.iter().map(of).collect();
+            (lobby, players)
+        };
+        // alone against a bot, in 1 vs 1 and in Teams (which is then a 1 vs 1), on either team
+        for style in [0, 1] {
+            settings.local_play.team_style = style;
+            let (lobby, players) = start(&settings, solo);
+            assert_eq!(players, [(false, 0), (true, 1)]);
+            assert_eq!(lobby.setup.team_style, TeamStyle::OneVsOne);
+            assert_eq!(lobby.humans, Some(vec![LocalHuman { slot: 0, device: Device::Pad(0), set: 0 }]));
+        }
+        settings.local_play.players[0].team_index = 1;
+        assert_eq!(start(&settings, solo).1, [(false, 1), (true, 0)]);
+        settings.local_play.players[0].team_index = 0;
+        // seats 0 and 2 (Teams' second player to join is seat 2, on the first team) against two bots
+        settings.local_play.players.push(settings.local_play.players[4].clone());
+        let (lobby, players) = start(&settings, [true, false, true, false]);
+        assert_eq!(players, [(false, 0), (false, 0), (true, 1), (true, 1)]);
+        assert_eq!(lobby.setup.team_style, TeamStyle::TwoVsTwo);
+        assert_eq!(lobby.setup.players[1].banner.as_deref(), Some("banner2"), "seat 2's own settings");
+        let human = |slot, seat| LocalHuman { slot, device: Device::Pad(seat), set: seat };
+        assert_eq!(lobby.humans, Some(vec![human(0, 0), human(1, 2)]));
+        // Free For All: a team a slot
+        settings.local_play.team_style = 2;
+        assert_eq!(start(&settings, solo).1, [(false, 0), (true, 1), (true, 2)]);
+        // three teams, one each
+        settings.local_play.team_style = 1;
+        settings.local_play.teams = 3;
+        let (lobby, players) = start(&settings, solo);
+        assert_eq!(players, [(false, 0), (true, 1), (true, 2)]);
+        assert_eq!(lobby.setup.teams, Some(3));
     }
 
     #[test]

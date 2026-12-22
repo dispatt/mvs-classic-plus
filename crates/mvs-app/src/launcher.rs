@@ -1260,14 +1260,14 @@ impl Launcher {
         Next::Stay
     }
 
-    /// The download of the release offered (launcher.ts startUpdate); on Linux its page opened instead. The
-    /// new version starts on Home.
+    /// The release offered (launcher.ts startUpdate): the updater's program opened and `Next::Quit`; without it, the
+    /// download here; on Linux its page opened instead. The new version starts on Home.
     // Deviation: launcher.ts played the game at the new version's first start; here the player presses PLAY.
-    fn start_update(&mut self, host: &mut Host) {
+    fn start_update(&mut self, host: &mut Host) -> Next {
         self.m.home.update_problem = None;
-        let Some(v) = self.update.available().map(str::to_owned) else { return };
+        let Some(v) = self.update.available().map(str::to_owned) else { return Next::Stay };
         if self.updating {
-            return;
+            return Next::Stay;
         }
         if !update::INSTALLS {
             let opened = self.update.page().ok_or_else(|| w::NO_PAGE.to_owned()).and_then(|p| setup_os::web_page(&p));
@@ -1278,19 +1278,26 @@ impl Launcher {
                     self.m.home.update_problem = Some(w::page_unopened(&e));
                 }
             }
-            return;
+            return Next::Stay;
         }
         // Deviation: refused while the game runs (its exe cannot be copied over while it runs; in launcher.ts the game
         // was a window of the same program, which the hand-over closed).
         if self.game_running(host) {
             self.log(w::GAME_RUNNING, Tone::Warn, "");
-            return;
+            return Next::Stay;
+        }
+        // (the fork's own) the updater's program does it; one that is missing or does not start leaves it to this one
+        match self.update.open_program() {
+            Some(Ok(())) => return Next::Quit,
+            Some(Err(e)) => self.log(&w::update_unfinished(&e.to_string()), Tone::Warn, ""),
+            None => {}
         }
         self.updating = true;
         self.m.home.percent = 0.0;
         self.log(&w::downloading(&v), Tone::Plain, w::EM_UPDATE);
         self.update.download();
         self.home(host);
+        Next::Stay
     }
 
     /// A download or its hand-over that failed (launcher.ts updateFailed).
@@ -1389,7 +1396,7 @@ impl Launcher {
                 HomeState::Ready => {
                     self.play_or_rebuild(host);
                 }
-                HomeState::Update => self.start_update(host),
+                HomeState::Update => return self.start_update(host),
                 HomeState::Problem => self.step_beta(host),
                 // (the game's window brought forward)
                 HomeState::Running => {
@@ -1491,6 +1498,10 @@ impl Launcher {
             }
             Action::ToggleEos => {
                 let said = self.online.toggle_eos(&mut host.settings.online);
+                self.online_saved(host, Some(said));
+            }
+            Action::ToggleSteam => {
+                let said = self.online.toggle_steam(&mut host.settings.online);
                 self.online_saved(host, Some(said));
             }
             Action::ToggleDirect => {
@@ -1770,6 +1781,7 @@ impl Launcher {
             self.online_saved(host, Some(said));
         }
         self.online.poll_test();
+        self.online.check_steam(&host.data);
         self.m.home.testing = self.online.testing();
         if let Some(text) = self.online.poll(&host.settings.online) {
             let said = self.online.set_relay(&mut host.settings.online, &text);

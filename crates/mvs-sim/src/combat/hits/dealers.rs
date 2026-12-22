@@ -512,11 +512,11 @@ pub(super) fn spawned_hit(
     let charged = if pr.charged { pdmg * held.map_or(1.0, |c| c.dmg) } else { pdmg };
     let phs = p.hit_stun_mult.unwrap_or(1.0);
     let ar = if shielded || failed {
-        crate::combat::defense::CalculateArmorOut { damage: 0.0, kb: 0.0, hs: 0.0 }
+        crate::combat::defense::CalculateArmorOut { damage: 0.0, kb: 0.0, hs: 0.0, rage: false }
     } else if no_armor || ff {
         // (and a team mate's hit under the Friendly Fire rule: CalculateArmor @237-428 passes through for the
         // DamageDealer's TeamIndex, the actor's, its owner's team)
-        crate::combat::defense::CalculateArmorOut { damage: charged, kb: hd.bkb, hs: phs }
+        crate::combat::defense::CalculateArmorOut { damage: charged, kb: hd.bkb, hs: phs, rage: false }
     } else {
         crate::combat::defense::calculate_armor(
             w,
@@ -635,6 +635,11 @@ pub(super) fn spawned_hit(
         vy += (v.vy - vy) * alpha;
     }
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    // Deviation: the fork's Jason: a hit his rage armor absorbs pauses no one (as apply_hit)
+    let no_pause = light && ar.rage;
+    if no_pause {
+        k.clear_pause();
+    }
     fh::record_damage(w, vic, taken, Some(inst));
     crate::world::flow::update_ffa_team_damage(w, vic, taken);
     // DamageAndLaunch's ApplyDamage (@2591): OnTakeAnyDamage after Comp_Actor_Damage's own handler; the causer is the
@@ -681,10 +686,10 @@ pub(super) fn spawned_hit(
     if failed {
         return false;
     }
-    if let (Some(a), None) = (pr.a, lit) {
+    if let (Some(a), None, false) = (pr.a, lit, no_pause) {
         crate::combat::spawned_hits::dealer_hit_pause(w, a, &p, kd.hitpause_sec); // @16860-17442
     }
-    if dealer_p(w, pr, lit).is_some_and(|q| truthy(q, "ApplyHitPauseToOwner")) {
+    if !no_pause && dealer_p(w, pr, lit).is_some_and(|q| truthy(q, "ApplyHitPauseToOwner")) {
         fh::owner_hit_pause(w, att, crate::real(kd.hitpause_frames), kd.hitpause_sec, p.hit_pause_time.unwrap_or(0.0));
     }
     // HitBoxHandler OnHitBuffs (after the hitpause), then the rows that go to the Instigator on a hit.
@@ -857,7 +862,7 @@ pub fn apply_level_hit(
     let pre = combo_decay_pre(w, None, vic, &dh, bdmg, false);
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage;
-    let (k, _) = knock_pair(&hp, post, t.hit_pause);
+    let (mut k, _) = knock_pair(&hp, post, t.hit_pause);
     let fr = combo_decay_frames(&pre, k.hitstun);
     let (nx, ny) = fh::knockback_dir(dir.x, dir.y);
     let mut vx = nx * k.speed;
@@ -870,6 +875,9 @@ pub fn apply_level_hit(
     vx *= k.tier;
     vy *= k.tier;
     let light = ar.kb <= 0.0 && bhs <= 0.0;
+    if light && ar.rage {
+        k.clear_pause(); // Deviation: the fork's Jason (as apply_hit)
+    }
     fh::record_damage(w, vic, taken, None);
     crate::world::flow::update_ffa_team_damage(w, vic, taken);
     crate::world::flow::broadcast_take_any_damage(w, ActorRef::Fighter(vic), pre.dmg, Some(dealer));

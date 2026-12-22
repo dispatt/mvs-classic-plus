@@ -4,6 +4,7 @@
 use crate::Real;
 use crate::State;
 use crate::chars::CharState;
+use crate::chars::jason::undying::is_rage_armor;
 use crate::combat::buffs::{buff_of, buff_signal, end_buff};
 use crate::combat::hit::timer_ticks;
 use crate::consts::{
@@ -532,16 +533,17 @@ pub fn calculate_armor(
     at: Option<V2>,
 ) -> CalculateArmorOut {
     if w.fighter(f).armor.armor_packs.is_empty() {
-        return CalculateArmorOut { damage, kb, hs };
+        return CalculateArmorOut { damage, kb, hs, rage: false };
     }
     // @237-428: the packs are used only when DamageDealerTeamIndex != own TeamIndex; else @1648 passes all through.
     if let Some(d) = dealer
         && w.fighter(d).team.team == w.fighter(f).team.team
     {
-        return CalculateArmorOut { damage, kb, hs };
+        return CalculateArmorOut { damage, kb, hs, rage: false };
     }
     let none = crate::name!("None");
     let (mut dmg_res, mut kb_res, mut hs_res): (Real, Real, Real) = (1.0, 1.0, 1.0);
+    let mut rage = false;
     let mut updates: Vec<ArmorPack> = Vec::new();
     let mut i = 0;
     while i < w.fighter(f).armor.armor_packs.len() {
@@ -551,7 +553,11 @@ pub fn calculate_armor(
             if let Some(b) = buff_of(w, f, nb) {
                 end_buff(w, f, b);
             }
-        } else {
+        }
+        // Deviation: the fork's Jason: a pierce does not break his rage armor (`chars::jason::undying`). The pack is
+        // read after the buff above ended, which can take its own pack out.
+        let resists = w.fighter(f).armor.armor_packs.get(i).is_some_and(|a| is_rage_armor(a.kind));
+        if !pierce || resists {
             let a = &w.fighter(f).armor.armor_packs[i];
             let hits_left = if hs == 0.0 { a.max_hits } else { a.max_hits - 1.0 };
             if (a.max_hits == 0.0 || hits_left > 0.0)
@@ -561,6 +567,7 @@ pub fn calculate_armor(
                 dmg_res = js::min(dmg_res, a.dmg_res);
                 hs_res = js::min(hs_res, a.hs_res);
                 kb_res = js::min(kb_res, a.kb_res);
+                rage |= resists;
                 // 1: absorbs this hit, then breaks.
                 if hits_left != 1.0 {
                     // @4351-4529: the owner's BPI_DecrementShieldCharge, then the pack is read again (@4600): the
@@ -609,7 +616,7 @@ pub fn calculate_armor(
     }
     let c = |v: Real| js::min(js::max(v, 0.0), 1.0);
     // Multiply_FloatFloat each: float32.
-    CalculateArmorOut { damage: (damage * c(dmg_res)), kb: (kb * c(kb_res)), hs: (hs * c(hs_res)) }
+    CalculateArmorOut { damage: (damage * c(dmg_res)), kb: (kb * c(kb_res)), hs: (hs * c(hs_res)), rage }
 }
 
 // ---- BaseFighter ArmorShake (every fighter)
@@ -860,6 +867,8 @@ pub struct CalculateArmorOut {
     pub damage: Real,
     pub kb: Real,
     pub hs: Real,
+    /// (the fork's own) Jason's rage armor absorbed the hit: it gives no hit pause when it lands on the light path.
+    pub rage: bool,
 }
 
 #[cfg(test)]

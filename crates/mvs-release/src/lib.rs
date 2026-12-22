@@ -7,8 +7,9 @@ pub mod zip;
 use serde::{Deserialize, Serialize};
 
 /// The update feed this build checks: `MVS_UPDATE_FEED` when it was built, the GitHub API's address of the
-/// repository's latest release (`https://api.github.com/repos/<owner>/<repo>/releases/latest`, or a local one in its
-/// shape for the release check). A build without one never checks.
+/// repository's list of releases (`https://api.github.com/repos/<owner>/<repo>/releases?per_page=30`, see
+/// [`PLUS_RELEASES`]) or of its latest one (`.../releases/latest`, or a local one in its shape for the release check).
+/// A build without one never checks.
 pub const FEED: Option<&str> = option_env!("MVS_UPDATE_FEED");
 
 /// The game's program in a release, in [`GAME_DIR`]: `--play --store <dir>` runs the menus and their matches on an
@@ -17,6 +18,15 @@ pub const GAME_EXE: &str = "MVS Classic.exe";
 /// The launcher's program in a release, at the top of the release folder: setup, the import, Home with its Play, the
 /// settings, the updater. A player starts this one (the shortcuts point at it); its Play starts the game's.
 pub const LAUNCHER_EXE: &str = "MVSC Launcher.exe";
+/// The updater's program in a Windows release, beside the launcher: it brings the folder to the newest release with the
+/// launcher and the game closed.
+pub const UPDATER_EXE: &str = "MVSC Updater.exe";
+/// The updater's program as Cargo builds it, renamed to [`UPDATER_EXE`] in a release.
+pub const BUILT_UPDATER_EXE: &str = "mvs-updater.exe";
+/// (the fork's own) The list of the fork's releases, which the updater's program reads: the GitHub API's, newest first.
+/// The list and not `/releases/latest`, which leaves out every `-plus.N` release (GitHub holds a suffix as a
+/// prerelease).
+pub const PLUS_RELEASES: &str = "https://api.github.com/repos/dispatt/mvs-classic-plus/releases?per_page=30";
 /// The folder of a release that holds the game's program and the files it reads beside it (the EOS SDK, the online
 /// defaults, the self check's reference, the notices): the top level holds only the launcher, the licence and
 /// `data\`, so a player sees the one program to start.
@@ -177,6 +187,8 @@ pub struct Release {
 #[derive(Serialize, Deserialize)]
 struct GitHubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
     assets: Vec<GitHubAsset>,
 }
 
@@ -198,6 +210,34 @@ impl Release {
         if parse_version(&version).is_none() {
             return Err(format!("its tag {} is not v<x.y.z>", g.tag_name));
         }
+        Release::of(g, version)
+    }
+
+    /// (the fork's own) The newest of the GitHub API's list of releases by [`plus_version`]: a draft, another tag
+    /// (a test release) and a release whose zip is not there yet are passed over. None when no release is left.
+    pub fn newest_from_github(text: &str) -> Result<Option<Release>, String> {
+        let list: Vec<GitHubRelease> =
+            serde_json::from_str(text).map_err(|e| format!("not a list of releases: {e}"))?;
+        let versioned = list.into_iter().filter(|g| !g.draft).filter_map(|g| {
+            let version = g.tag_name.strip_prefix('v').unwrap_or(&g.tag_name).to_owned();
+            Some((plus_version(&version)?, Release::of(g, version).ok()?))
+        });
+        Ok(versioned.max_by_key(|(at, _)| *at).map(|(_, r)| r))
+    }
+
+    /// (the fork's own) What feed answer `text` offers an installed `version` (None: one that does not read, which any
+    /// release replaces): the newest of a list by [`newer_plus`], or the one release of `.../releases/latest`.
+    pub fn offered(text: &str, version: Option<&str>) -> Result<Option<Release>, String> {
+        if text.trim_start().starts_with('[') {
+            let r = Release::newest_from_github(text)?;
+            return Ok(r.filter(|r| version.is_none_or(|v| newer_plus(&r.version, v))));
+        }
+        let r = Release::from_github(text)?;
+        Ok(version.is_none_or(|v| newer(&r.version, v)).then_some(r))
+    }
+
+    /// Release `version` from its GitHub release: its asset [`platform_zip_name`].
+    fn of(g: GitHubRelease, version: String) -> Result<Release, String> {
         let file = platform_zip_name(&version);
         let a = g.assets.into_iter().find(|a| a.name == file).ok_or_else(|| format!("it has no {file}"))?;
         let sha256 = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_ascii_lowercase();
@@ -215,6 +255,7 @@ impl Release {
     pub fn to_github(&self) -> String {
         let g = GitHubRelease {
             tag_name: format!("v{}", self.version),
+            draft: false,
             assets: vec![GitHubAsset {
                 name: self.file.clone(),
                 size: self.size,
@@ -252,6 +293,30 @@ pub fn parse_release_version(v: &str) -> Option<([u32; 3], Option<&str>)> {
         return None;
     }
     Some((parse_version(core)?, suffix))
+}
+
+/// (the fork's own) A version of the fork's in order: `x.y.z-plus.N` is the Nth release on the base game's `x.y.z`, so
+/// after `x.y.z` itself (N 0). Another suffix (a test release) does not read.
+pub fn plus_version(v: &str) -> Option<([u32; 3], u32)> {
+    let (core, suffix) = parse_release_version(v)?;
+    let n = match suffix {
+        None => 0,
+        Some(s) => {
+            let digits = s.strip_prefix("plus.")?;
+            if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()?
+        }
+    };
+    Some((core, n))
+}
+
+/// (the fork's own) The release `a` is later than the installed version `b`. A test build comes before its version's
+/// releases; an installed version that does not read is always behind.
+pub fn newer_plus(a: &str, b: &str) -> bool {
+    let installed = plus_version(b).or_else(|| Some((parse_release_version(b)?.0, 0)));
+    plus_version(a).is_some_and(|a| installed.is_none_or(|b| a > b))
 }
 
 /// `a` is a later version than `b`; a version that does not read is never later.
@@ -301,10 +366,13 @@ pub fn notes_feed(feed: &str) -> Option<String> {
 }
 
 /// The web page of release `version` in the update feed's repository: the GitHub API's
-/// `https://api.github.com/repos/<owner>/<repo>/releases/latest` gives
+/// `https://api.github.com/repos/<owner>/<repo>/releases/latest`, or its list `.../releases?per_page=30`, gives
 /// `https://github.com/<owner>/<repo>/releases/tag/v<version>`. Another feed has no pages.
 pub fn release_page(feed: &str, version: &str) -> Option<String> {
-    let repo = feed.strip_prefix("https://api.github.com/repos/")?.strip_suffix("/releases/latest")?;
+    let (repo, rest) = feed.strip_prefix("https://api.github.com/repos/")?.split_once("/releases")?;
+    if rest != "/latest" && !rest.is_empty() && !rest.starts_with('?') {
+        return None;
+    }
     Some(format!("https://github.com/{repo}/releases/tag/v{version}"))
 }
 
@@ -508,7 +576,62 @@ mod tests {
             release_page("https://api.github.com/repos/o/r/releases/latest", "0.2.0").as_deref(),
             Some("https://github.com/o/r/releases/tag/v0.2.0")
         );
+        assert_eq!(
+            release_page(PLUS_RELEASES, "0.4.0-plus.2").as_deref(),
+            Some("https://github.com/dispatt/mvs-classic-plus/releases/tag/v0.4.0-plus.2")
+        );
+        assert_eq!(release_page("https://api.github.com/repos/o/r/releasesx", "0.2.0"), None);
         assert_eq!(release_page("http://127.0.0.1:8000/feed/latest", "0.2.0"), None);
         assert_eq!(release_page("https://example.com/repos/o/r/releases/latest", "0.2.0"), None);
+    }
+    #[test]
+    fn the_forks_versions_are_ordered() {
+        let order = ["0.3.1", "0.3.1-plus.1", "0.3.1-plus.2", "0.3.1-plus.10", "0.4.0", "0.4.0-plus.1", "0.10.0"];
+        for (k, a) in order.iter().enumerate() {
+            for (j, b) in order.iter().enumerate() {
+                assert_eq!(newer_plus(a, b), k > j, "{a} over {b}");
+            }
+        }
+        // a test build comes before its version's releases; one that does not read is behind
+        assert!(newer_plus("0.4.0-plus.1", "0.4.0-test3") && !newer_plus("0.3.1-plus.9", "0.4.0-test3"));
+        assert!(newer_plus("0.3.1", "") && newer_plus("0.3.1", "what"));
+        for bad in ["0.4.0-test1", "0.4.0-plus", "0.4.0-plus.", "0.4.0-plus.0", "0.4.0-plus.01", "0.4.0-plus.1.2", "x"]
+        {
+            assert_eq!(plus_version(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_newest_of_a_list_is_taken_by_version() {
+        let of = |version: &str, draft: bool| {
+            let file = platform_zip_name(version);
+            let url = format!("https://example.com/{file}");
+            let r = Release { version: version.into(), file, url, size: 1, sha256: "0".repeat(64) };
+            r.to_github().replace("\"draft\": false", &format!("\"draft\": {draft}"))
+        };
+        let newest = |l: &[String]| Release::newest_from_github(&format!("[{}]", l.join(","))).unwrap();
+        // (not the list's order; a draft, a test release and one with no zip are passed over)
+        let list = [
+            of("0.3.1-plus.2", false),
+            of("0.4.0-plus.1", false),
+            of("0.9.0", true),
+            of("0.9.1-test1", false),
+            r#"{"tag_name":"v0.9.2","assets":[]}"#.to_owned(),
+        ];
+        assert_eq!(newest(&list).unwrap().version, "0.4.0-plus.1");
+        assert_eq!(newest(&[]), None);
+        // (what a launcher of each version is offered)
+        let text = format!("[{}]", list.join(","));
+        let offered = |v: Option<&str>| Release::offered(&text, v).unwrap().map(|r| r.version);
+        assert_eq!(offered(Some("0.3.1-plus.2")).as_deref(), Some("0.4.0-plus.1"));
+        assert_eq!(offered(None).as_deref(), Some("0.4.0-plus.1"));
+        assert_eq!(offered(Some("0.4.0-plus.1")), None);
+        assert_eq!(offered(Some("0.4.0-plus.2")), None);
+        assert_eq!(Release::offered("[]", Some("0.1.0")).unwrap(), None);
+        // (a feed of one release)
+        assert_eq!(Release::offered(&of("0.5.0", false), Some("0.4.0")).unwrap().unwrap().version, "0.5.0");
+        assert_eq!(Release::offered(&of("0.5.0", false), Some("0.5.0")).unwrap(), None);
+        assert!(Release::offered(r#"{"message":"rate limited"}"#, Some("0.1.0")).is_err());
+        assert!(Release::newest_from_github("{}").is_err());
     }
 }

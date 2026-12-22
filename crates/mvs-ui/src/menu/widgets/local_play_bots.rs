@@ -2,7 +2,7 @@
 //! `LOCAL_PLAY_MAX`, each a bot with its fighter, skin and difficulty, in a row under the character grid. A seat is
 //! a custom lobby's bot row (WBP_CustomGamePlayer: its fighter picked through the Lab's selectors, its difficulty
 //! drop, its remove button) under a header in the Local Play slots' style ("P5: Team 1" on the team's colour); the
-//! row's empty slot after them adds one. Shown in Teams and Free For All; the seats are the preferences'
+//! row's empty slot after them adds one. Shown in every style (the fork's own: one bot in 1 vs 1, for a player alone); the seats are the preferences'
 //! (`LocalPlaySettings::players`), written as they change.
 
 use mvs_protocol::lobby_rules::{LobbyPlayer, bot_name};
@@ -58,6 +58,8 @@ pub struct BotSeats {
     columns: Vec<WidgetId>,
     /// The seats' rows and the empty slot.
     rows: Vec<WidgetId>,
+    /// Each column's header, its text and its team (`set_teams`).
+    heads: Vec<(WidgetId, WidgetId, u8)>,
 }
 
 impl BotSeats {
@@ -74,10 +76,24 @@ impl BotSeats {
             w.h_align = HAlign::Fill;
         }
         MenuView::add_child(cx, parent, root, at);
-        BotSeats { root, columns: Vec::new(), rows: Vec::new() }
+        BotSeats { root, columns: Vec::new(), rows: Vec::new(), heads: Vec::new() }
     }
 
-    /// The row shown (Teams and Free For All) or collapsed, at `opacity` (the character grid's).
+    /// The columns' headers on `teams` (`LocalPlaySettings::bot_teams`, the empty slot's last), as the pads' players
+    /// join, leave and change teams.
+    pub fn set_teams(&mut self, cx: &mut Cx<'_>, teams: &[u8]) {
+        let last = self.rows.len();
+        let seats = (cx.prefs.local_play.players.len().min(cx.prefs.local_play.seat_cap())).max(LOCAL_PLAY_PADS);
+        for (k, (head, text, old)) in self.heads.iter_mut().enumerate().take(last) {
+            let Some(&team) = teams.get(k).filter(|t| *t != old) else { continue };
+            *old = team;
+            let color = head_color(cx, team, LOCAL_PLAY_PADS + k >= seats);
+            wd(cx, *head).brush_color = color;
+            wd(cx, *text).text = head_text(LOCAL_PLAY_PADS + k, team);
+        }
+    }
+
+    /// The row shown or collapsed, at `opacity` (the character grid's).
     pub fn show(&self, cx: &mut Cx<'_>, shown: bool, opacity: f64) {
         let w = wd(cx, self.root);
         w.vis = if shown { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
@@ -92,12 +108,13 @@ impl BotSeats {
     }
 
     /// The columns made again from the preferences' seats: one per bot seat, then an empty one that adds the next
-    /// while there is room; the rows' interactors in `ctx`.
-    pub fn refresh(&mut self, cx: &mut Cx<'_>, ctx: &str) {
+    /// while there is room, on `teams` (`set_teams`); the rows' interactors in `ctx`.
+    pub fn refresh(&mut self, cx: &mut Cx<'_>, ctx: &str, teams: &[u8]) {
         for c in std::mem::take(&mut self.columns) {
             MenuView::discard(cx, c);
         }
         self.rows.clear();
+        self.heads.clear();
         let prefs = cx.prefs.local_play.clone();
         // (three or four teams: the seats the match takes, two a team; `seat_cap`)
         let cap = prefs.seat_cap();
@@ -109,7 +126,7 @@ impl BotSeats {
                 icons.push(skin_by_name(Some(f), &p.skin).map_or(&f.skin.icon, |s| &s.icon).clone());
             }
             let row = MenuView::create(cx, "WBP_CustomGamePlayer");
-            self.column(cx, &prefs, i, row, false);
+            self.column(cx, teams, i, row, false);
             let facts = Facts { am_leader: true, ..Facts::default() };
             // (a quarter of the row: the narrow row's difficulty drop, whose label reads at this width)
             cx.visit::<CustomGamePlayer, _>(row, |c, cx| {
@@ -128,7 +145,7 @@ impl BotSeats {
             cx.visit::<CustomGamePlayer, _>(slot, |c, _| c.slot_is_empty = true);
             let invite = cx.view.tree().find_in(slot, "btn_InvitePlayer");
             wd(cx, invite).vis = Vis::Collapsed;
-            self.column(cx, &prefs, seats, slot, true);
+            self.column(cx, teams, seats, slot, true);
             let me = cx.w;
             cx.visit::<CustomGamePlayer, _>(slot, |c, cx| {
                 c.update_appearance(cx);
@@ -156,7 +173,7 @@ impl BotSeats {
     }
 
     /// Seat `i`'s column: its header over `row` (`empty`: the slot that adds it, the header dimmed).
-    fn column(&mut self, cx: &mut Cx<'_>, prefs: &LocalPlaySettings, i: usize, row: WidgetId, empty: bool) {
+    fn column(&mut self, cx: &mut Cx<'_>, teams: &[u8], i: usize, row: WidgetId, empty: bool) {
         let col = plain(
             cx,
             "VerticalBox",
@@ -165,11 +182,8 @@ impl BotSeats {
             json!({ "Size": { "SizeRule": "ESlateSizeRule::Fill", "Value": 1.0 }, "Padding": { "Right": GAP } }),
             "HorizontalBoxSlot",
         );
-        let team = prefs.seat_team(i);
-        let mut color = seat_color(cx, team);
-        if empty {
-            color[3] *= EMPTY_ALPHA;
-        }
+        let team = teams.get(i - LOCAL_PLAY_PADS).copied().unwrap_or(0);
+        let color = head_color(cx, team, empty);
         let mut font = header_font(cx);
         font["Size"] = json!(HEADER_TEXT);
         let head = plain(
@@ -185,7 +199,7 @@ impl BotSeats {
             "TextBlock",
             "LocalPlayBotHeaderLabel",
             json!({
-                "Text": { "CultureInvariantString": format!("P{}: Team {}", i + 1, u32::from(team) + 1) },
+                "Text": { "CultureInvariantString": head_text(i, team) },
                 "Font": font,
                 "ColorAndOpacity": { "SpecifiedColor": linear([1.0, 1.0, 1.0, if empty { 0.6 } else { 1.0 }]) },
             }),
@@ -193,6 +207,7 @@ impl BotSeats {
             "BorderSlot",
         );
         cx.view.tree_mut().add(head, text);
+        self.heads.push((head, text, team));
         let size = plain(
             cx,
             "SizeBox",
@@ -228,6 +243,20 @@ fn header_font(cx: &Cx<'_>) -> Value {
         .get("Font")
         .cloned()
         .unwrap_or_else(|| json!({ "FontObject": "PFG", "TypefaceFontName": "NormsCond-ExtraBoldItalic", "Size": 24 }))
+}
+
+/// Seat `i`'s header text on `team`.
+fn head_text(i: usize, team: u8) -> String {
+    format!("P{}: Team {}", i + 1, u32::from(team) + 1)
+}
+
+/// The header's colour on `team` (`empty`: the slot that adds a seat, dimmed).
+fn head_color(cx: &Cx<'_>, team: u8, empty: bool) -> Rgba {
+    let mut c = seat_color(cx, team);
+    if empty {
+        c[3] *= EMPTY_ALPHA;
+    }
+    c
 }
 
 /// The header's colour of a seat on `team`: the Local Play slots' team colours (Ally, Enemy, Team3, Team4).

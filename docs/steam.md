@@ -17,7 +17,9 @@ Steam, the game runs as it always has.
   folder is then left unused): its lobbies, and links through Valve's network (direct where it can, Valve's relays
   where it cannot; no port forwarding, no address shown). A custom game is hosted on Steam first, so Steam friends join it peer-to-peer; when
   Steam's lobby cannot be made it is hosted on the relay as before. Players on the relay alone cannot join a game
-  hosted on Steam. `MVS_NO_STEAM_P2P` set keeps Steam to the overlay, hours and friends list.
+  hosted on Steam. The launcher's Settings > Online switch "Steam peer-to-peer" (in Epic's place;
+  greyed out until the Steam package is installed) turns it off, as `MVS_NO_STEAM_P2P` does: Steam then keeps to
+  the overlay, hours and friends list.
 - **Steam's own invites**: while a custom game is hosted on Steam, the friends list's "Invite to game" (and a
   friend's "Join game") sends it to the friend's game, which shows it as an invite.
 - **Mods**: two games meet only with the same packages on, at the same files (the compatibility id holds them), so

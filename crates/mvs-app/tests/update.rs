@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use flate2::Crc;
 use flate2::write::DeflateEncoder;
-use mvs_app::update::{self, Place, UpdateError, UpdateEvent, Updater};
+use mvs_app::update::{self, Place, UpdateError, UpdateEvent, Updater, standalone};
 use mvs_release::Release;
 use sha2::{Digest, Sha256};
 
@@ -405,5 +405,88 @@ fn the_launchers_updater() {
     u.check("0.1.0");
     let ev = events_until(&mut u, |e| !e.is_empty());
     assert_eq!(ev, [UpdateEvent::CheckError(UpdateError::FeedStatus(404).to_string())]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_launcher_is_offered_the_forks_releases() {
+    let root = scratch("fork-list");
+    let place = Place { app_dir: root.clone(), exe: "MVSC Launcher.exe".into() };
+    let files: Files = Arc::default();
+    let base = serve(files.clone());
+    let of = |v: &str| release(&base, v, &mvs_release::platform_zip_name(v), b"zip").to_github();
+    put(&files, "/feed/releases", format!("[{},{}]", of("0.4.0-plus.1"), of("0.4.0-plus.3")).into_bytes());
+    let mut u = Updater::new(Some(&format!("{base}releases")), Some(place));
+    for (version, offered) in [("0.4.0-plus.2", true), ("0.4.0", true), ("0.4.0-plus.3", false), ("0.4.1", false)] {
+        u.check(version);
+        let want = if offered { UpdateEvent::Available("0.4.0-plus.3".into()) } else { UpdateEvent::None };
+        assert_eq!(events_until(&mut u, |e| !e.is_empty()), [want], "{version}");
+    }
+    // (no updater's program in the folder: the launcher's own download takes over)
+    assert!(u.open_program().is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_updaters_program_brings_a_folder_to_the_newest_release() {
+    let root = scratch("standalone");
+    let app = root.join("MVS Classic+");
+    // (a folder with no list of its release's files, and things of the player's in every place)
+    let mine: [(&str, &[u8]); 7] = [
+        ("data/settings.json", b"{\"keep\": true}"),
+        ("data/relay.key", b"key"),
+        ("data/packages/jason/package.json", b"{}"),
+        ("data/replays/a.mvsr", b"replay"),
+        ("New folder/mvs-relay.exe", b"a relay"),
+        ("MVSC Updater.exe", b"an updater put beside the launcher"),
+        ("game/notes.txt", b"the player's"),
+    ];
+    write_all(&app, &mine);
+    write_all(&app, &[("MVSC Launcher.exe", b"launcher old"), ("game/MVS Classic.exe", b"exe old")]);
+    assert_eq!(standalone::install_at(&app).as_deref(), Some(app.as_path()));
+    assert_eq!(standalone::install_at(&app.join("game")).as_deref(), Some(app.as_path()));
+    assert_eq!(standalone::install_at(&app.join("data")), None);
+    // (test files name no version: a folder whose programs do not read is behind)
+    assert_eq!(standalone::installed(&app), None);
+    assert!(standalone::running(&app).is_empty());
+
+    let files: Files = Arc::default();
+    let base = serve(files.clone());
+    let list = b"MVSC Launcher.exe\ngame/MVS Classic.exe\ngame/online.json\ngame/release-files.txt\n";
+    let new: [(&str, &[u8]); 4] = [
+        ("MVSC Launcher.exe", b"launcher new"),
+        ("game/MVS Classic.exe", b"exe new"),
+        ("game/online.json", b"{}"),
+        ("game/release-files.txt", list),
+    ];
+    let r = release(&base, "0.4.0-plus.1", &mvs_release::game_zip_name("0.4.0-plus.1"), &zip(&new));
+    let older = release(&base, "0.3.1-plus.2", &mvs_release::game_zip_name("0.3.1-plus.2"), b"");
+    put(&files, "/feed/releases", format!("[{},{}]", older.to_github(), r.to_github()).into_bytes());
+    put(&files, &format!("/feed/{}", r.file), zip(&new));
+    let feed = format!("{base}releases");
+    for (version, offered) in [("0.4.0-plus.1", false), ("0.4.0-plus.2", false), ("0.3.1-plus.2", true)] {
+        assert_eq!(standalone::newest(&feed, Some(version)).unwrap().is_some(), offered, "{version}");
+    }
+    let found = standalone::newest(&feed, None).unwrap().unwrap();
+    assert_eq!(found, r);
+    let staged = standalone::download(&app, &found, |_| {}).unwrap();
+    assert_eq!(std::fs::read(app.join("game/MVS Classic.exe")).unwrap(), b"exe old", "nothing changes before the copy");
+    // (part of it cleared by a launcher opened meanwhile: not installed)
+    let online = staged.join("game/online.json");
+    std::fs::rename(&online, root.join("online.json")).unwrap();
+    assert!(matches!(standalone::install(&app, &staged), Err(UpdateError::NoExe(f)) if f == "game/online.json"));
+    assert_eq!(std::fs::read(app.join("game/MVS Classic.exe")).unwrap(), b"exe old");
+    std::fs::rename(root.join("online.json"), &online).unwrap();
+    standalone::install(&app, &staged).unwrap();
+    for (name, bytes) in new.iter().chain(&mine) {
+        assert_eq!(std::fs::read(app.join(name)).unwrap(), *bytes, "{name}");
+    }
+
+    // a release with no game in it is refused before the folder is touched
+    let half = zip(&[("MVSC Launcher.exe", b"launcher newer"), ("game/release-files.txt", list)]);
+    let r = release(&base, "0.4.0-plus.2", &mvs_release::game_zip_name("0.4.0-plus.2"), &half);
+    put(&files, &format!("/feed/{}", r.file), half);
+    assert!(matches!(standalone::download(&app, &r, |_| {}), Err(UpdateError::NoExe(_))));
+    assert_eq!(std::fs::read(app.join("MVSC Launcher.exe")).unwrap(), b"launcher new");
     let _ = std::fs::remove_dir_all(&root);
 }

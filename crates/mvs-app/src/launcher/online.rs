@@ -107,6 +107,9 @@ pub struct OnlineTab {
     state_read: Option<Instant>,
     /// The Advanced fold is open.
     advanced: bool,
+    /// (the fork's own) The Steam package is installed and on, and when that was last looked at.
+    steam_installed: bool,
+    steam_seen: Option<Instant>,
     /// The Test connection under way.
     test: Option<Testing>,
     /// The last test's result, or why it could not run.
@@ -173,6 +176,8 @@ impl OnlineTab {
             net: None,
             state_read: None,
             advanced: false,
+            steam_installed: false,
+            steam_seen: None,
             test: None,
             tested: None,
             game_line: None,
@@ -262,9 +267,27 @@ impl OnlineTab {
         }
     }
 
+    /// (the fork's own) The game's Epic lane is Steam's: the Steam package installed and its switch on.
+    fn steam_lane(&self, s: &OnlineSetting) -> bool {
+        self.steam_installed && s.steam_p2p != Some(false)
+    }
+
     /// What the tab draws from the player's setting.
     pub fn view(&self, s: &OnlineSetting) -> OnlineSettingsView {
         let c = self.effective(s);
+        let steam_lane = self.steam_lane(s);
+        // (the fork's own) the lane's way named Steam's while Steam holds it; with no game, the lane on with Steam
+        let to_steam = |mut o: OnlineSummary| {
+            if steam_lane {
+                for way in [&mut o.custom, &mut o.queue] {
+                    if *way == Way::Epic {
+                        *way = Way::Steam;
+                    }
+                }
+            }
+            o
+        };
+        let lane_c = OnlineConfig { eos: c.eos || steam_lane, ..c.clone() };
         let address = relay_address(&self.file, s).unwrap_or_default();
         let relay_now = if c.relay.is_some() {
             Note::default()
@@ -295,7 +318,21 @@ impl OnlineTab {
         };
         let epic_off = if c.eos { Note::default() } else { Note::new(w::EPIC_OFF, Tone::Plain) };
         let epic_now = self.backend_line(BackendKind::Epic, w::EPIC_SIGNED_IN, epic_off.clone()).unwrap_or(epic_off);
-        let (line, line_detail) = self.line(&c);
+        // (the fork's own) Steam peer-to-peer: the running game's Epic lane is Steam's while it is on
+        let steam = s.steam_p2p != Some(false);
+        let steam_off = if !self.steam_installed {
+            Note::new(w::STEAM_MISSING, Tone::Warn)
+        } else if steam {
+            Note::default()
+        } else {
+            Note::new(w::STEAM_OFF, Tone::Plain)
+        };
+        let steam_now = if self.steam_installed && steam {
+            self.backend_line(BackendKind::Epic, w::STEAM_SIGNED_IN, steam_off.clone()).unwrap_or(steam_off)
+        } else {
+            steam_off
+        };
+        let (line, line_detail) = self.line(&lane_c);
         let on = |a: &str| c.relay.as_deref().is_some_and(|r| same_address(r, a));
         let saved = |r: &crate::online::saved_relays::Saved| SavedRelay {
             name: r.name.clone(),
@@ -305,8 +342,10 @@ impl OnlineTab {
         OnlineSettingsView {
             saved: self.saved.list.iter().map(saved).collect(),
             live: self.net.is_some(),
-            tested_routes: self.tested.as_ref().and_then(|r| r.as_ref().ok()).map(summary_of_test),
-            summary: self.net.as_ref().map_or_else(|| summary_of_config(&c, self.relay_other(&c)), summary_of_state),
+            tested_routes: self.tested.as_ref().and_then(|r| r.as_ref().ok()).map(summary_of_test).map(to_steam),
+            summary: to_steam(
+                self.net.as_ref().map_or_else(|| summary_of_config(&lane_c, self.relay_other(&c)), summary_of_state),
+            ),
             held: self.net.as_ref().is_some_and(|n| n.held),
             relay: address,
             relay_on: c.relay.is_some(),
@@ -324,6 +363,9 @@ impl OnlineTab {
             relay_trust: self.other_key.is_some(),
             relay_now,
             epic_now,
+            steam,
+            steam_installed: self.steam_installed,
+            steam_now,
             lan_now,
             direct_now: Note::new(if c.direct { w::DIRECT_ON } else { w::DIRECT_OFF }, Tone::Plain),
             relay_bad: self.relay_bad,
@@ -610,6 +652,23 @@ impl OnlineTab {
         let on = !self.effective(s).eos;
         s.eos = (self.file.eos != on).then_some(on);
         if on { w::EPIC_ON_SAVED } else { w::EPIC_OFF_SAVED }.to_string()
+    }
+
+    /// (the fork's own) Steam peer-to-peer's switch flipped: only off is kept.
+    pub fn toggle_steam(&self, s: &mut OnlineSetting) -> String {
+        let on = s.steam_p2p == Some(false);
+        s.steam_p2p = (!on).then_some(false);
+        if on { w::STEAM_ON_SAVED } else { w::STEAM_OFF_SAVED }.to_string()
+    }
+
+    /// (the fork's own) Whether the Steam package is installed and on, looked at again once a second (it changes on
+    /// the Mods page).
+    pub fn check_steam(&mut self, data: &Path) {
+        if self.steam_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.steam_seen = Some(Instant::now());
+        self.steam_installed = super::packages::steam_dll(data).is_some();
     }
 
     pub fn toggle_direct(&self, s: &mut OnlineSetting) -> String {
@@ -1362,6 +1421,29 @@ mod tests {
     fn with_no_stdout_and_no_file_the_test_stopped() {
         assert_eq!(result_of(None, ""), Err(w::TEST_STOPPED.to_owned()));
         assert_eq!(result_of(None, "\n  \n"), Err(w::TEST_STOPPED.to_owned()));
+    }
+
+    #[test]
+    fn steam_switch_greyed_without_the_package_and_names_the_lane() {
+        let mut tab = OnlineTab::new(Path::new("no such online.json"));
+        let mut s = OnlineSetting { relay: Some(None), ..OnlineSetting::default() };
+        // (no Steam package: the switch is greyed and says to install it; the lane stays Epic's setting alone)
+        let v = tab.view(&s);
+        assert!(!v.steam_installed && v.steam);
+        assert_eq!(v.steam_now.text, w::STEAM_MISSING);
+        // (installed and on: custom games go to Steam)
+        tab.steam_installed = true;
+        let v = tab.view(&s);
+        assert!(v.steam_now.text.is_empty());
+        assert_eq!(v.summary.custom, Way::Steam);
+        // (switched off: kept as off alone, the lane closed)
+        assert_eq!(tab.toggle_steam(&mut s), w::STEAM_OFF_SAVED);
+        assert_eq!(s.steam_p2p, Some(false));
+        let v = tab.view(&s);
+        assert!(!v.steam && v.summary.custom != Way::Steam);
+        assert_eq!(v.steam_now.text, w::STEAM_OFF);
+        assert_eq!(tab.toggle_steam(&mut s), w::STEAM_ON_SAVED);
+        assert_eq!(s.steam_p2p, None);
     }
 
     #[test]

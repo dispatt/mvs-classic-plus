@@ -227,6 +227,15 @@ pub struct KnockResult {
     pub kb_stun_sec: Real,
 }
 
+impl KnockResult {
+    /// No hit pause: SetHitPauseTime is not called with it (`take_hit_pause`, `dealt_hit_pause`).
+    pub fn clear_pause(&mut self) {
+        self.hit_pause_time = 0.0;
+        self.hitpause_frames = 0;
+        self.hitpause_sec = 0.0;
+    }
+}
+
 // ---- the fighter's reads the hit code takes (the Fighter's getters)
 
 /// The character's CharDef.
