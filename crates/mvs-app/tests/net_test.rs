@@ -1,7 +1,8 @@
 //! The launcher's Test connection end to end: the Online tab starts the game's exe as `mvs --net-test` on a data
 //! folder and an online.json of the test's own, reads its JSON back and lists it. The relay is down (nothing listens
-//! at its address), Epic is on with no EOS files (no MVS_EOS_* variables, none beside the test's exe): it says why
-//! it is off, never signs in. The relay with UDP closed is the result's vectors (launcher::net_test's unit tests).
+//! at its address), Epic is on with no EOS files (no MVS_EOS_* variables, none beside the test's exe): it counts as
+//! not on (the fork's launcher no longer shows its switch, so a saved one opens no lane without the files) and never
+//! signs in. The relay with UDP closed is the result's vectors (launcher::net_test's unit tests).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -56,7 +57,7 @@ fn a_down_relay_and_epic_off_are_said() {
     let r: TestResult = serde_json::from_str(line.trim()).expect("its JSON");
     assert!(r.relay.as_ref().is_err_and(|why| !why.is_empty()), "{r:?}");
     assert_eq!(r.udp, None);
-    assert!(matches!(r.epic, Err(OffWhy::Missing { .. })), "{r:?}");
+    assert!(matches!(r.epic, Err(OffWhy::NotOn)), "{r:?}");
     assert_eq!(r.lan, LanPort::Free(lan));
     assert_eq!(r.uses, TestUses::Lan);
     // the launcher's tab: started, polled, listed, copied
