@@ -1,7 +1,7 @@
 {
   "perks": [
     {"id": "Perk_General_BackStab", "suffix": " (+)", "description": "Team back hits: +2.1 damage.", "stacked": "+0.1 per ally copy.", "bold": [[16, 12]], "bold_stacked": [[0, 4]]},
-    {"id": "Perk_General_Inevitable", "suffix": " (+)", "description": "Your team attacks <callout>break armor at 110%</>", "stacked": "<callout>100%</> with an ally's copy"},
+    {"id": "Perk_General_Inevitable", "suffix": " (+)", "description": "Your team attacks <callout>break armor at 110%</>", "stacked": "<callout>100%</> if your ally also selects this perk"},
     {"id": "Perk_Batman_BombDownSpike", "suffix": " (+)", "bold": [[14, 23]]},
     {"id": "Perk_Batman_IncreasedBatarangControl", "suffix": " (+)", "values": {"Damage": 6, "Speed": 0.7, "Duration": 1}, "bold": [[0, 33], [38, 32]]},
     {"id": "Perk_C021_Bubble", "suffix": " (+)", "bold": [[30, 17], [55, 11]]},
@@ -10,7 +10,7 @@
     {"id": "Perk_Jake_SafetyNet", "suffix": " (+)", "typos": {"recieve": "receive"}, "bold": [[45, 15], [76, 35], [157, 21]]},
     {"id": "Perk_C015_TornadoReflect", "suffix": " (+)", "values": {"Reach": 150}, "bold": [[52, 29], [98, 13]]},
     {"id": "Perk_General_Aggro", "suffix": " (+)", "stacked": "Doesn't stack.", "bold": [[11, 35], [121, 14], [159, 22]]},
-    {"id": "Perk_General_Revenge", "suffix": " (+)", "category": 1, "stacked": "1s longer with an ally's copy", "values": {"AllySeconds": 1}, "bold": [[50, 35]], "bold_stacked": [[0, 9]]},
+    {"id": "Perk_General_Revenge", "suffix": " (+)", "category": 1, "stacked": "1s longer if your ally also selects this perk", "values": {"AllySeconds": 1}, "bold": [[50, 35]], "bold_stacked": [[0, 9]]},
     {"id": "Perk_General_Catch", "suffix": " (+)", "description": "Touch a reeling ally to end their hitstun.", "stacked": "", "bold": [[24, 18]]},
     {"id": "Perk_General_Regroup", "suffix": " (+)", "bold": [[27, 26]], "bold_stacked": [[8, 13]]},
     {"id": "Perk_General_BackToReality", "suffix": " (+)", "bold": [[26, 21]]}

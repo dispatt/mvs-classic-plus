@@ -2853,8 +2853,8 @@ mod tests {
         let store = mvs_store::Store::open(std::path::Path::new(&dir)).expect("store");
         let menu = crate::bundle::Bundle::load(&store, "menu").expect("menu").menu.expect("menu data");
         let lists = [
-            (include_str!("../../../../../packages/modded-perks.json"), 0x36e9_194f_6a08_d48eu64),
-            (include_str!("../../../../../packages/modded-perks-art.json"), 0x67f3_8d4c_acfa_fe7b),
+            (include_str!("../../../../../packages/modded-perks.json"), 0xc086_80b2_d35b_582eu64),
+            (include_str!("../../../../../packages/modded-perks-art.json"), 0xe0a7_0538_5c71_c5bf),
         ];
         for (json, want) in lists {
             let list: ModdedPerks = serde_json::from_str(json).unwrap();
