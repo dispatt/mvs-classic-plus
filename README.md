@@ -34,8 +34,8 @@ For the base game itself, see [MVS Classic](https://github.com/Toxcious/mvs-clas
   <a href="docs/images/plus-mods.jpg"><img src="docs/images/plus-mods.jpg" alt="A character package on the Mods page" width="49%"></a>
 </p>
 <p>
-  <a href="docs/images/plus-menu.jpg"><img src="docs/images/plus-menu.jpg" alt="The main menu with a stage background" width="49%"></a>
-  <a href="docs/images/plus-relays.jpg"><img src="docs/images/plus-relays.jpg" alt="Saved relays in the launcher" width="49%"></a>
+  <a href="docs/images/plus-menu.jpg"><img src="docs/images/plus-menu.jpg" alt="Jason on the main menu" width="49%"></a>
+  <a href="docs/images/plus-relays.jpg"><img src="docs/images/plus-relays.jpg" alt="Saved relays in the game" width="49%"></a>
 </p>
 
 Packages are shared by their makers and are never hosted here.
