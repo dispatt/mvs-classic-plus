@@ -535,6 +535,14 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
         return;
     }
     if let Some(ih) = item_hooks(w, r.cls) {
+        // Comp_Spawner equips an attached item directly. The note only fills an empty hand.
+        if r.cls == crate::combat::perks::marceline::NOTE && truthy(&np, "AttachToActor") {
+            if w.fighter(f).items.held_item.is_none() {
+                let it = crate::world::items::spawn_and_equip_item(w, f, r.cls);
+                item_spawned(w, it, f);
+            }
+            return;
+        }
         // A registered ItemActorParent child. CompSpawnActor with socket None: the attach actor's location - (0, 0,
         // 100) plus the notify's translation (as Projectile's constructor), the direction mirrored by the owner's
         // facing.
@@ -600,6 +608,12 @@ fn serve_spawn(w: &mut World, f: FighterId, r: &SpawnRequest) {
             return;
         }
     };
+    if r.cls == crate::combat::perks::marceline::TORNADO
+        && w.fighter(f).ch == crate::combat::perks::marceline::KEY
+        && (truthy(&np, "MarcelineWindOnly") || !crate::combat::perks::marceline::allow_tornado(w, f))
+    {
+        return;
+    }
     let hooks = proj_hooks(w, r.cls);
     // A registered projectile class (a ParentProjectilePhysics child, or a SpawnedActorParent child with a
     // ProjectileMovement such as Superman's ice pellet) may bring its own state beside the constructor's
@@ -1826,11 +1840,10 @@ pub fn after_spawned_actor(w: &mut World, f: FighterId, a: ActorRef) {
     if !matches!(a, ActorRef::Item(_)) {
         elem::enlarge_spawned(w, f, a);
     }
-    if matches!(a, ActorRef::Projectile(_) | ActorRef::Item(_)) {
-        let reg: &'static crate::registry::Registry = w.registry;
-        if let Some(h) = reg.chars.get(w.names.str(w.fighter(f).ch)).and_then(|c| c.after_spawned_actor) {
-            h(w, f, a);
-        }
+    if matches!(a, ActorRef::Projectile(_) | ActorRef::Item(_))
+        && let Some(h) = w.fighter(f).hooks.char.after_spawned_actor
+    {
+        h(w, f, a);
     }
     let arg = BuffSignalArg { actor: Some(a), ..BuffSignalArg::default() };
     crate::combat::buffs::buff_signal(w, f, BuffSignal::AfterSpawnedActor, arg);

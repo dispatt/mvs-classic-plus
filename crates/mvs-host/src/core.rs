@@ -125,6 +125,8 @@ pub(crate) struct Client {
     pub app: String,
     /// the game's compatibility id as its latest join sent it ('' none yet): compared as an opaque string, never read
     pub compat: String,
+    /// (the fork's own) the id of the cosmetics' taunts and ring-outs its latest join says it has ('' none)
+    pub cosmetics: String,
     /// the equipped profile icon as the hello named it: a ProfileIconData asset name, '' none (a lobby row shows it)
     pub icon: String,
     /// said hello with a name that was free
@@ -605,6 +607,7 @@ impl Core {
             name,
             app: String::new(),
             compat: String::new(),
+            cosmetics: String::new(),
             icon: String::new(),
             named: false,
             open: true,

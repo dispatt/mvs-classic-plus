@@ -77,6 +77,28 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     perks::register(r)?;
     // SpawnedPlatformParent_C
     crate::world::spawned_platform::register(r)?;
+    // Generic projectiles for opt-in custom/backported characters (<store>/chars/).
+    for class in [
+        crate::actors::ProjectileClass::CustomProjectileA,
+        crate::actors::ProjectileClass::CustomProjectileB,
+        crate::actors::ProjectileClass::CustomProjectileC,
+    ] {
+        let mut hooks = crate::registry::entries::ProjectileHooks::default();
+        if class == crate::actors::ProjectileClass::CustomProjectileB {
+            hooks.construct = Some(perks::marceline::tornado_construct);
+            hooks.step = Some(perks::marceline::tornado_step);
+        }
+        r.actors.enter(
+            class.name(),
+            crate::registry::ActorEntry {
+                foreign_owner: true,
+                ..crate::registry::ActorEntry::new(
+                    crate::actors::ActorClass::Projectile(class),
+                    crate::registry::ActorHooks::Projectile(hooks),
+                )
+            },
+        )?;
+    }
     Ok(())
 }
 

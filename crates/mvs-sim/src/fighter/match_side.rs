@@ -181,6 +181,9 @@ pub struct Vo {
     pub vo_enemy_delay: Real,
     /// SetHelpVOTags' RetriggerableDelay(1.0) @2347 -> @186: its TimeRemaining (float seconds), 0 or less none.
     pub vo_friend_delay: Real,
+    /// (the fork's Marceline) Her spaced lines (alias `marcy_*`): the tick before which none is said. State, as whether
+    /// a line is said draws from the match's random numbers.
+    pub vo_gap_until: crate::fighter::anim::ReadyAt,
 }
 
 /// `projAim`.

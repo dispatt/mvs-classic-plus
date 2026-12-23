@@ -23,6 +23,7 @@ pub(crate) mod batman;
 pub(crate) mod black_adam;
 pub(crate) mod bugs;
 pub(crate) mod creature;
+pub(crate) mod custom;
 pub(crate) mod finn;
 pub(crate) mod garnet;
 pub(crate) mod gizmo;
@@ -353,11 +354,28 @@ pub(crate) static RULES: [&[(&str, MeshRule)]; 24] = [
     jason::RULES,
 ];
 
-/// `renderOf`: a character's entry. A key with no module stops here.
+/// `renderOf`: a character's entry, or [`CharRender::GENERIC`] for a custom character with no module of its own.
 pub(crate) fn render_of(key: &str) -> &'static CharRender {
+    ENTRIES.iter().find(|(k, _)| *k == key).map_or(&CharRender::GENERIC, |(_, r)| r)
+}
+
+/// A character's render entry: an added character (`custom`) with no module of its own takes its parts' curves.
+pub(crate) fn render_of_data(key: &str, custom: Option<&mvs_data::CustomCharMeta>) -> &'static CharRender {
     match ENTRIES.iter().find(|(k, _)| *k == key) {
         Some((_, r)) => r,
-        None => panic!("no render entry for the character {key} (mvs-view chars/)"),
+        None if custom.is_some() => &custom::CUSTOM_GENERIC,
+        None => &CharRender::GENERIC,
+    }
+}
+
+/// [`render_of_data`] of the match's data.
+pub(crate) fn render_of_world(w: &World, key: &str) -> &'static CharRender {
+    render_of_data(key, w.data.chars.get(key).and_then(|c| c.custom.as_ref()))
+}
+
+impl std::fmt::Debug for CharRender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CharRender").field("turns", &self.turns).finish_non_exhaustive()
     }
 }
 

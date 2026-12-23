@@ -41,7 +41,7 @@ impl Core {
         &mut self,
         peers: &[ConnKey],
         watchers: &[Option<ConnKey>],
-        setup: MatchSetupWire,
+        mut setup: MatchSetupWire,
         usernames: Vec<String>,
         lobby: bool,
         map: String,
@@ -52,6 +52,13 @@ impl Core {
         weather: mvs_protocol::weather::Weather,
     ) -> MatchId {
         let local = peers.len() == 1 && watchers.iter().all(Option::is_none);
+        // (the fork's own) the cosmetics' taunts and ring-outs play when every game has the same ones
+        if let Some(first) = peers.first().map(|&k| &self.c(k).cosmetics)
+            && !first.is_empty()
+            && peers.iter().chain(watchers.iter().flatten()).all(|&k| self.c(k).cosmetics == *first)
+        {
+            mvs_protocol::mods::allow(&mut setup);
+        }
         let count = setup.team_count();
         let teams = setup
             .players
@@ -313,6 +320,10 @@ impl Core {
             }
         }
         let (Some(begin), Some(start)) = (mt.watch_begin.clone(), mt.watch_start.clone()) else { return };
+        // (the fork's own) one without the cosmetics the match plays with cannot follow it: it waits for the next
+        if mvs_protocol::mods::allowed(&start.setup) && self.c(mt.peers[0]).cosmetics != self.c(k).cosmetics {
+            return;
+        }
         let i = match mt.watchers.iter().position(Option::is_none) {
             Some(i) => i,
             None if mt.watchers.len() < mvs_protocol::referee::MAX_WATCHERS => mt.watchers.len(),

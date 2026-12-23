@@ -24,6 +24,7 @@ and one pack file per kind. `mvs-import` writes it (`writer`, `manage`); `mvs-da
 - `src/manage.rs`: the manifest and the folder. `staleness` is the one rule for what an import rebuilds, used by the
   importer and by the launcher before it offers Play. `write_manifest`, `clean_store`, `pack_complete`, the file
   names (`MANIFEST`, `LOCK`, `is_layout_file`).
+- `src/cosmetics.rs` (the fork's own): the `.mvsskins` files `cosmetics.json` lists, only added, never to `gamedata`.
 - `src/layer.rs`: the mod layer's manifest and `NEVER_LAYERED` (`gamedata`: the sim never reads a mod).
 - `src/cache.rs`: `Cache`, what the game builds from entries, kept once per process and trimmed by budget.
 

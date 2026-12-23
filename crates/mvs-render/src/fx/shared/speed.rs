@@ -44,6 +44,7 @@ use crate::fx::{Follow, Fx};
 
 const HASTE: &str = "PS_Buff_Haste_Speed";
 const HASTE_SCALE: f64 = 1.4;
+const BARD_TRAIL_SCALE: f64 = 0.52;
 
 /// One fighter's Comp_State_Manager values the visuals read.
 #[derive(Debug)]
@@ -55,6 +56,7 @@ struct Haste {
     last: Real,
     /// CurrentSpeedVFX.
     h: Option<SystemId>,
+    bard_trail: Option<SystemId>,
     /// Components CurrentSpeedVFX no longer names: the spawn at L == D (@473) does not destroy a live one, which a
     /// default speed raised under a running haste leaves (it plays on, still tracked for visibility).
     stray: Vec<SystemId>,
@@ -62,7 +64,7 @@ struct Haste {
 
 impl Default for Haste {
     fn default() -> Haste {
-        Haste { speed: 1.0, over: false, last: 1.0, h: None, stray: Vec::new() }
+        Haste { speed: 1.0, over: false, last: 1.0, h: None, bard_trail: None, stray: Vec::new() }
     }
 }
 
@@ -75,7 +77,7 @@ pub(crate) struct Speed {
 impl Speed {
     fn clear(&mut self, fx: &mut Fx) {
         for (_, r) in self.per.drain() {
-            for h in r.h.into_iter().chain(r.stray) {
+            for h in r.h.into_iter().chain(r.bard_trail).chain(r.stray) {
                 fx.player.kill(h);
             }
         }
@@ -144,6 +146,21 @@ impl CharFxHooks for Speed {
                 }
             }
             let hidden = fi.life.dead != 0.0 || fi.vis.invisible;
+            // Bard's short trail uses the boost's sim expiry for each recipient.
+            let boosted = w.flow.tick < fi.controls.marceline_bard_speed_until.0;
+            let moving = fi.body.vx.abs().max(fi.body.vy.abs()) > 55.0;
+            if hidden || !boosted || r.h.is_some() {
+                if let Some(h) = r.bard_trail.take() {
+                    fx.player.kill(h);
+                }
+            } else if !moving {
+                if let Some(h) = r.bard_trail.take() {
+                    fx.player.deactivate(h);
+                }
+            } else if r.bard_trail.is_none_or(|h| !fx.player.alive(h)) {
+                let follow = Follow::CapsuleRel { id, rel: [-24.0, 0.0, -18.0], scale: [BARD_TRAIL_SCALE; 3] };
+                r.bard_trail = fx.spawn_follow(w, HASTE, follow, 1.0, &[]);
+            }
             r.stray.retain(|&h| fx.player.alive(h));
             for &h in r.h.iter().chain(&r.stray) {
                 fx.player.set_visible(h, !hidden);

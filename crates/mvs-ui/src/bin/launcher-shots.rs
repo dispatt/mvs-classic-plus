@@ -329,17 +329,32 @@ fn mods_facts(dir: Option<&Path>, report: Option<&Path>) -> Result<ModsFacts, St
     Ok(ModsFacts { folder, list, files, report })
 }
 
+/// The made-up cosmetics file of the Mods page.
+const COSMETICS: &str = "Taunts-and-Ringouts.mvsskins";
+
 /// The page's view of `f`, with its report or none.
 fn mods_view(f: &ModsFacts, applied: bool) -> ModsView {
     let report = if applied { f.report.as_ref() } else { None };
     ModsView {
-        gameplay: vec![GameplayMod {
-            kind: ModKind::Character,
-            name: w::character_name("jason"),
-            key: Some("jason".into()),
-            on: true,
-            version: "0.1".into(),
-        }],
+        gameplay: vec![
+            GameplayMod {
+                kind: ModKind::Character,
+                name: w::character_name("jason"),
+                key: Some("jason".into()),
+                on: true,
+                version: "0.1".into(),
+                ..GameplayMod::default()
+            },
+            GameplayMod {
+                kind: ModKind::Cosmetic,
+                name: "Taunts and Ringouts".into(),
+                key: Some(COSMETICS.into()),
+                on: true,
+                adds: w::cosmetics_adds(0, 28, 56, 17),
+                size: w::size(1_145_857_521),
+                ..GameplayMod::default()
+            },
+        ],
         use_mods: f.list.use_mods,
         folder: f.folder.clone(),
         rows: rows(&f.list, &f.files, report),
@@ -729,6 +744,7 @@ fn main() -> Result<(), String> {
         ("mods-open", mods_view(&facts, true), Some(nth(1))),
         ("mods-open-failed", mods_view(&facts, true), Some(nth(3))),
         ("mods-open-not-applied", mods_view(&facts, false), Some(first)),
+        ("mods-cosmetics", mods_view(&facts, true), Some(None)),
         ("mods-clash", mods_view(&facts, true), Some(None)),
         ("mods-failed", failed_view.clone(), Some(None)),
         ("home-mods-on", mods_view(&facts, true), None),
@@ -754,6 +770,7 @@ fn main() -> Result<(), String> {
         ui.show_mod_kind(match name {
             "mods-characters" => Some(ModKind::Character),
             "mods-features" => Some(ModKind::Feature),
+            "mods-cosmetics" => Some(ModKind::Cosmetic),
             _ => None,
         });
         // Start the workspace transition before capturing the settled page.

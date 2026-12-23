@@ -33,6 +33,8 @@ pub struct PerkInfo {
     pub level: String,
     pub icon: Option<String>,
     pub fighter: Option<String>,
+    /// (the port's own) In no list of the beta's.
+    pub hidden: bool,
 }
 
 /// The menu entry's fields of [`menu_data`], each as the entry writes it.
@@ -555,6 +557,7 @@ fn custom_perks(
                 level: "Unsized".to_owned(),
                 icon: own.or_else(|| icon.clone()),
                 fighter: None,
+                hidden: false,
             },
         );
     }
@@ -658,6 +661,7 @@ fn perks<'a>(
         cats.push(cat(x)?);
     }
     let mut used = std::collections::BTreeSet::new();
+    let mut added = std::collections::BTreeSet::new();
     for (key, cd) in chars {
         let fighter = pstr(cx, cd.props(), "AssociatedCharacter");
         let mut recommended = Vec::new();
@@ -689,20 +693,38 @@ fn perks<'a>(
         for l in &lists {
             used.extend(l.iter().cloned());
         }
+        // (the port's own) the hidden perks of each list, for a package that offers some
+        let hidden: Vec<Vec<String>> = (0..4)
+            .map(|k| {
+                all.iter()
+                    .zip(&cats)
+                    .filter(|(x, c)| {
+                        **c == k
+                            && !lists.iter().any(|l| l.contains(&x.id))
+                            && (k != 3 || pstr(cx, &x.p, "AssociatedCharacter") == fighter)
+                    })
+                    .map(|(x, _)| x.id.clone())
+                    .collect()
+            })
+            .collect();
+        for l in &hidden {
+            added.extend(l.iter().cloned());
+        }
+        let json = |lists: Vec<Vec<String>>| {
+            Json::Arr(lists.into_iter().map(|l| Json::Arr(l.into_iter().map(Json::Str).collect())).collect())
+        };
         let mut info = out.fighters.get(key).cloned().unwrap_or_else(Json::obj);
         info.set(
             "perks",
             Json::object([
-                (
-                    "lists",
-                    Json::Arr(lists.into_iter().map(|l| Json::Arr(l.into_iter().map(Json::Str).collect())).collect()),
-                ),
+                ("lists", json(lists)),
+                ("hidden", json(hidden)),
                 ("recommended", Json::Arr(recommended.into_iter().map(Json::Str).collect())),
             ]),
         );
         out.fighters.insert(key.clone(), info);
     }
-    for id in &used {
+    for id in used.union(&added) {
         let Some(i) = all.iter().position(|x| &x.id == id) else { continue };
         let x = &all[i];
         let mut icon = None;
@@ -724,6 +746,7 @@ fn perks<'a>(
                 fighter: field(&x.p, "AssociatedCharacter")
                     .filter(|v| truthy(v))
                     .map(|v| tail(Some(v), "undefined").to_owned()),
+                hidden: added.contains(id) && !used.contains(id),
             },
         );
     }

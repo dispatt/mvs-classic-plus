@@ -475,3 +475,21 @@ fn steam_hosts_a_custom_game_before_the_relay_and_the_relay_takes_it_when_steam_
         assert_eq!((on, chosen), (want, true), "Steam's make failing: {fails:?}");
     }
 }
+
+/// (the fork's own) With an added character on nothing goes over the relay: a custom game is a player's own core's,
+/// else a local one that says why, and the queue is closed.
+#[test]
+fn an_added_character_keeps_a_game_off_the_relay() {
+    let mut r = Rig::new(config(), true, true, PROTOCOL);
+    r.svc.added = Some(true);
+    let (_, seen) = r.open(SessionTarget::Host);
+    assert_eq!(one_open(&seen, "past the relay").0, SessionOn::Epic);
+    assert!(r.logged("not hosted on the relay: an added character is on"));
+    let (_, seen) = r.open(SessionTarget::Queue);
+    assert_eq!(closed(&seen), [ClosedWhy::Added]);
+
+    let mut r = Rig::new(config(), true, false, PROTOCOL);
+    r.svc.added = Some(true);
+    let (_, seen) = r.open(SessionTarget::Host);
+    assert_eq!(one_open(&seen, "local").0, SessionOn::Local { why: LocalWhy::Added });
+}

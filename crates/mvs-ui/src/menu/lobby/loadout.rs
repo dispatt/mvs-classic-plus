@@ -157,7 +157,13 @@ impl BotPool {
             }
         }
         BotPool {
-            ring_outs: cat.ringout.iter().map(|e| asset_name(&e.path).to_string()).collect(),
+            // (the fork's own: not the cosmetics', as each game of a match draws its bots' from its own list)
+            ring_outs: cat
+                .ringout
+                .iter()
+                .map(|e| asset_name(&e.path).to_string())
+                .filter(|n| !n.starts_with(mvs_store::cosmetics::MOD_NAME))
+                .collect(),
             banners: cat.banner.iter().map(|e| e.slug.clone()).collect(),
             icons: cat.profile_icon.iter().map(|e| e.slug.clone()).collect(),
             badges,

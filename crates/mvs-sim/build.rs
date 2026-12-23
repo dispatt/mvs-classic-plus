@@ -12,7 +12,7 @@ use std::path::Path;
 const OPEN: &str = "name!(";
 
 /// The folders under `src/` of a package fighter's rules code.
-const FORK_DIRS: &[&str] = &["chars/jason"];
+const FORK_DIRS: &[&str] = &["chars/jason", "combat/perks/marceline"];
 
 fn scan(dir: &Path, skip: &[std::path::PathBuf], out: &mut BTreeSet<String>) {
     let mut entries: Vec<_> =

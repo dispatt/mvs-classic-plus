@@ -179,6 +179,8 @@ pub struct OnlineHub {
     /// The profile asks both ways (net/profile.ts).
     pub profiles: Profiles,
     compat: String,
+    /// (the fork's own) The id of this game's added taunts and ring-outs (`glue::cosmetics_id`).
+    cosmetics: String,
     lag: f64,
     chat: ChatGate,
     received: Vec<(String, ChatGate)>,
@@ -310,6 +312,7 @@ pub fn link_of(on: &SessionOn, line: &OnlineLine, opened_online: bool) -> Sessio
         SessionOn::Epic => SessionLink::Epic,
         SessionOn::Lan { at } => SessionLink::Lan { at: at.clone() },
         SessionOn::Local { why: LocalWhy::RelayVersion } => SessionLink::Local(LocalReason::RelayVersion),
+        SessionOn::Local { why: LocalWhy::Added } => SessionLink::Local(LocalReason::Added),
         SessionOn::Local { why: LocalWhy::Status { why } } if opened_online || matches!(why, StatusWhy::Online) => {
             SessionLink::Local(LocalReason::CannotHost)
         }
@@ -475,6 +478,7 @@ impl OnlineHub {
             fake_online: false,
             local: None,
             compat,
+            cosmetics: String::new(),
             lag,
             chat: ChatGate::new(1.0, 0.0),
             received: Vec::new(),
@@ -509,6 +513,11 @@ impl OnlineHub {
 
     pub fn set_compat(&mut self, c: String) {
         self.compat = c;
+    }
+
+    /// (the fork's own) The cosmetics' id every join carries ([`glue::cosmetics_id`](super::glue::cosmetics_id)).
+    pub fn set_cosmetics(&mut self, id: String) {
+        self.cosmetics = id;
     }
 
     /// Sets or clears what keeps online play off (the update and import checks, the self check).
@@ -743,6 +752,7 @@ impl OnlineHub {
             queue_end: self.queue_end.as_ref().map(|q| q.view().clone()),
             events: std::mem::take(&mut self.events),
             compat: self.compat.clone(),
+            cosmetics: self.cosmetics.clone(),
             board: self.board.clone(),
         }
     }
@@ -1715,7 +1725,7 @@ impl OnlineHub {
                 self.open(SessionTarget::Queue, now);
             }
             let party = party.map(|(leader, list)| PartyQueue { leader, list });
-            let q = QueueSession::new(modes.clone(), party, self.compat.clone());
+            let q = QueueSession::new(modes.clone(), party, self.compat.clone(), self.cosmetics.clone());
             let mut out = Vec::new();
             q.opened(&mut out);
             self.queue = Some(q);

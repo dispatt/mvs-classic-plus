@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use mvs_release::zip;
-use mvs_store::bundle::{BUNDLE_MANIFEST, BUNDLE_MERGE, read_installed};
+use mvs_store::bundle::{BUNDLE_MANIFEST, BUNDLE_MERGE, Bundle, read_installed};
 use sha2::{Digest, Sha256};
 
 /// The folder beside the data folder's store that holds the unpacked packages, and the list's file.
@@ -54,7 +54,7 @@ pub struct Packages {
 }
 
 /// A key a folder may carry: lower-case letters, digits, `-` and `_`, 1 to 32 of them.
-fn good_key(k: &str) -> bool {
+pub(super) fn good_key(k: &str) -> bool {
     (1..=32).contains(&k.len())
         && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
@@ -240,16 +240,39 @@ pub fn install(dir: &Path, file: &Path) -> Result<(String, String), String> {
     if !entries.iter().any(|e| e.name == BUNDLE_MANIFEST) {
         return Err("it is not a package (no package.json)".to_owned());
     }
-    let hash = hash_file(file).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = dir.join(format!(".{}.part", &hash[..16]));
-    let _ = std::fs::remove_dir_all(&part);
-    let unpacked = (|| -> Result<mvs_store::bundle::Bundle, String> {
-        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+    let b = place(dir, file, |part| {
         for e in &entries {
             let mut out = std::fs::File::create(part.join(&e.name)).map_err(|e| e.to_string())?;
             zip::extract_entry(file, e.index, MOST, &mut out)?;
         }
+        Ok(())
+    })?;
+    Ok((b.name, b.version))
+}
+
+/// The added character's file `file` (a `.mvschar`, [`super::charmod`]) made into a package of the packages folder
+/// `dir` over the store in `store`, the skins that come with it put in the mods folder `mods`. Its name and version,
+/// or why it was refused.
+pub fn install_char(dir: &Path, mods: &Path, store: &Path, file: &Path) -> Result<(String, String), String> {
+    let len = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
+    if len > MOST {
+        return Err(format!("{} MB is larger than a character can be", len >> 20));
+    }
+    let b = place(dir, file, |part| super::charmod::unpack(file, part, store, MOST).map(|_| ()))?;
+    super::charmod::move_skins(&dir.join(&b.key), mods).map_err(|e| format!("its skins: {e}"))?;
+    Ok((b.name, b.version))
+}
+
+/// The package file `file` put in the packages folder `dir`: `fill` writes its files into a folder of its own, which
+/// is read, checked and then put in the place of the package of its key. What it says of itself.
+fn place(dir: &Path, file: &Path, fill: impl FnOnce(&Path) -> Result<(), String>) -> Result<Bundle, String> {
+    let hash = hash_file(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let part = dir.join(format!(".{}.part", &hash[..16]));
+    let _ = std::fs::remove_dir_all(&part);
+    let unpacked = (|| -> Result<Bundle, String> {
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        fill(&part)?;
         std::fs::write(part.join(INSTALLED), serde_json::json!({ "hash": hash }).to_string())
             .map_err(|e| e.to_string())?;
         let b = read_installed(&part, &hash).map_err(|e| e.to_string())?.bundle;
@@ -274,11 +297,11 @@ pub fn install(dir: &Path, file: &Path) -> Result<(String, String), String> {
         std::fs::remove_dir_all(&to).map_err(|e| e.to_string())?;
     }
     std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-    Ok((b.name, b.version))
+    Ok(b)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn folder(tag: &str) -> PathBuf {
@@ -289,7 +312,7 @@ mod tests {
     }
 
     /// A package file of the key `key` holding `extra` beside its manifest and patches.
-    fn package(dir: &Path, key: &str, extra: &str) -> PathBuf {
+    pub(in crate::launcher) fn package(dir: &Path, key: &str, extra: &str) -> PathBuf {
         runtime_package(dir, key, None, &[(extra, b"x")])
     }
 

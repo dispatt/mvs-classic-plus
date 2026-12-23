@@ -6,7 +6,7 @@ use super::*;
 /// `comboDecayPre`: GetHitStunDecay (DamageAndLaunch @2059, before ApplyDamage): the
 /// applied damage x DamageDecayMod when the mod is below 1; then Damage = FClamp(Damage, 0, 10000) before ApplyDamage
 /// @2591. `from_hitbox` false: a buff actor's handler (no attack decay, no HitDecayUIMulticast); `att` None: a level
-/// actor's own hit.
+/// actor's own hit. `decay_ready` false: an opted-in projectile has not yet reached its hit threshold.
 pub fn combo_decay_pre(
     w: &mut World,
     att: Option<FighterId>,
@@ -14,9 +14,15 @@ pub fn combo_decay_pre(
     h: &DecayHit,
     damage: Real,
     from_hitbox: bool,
+    decay_ready: bool,
 ) -> ComboDecayPreOut {
     let penalty = w.flow.same_attack_penalty;
-    let m = fh::hit_stun_decay(w, vic, att, h, from_hitbox && penalty);
+    let m = if decay_ready {
+        fh::hit_stun_decay(w, vic, att, h, from_hitbox && penalty)
+    } else {
+        w.fighter_mut(vic).attackers.last_decay_stacks = 0.0;
+        1.0
+    };
     // DestroyDodgePopTextMulticast @3208, behind ApplyDamage @2591: sent from here, the one place both
     // DamageAndLaunch ports pass.
     let vid = w.fighter(vic).id;

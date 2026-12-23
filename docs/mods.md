@@ -17,6 +17,43 @@ Open the launcher's **Mods** page (the cube button left of the settings cogwheel
 A new mod is on at once. The next PLAY applies the mods before the game starts (about ten seconds a mod the first
 time; **Apply now** does it at once). If an apply fails, the launcher says why and offers to play without mods.
 
+## Added skins, taunts, ring-outs and announcers
+
+A `.mvsskins` file adds to the game's lists and replaces nothing: new skins on the character screen, new taunts,
+ring-outs and announcers in the collection. Add one as any mod (**Add mod...**, a drag onto the window, or in a `.zip`),
+or put a large one in the mods folder yourself to save a copy. It has a row under **Skins and taunts**, with a switch
+and **Remove mod**. Nothing is built from it: a change counts from the next PLAY.
+
+- They load in Classic and Classic +, as look and sound mods do. Characters and feature packs (`.mvs` files) are
+  Classic + only.
+- Online you can play with anyone. A player without the file sees the default skin in place of an added one, and an
+  added announcer is heard only by you.
+- An added taunt or ring-out plays only when every game of the match, a spectator's too, has the same ones. Otherwise
+  its taunt slot stays empty for that match, and the ring-out is the default one.
+- A replay of a match with an added taunt or ring-out needs the same file on to play back right.
+
+The format and its reader are sycaustik's, from the [MVS Classic mod
+installer](https://github.com/sycaustik/classic-mod-installer) (MIT). The files are their makers': get them from the
+maker's own page.
+
+## Added characters
+
+A `.mvschar` file adds a character to Classic + (sycaustik's format, from the same installer). Add it as any mod
+(**Add mod...**, a drag onto the window, or in a `.zip`) once the game files are set up. It gets a row under
+**Characters** with a switch and **Remove**, beside the characters that come as `.mvs` files. The next PLAY builds it in.
+The skins in the file go to the mods folder, with rows of their own.
+
+- Classic never loads one.
+- The file only adds. The launcher takes the character's own rows out of the shared lists it holds, and refuses a file
+  that changes something of the game's.
+- Players meet online only with the same characters on, from the same files.
+- While one is on, online play is custom games over Steam (or LAN). Matchmaking and lobbies on a relay are off, since
+  a relay's program does not know the character: turn it off on the Mods page to use them.
+- An update of the game that changes its data formats needs the file added again.
+
+Marceline's moves, perks and effects are ported from the installer's source (MIT). No character file comes with the
+game: get one from its maker's own page.
+
 ## What works and what does not
 
 - Looks and sound work: models, textures, recolours, materials, portraits, effects, stage looks, voices and music.

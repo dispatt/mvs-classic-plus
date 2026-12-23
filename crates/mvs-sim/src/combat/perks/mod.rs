@@ -10,8 +10,10 @@ mod dodge;
 mod elemental_projectile;
 mod hooks;
 mod ice_projectile;
+pub mod marceline;
 mod marks;
 mod misc;
+pub(crate) mod modded;
 pub mod reach;
 
 pub use conds::has_debuff;
@@ -57,6 +59,19 @@ pub enum PerkExt {
     Detonate { latch: bool },
     /// `Buff_ProjectileApplyBuffAfterGrounded_C` `GroundState`: SecondsRemaining, IsCharged.
     Grounded { left: Real, charged: bool },
+    // (the fork's Marceline; last, so the variants before keep the numbers the state hash gives them)
+    /// `Perk_C031_Empress_C`: who is bitten, the ticks of the throw, the life steal's end and the next bite.
+    Empress { victim: Option<FighterId>, throw_at: i32, lifesteal_until: i32, ready_at: i32 },
+    /// `Perk_C031_WindTunnels_C`: the tick of the next tornado.
+    WindCooldown { ready_at: i32 },
+    /// `Perk_C031_Bard_C`: the tick the bass is charged at (-1 not playing, 0 spent).
+    Bard { charged_at: i32 },
+    /// `Buff_Revenge_C`: CurrentRevengeHeal and the DecayTimer's tick (-1: none).
+    Revenge { heal: Real, at: Real },
+    /// `Buff_Perk_Aggro_C`: the DecayTimer's tick (-1: none).
+    Aggro { at: Real },
+    /// `Buff_Catch_C`: the team mates its capsule overlaps, a bit per player.
+    Catch { touching: u32 },
 }
 
 impl PerkExt {
@@ -66,6 +81,9 @@ impl PerkExt {
         use BuffClass as C;
         Some(match c {
             C::BuffInMemoriam => PerkExt::Memoriam { active: false, at: -1.0 },
+            C::BuffRevenge => PerkExt::Revenge { heal: 0.0, at: -1.0 },
+            C::BuffPerkAggro => PerkExt::Aggro { at: -1.0 },
+            C::BuffCatch => PerkExt::Catch { touching: 0 },
             C::BuffPerkArmorOnDeath => PerkExt::ArmorDeath { phase: 2, left: 0.0, applied: false },
             C::BuffDodgeArmor | C::BuffDodgeReflect => PerkExt::Dir { dir: 5.0, left: 0.0 },
             C::BuffOnKnockbackProjectileBlock => PerkExt::Block { stacks: 0.0, timer: 0.0, delay: 0.0 },
@@ -75,6 +93,9 @@ impl PerkExt {
             C::BuffCollateralDamageTracker => PerkExt::Tracker { dmg: 0.0, buffer: false, left: 0.0, by: None },
             C::BuffDetonateFromMelee => PerkExt::Detonate { latch: false },
             C::BuffProjectileApplyBuffAfterGrounded => PerkExt::Grounded { left: 0.0, charged: false },
+            C::MarcelineEmpress => PerkExt::Empress { victim: None, throw_at: -1, lifesteal_until: -1, ready_at: -1 },
+            C::MarcelineWindTunnels => PerkExt::WindCooldown { ready_at: -1 },
+            C::MarcelineBard => PerkExt::Bard { charged_at: -1 },
             _ => return None,
         })
     }
@@ -397,7 +418,9 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     marks::register(r)?;
     dodge::register(r)?;
     misc::register(r)?;
+    modded::register(r)?;
     elemental_projectile::register(r)?;
     ice_projectile::register(r)?;
+    marceline::register(r)?;
     Ok(())
 }

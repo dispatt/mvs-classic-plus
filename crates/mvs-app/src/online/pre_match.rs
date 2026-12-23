@@ -226,6 +226,8 @@ impl NetPreMatch {
                 self.keep(Kept::PerkPreview { slot: *slot as usize, perks: perks.clone() });
             }
             ServerMessage::MatchStart(s) => {
+                let mut s = s.clone();
+                mvs_protocol::mods::receive(&mut s.setup);
                 if s.match_id.as_deref() != Some(self.begin.id.as_str()) {
                     return;
                 }

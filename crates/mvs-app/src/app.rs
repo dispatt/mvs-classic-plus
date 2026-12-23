@@ -276,6 +276,8 @@ impl Shell {
         // (one store for every part: its packs and its cache shared)
         let store = Store::open(dir)?;
         crate::crash::context::set_store(&store);
+        // (the fork's own) the characters its packages add, which a lobby this game hosts takes
+        mvs_protocol::roster::set_added(crate::online::glue::held_characters(&store));
         let assets = Assets::open(store.clone(), gpu)?;
         let audio = if self.want_audio {
             match Audio::new(Arc::new(store), self.audio_backend) {

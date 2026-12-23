@@ -2321,6 +2321,7 @@ impl Controller for CustomGame {
             let o = &cx.view.session.online;
             (o.connected, o.me.clone(), o.can_join, o.compat.clone(), o.name.clone())
         };
+        let cosmetics = cx.view.session.online.cosmetics.clone();
         self.was_connected = connected;
         // (Lobby.kept is one lobby, local or online: the kept one is shown again unless an invitation's join waits)
         let mut chosen = match (kept_net, kept_local) {
@@ -2337,7 +2338,7 @@ impl Controller for CustomGame {
                 // the port's own: so does a lobby of this player's, which the service hosts locally with no
                 // connection up)
                 if can_join {
-                    Lobby::Net(Box::new(NetLobby::new(&my_id, join, &compat, &name)))
+                    Lobby::Net(Box::new(NetLobby::new(&my_id, join, &compat, &cosmetics, &name)))
                 } else {
                     // Unverified: the lobby's local name is the player's profile name in the build; the port has
                     // none yet (the online name stands for it when one is chosen).

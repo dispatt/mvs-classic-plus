@@ -133,6 +133,7 @@ pub struct Controls {
     /// The UI state operations of the step, for the HUD: output, not state.
     #[state(skip)]
     pub ui_state_ops: Vec<UiStateOp>,
+    pub marceline_bard_speed_until: crate::fighter::anim::ReadyAt,
     /// `preSent`: this fighter is the one the frame's pre-triggers were last sent for (at
     /// most one fighter of the World holds it); a marker between calls, not state.
     #[state(skip)]

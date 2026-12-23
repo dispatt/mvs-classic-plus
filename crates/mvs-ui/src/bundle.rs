@@ -34,6 +34,8 @@ pub struct Bundle {
     pub palette_defaults: IndexMap<String, [f32; 4]>,
     /// Each ported character's CharacterSelectPortraitMaterial by the port's character name (the hud bundle).
     pub portraits: IndexMap<String, String>,
+    /// (the fork's own) The portrait material of each skin the cosmetics add, by SkinData name (the hud bundle).
+    pub skin_portraits: IndexMap<String, String>,
     /// The Game target's strings the graphs set at run time, by key.
     pub texts: IndexMap<String, String>,
     /// The UI materials a brush or a graph names: the bundle's name -> the material's object path.
@@ -52,6 +54,8 @@ pub struct Bundle {
     /// The stages the build can load: (gameplay level's package name, stage key) each (stageOfLevel's table; the
     /// menu bundle's, read from the gamedata kind).
     pub stages: Vec<(String, String)>,
+    /// (the port's own) The Modded Perks package's entry, where it is installed (the menu bundle's).
+    pub modded: Option<mvs_data::modded::ModdedPerks>,
     /// (the port's own) The stages that hold a big match (more than four players, `mvs_sim::world::starts::
     /// big_match_starts_ok`), each with the team style it holds one of: the menu bundle's, judged at its load.
     pub big_stages: Vec<(String, mvs_sim::setup::TeamStyle)>,
@@ -526,6 +530,9 @@ pub struct FighterPerks {
     pub lists: Vec<Vec<String>>,
     #[serde(default)]
     pub recommended: Vec<String>,
+    /// (the port's own) The hidden perks of each list.
+    #[serde(default)]
+    pub hidden: Vec<Vec<String>>,
 }
 
 /// A tile of the character selector.
@@ -649,6 +656,9 @@ pub struct PerkInfo {
     pub icon: Option<String>,
     #[serde(default)]
     pub fighter: Option<String>,
+    /// (the port's own) In no list of the beta's.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// A texture of the bundle.
@@ -865,6 +875,18 @@ fn record_big_styles(out: &mut Vec<(String, mvs_sim::setup::TeamStyle)>, key: &s
     }
 }
 
+/// A DrawRef's material object path (its `?ctx=` context off).
+fn object_path(r: &str) -> &str {
+    r.split_once('?').map_or(r, |(p, _)| p)
+}
+
+/// (the fork's own) `item` at the end of `list`, unless one of its slug is there.
+fn add_item(list: &mut Vec<CosmeticItem>, item: CosmeticItem) {
+    if !list.iter().any(|i| i.slug == item.slug) {
+        list.push(item);
+    }
+}
+
 fn entry_path(pack: &mvs_store::Pack, entry: &str) -> Result<String> {
     let tail = format!("/{entry}.{entry}");
     pack.paths()
@@ -879,10 +901,44 @@ impl Bundle {
         let pack = store.kind("ui")?;
         let path = entry_path(&pack, entry)?;
         let mut b = Bundle::parse(&pack.bytes(&path)?, &path)?;
+        if entry == "hud" {
+            b.add_skin_portraits(store)?;
+            // the Modded Perks status icons' masks (`<icon>_Mask`); an older package has pictures alone
+            if let Ok(pack) = store.kind("texture") {
+                for (icon, id) in [
+                    (mvs_data::modded::PLUS_ICON, mvs_data::modded::PLUS_ID),
+                    (mvs_data::modded::REVENGE_ICON, mvs_data::modded::REVENGE_ID),
+                ] {
+                    let path = mvs_data::modded::mask_path(id);
+                    if pack.has(&path) {
+                        let info = TextureInfo { path: Some(path), ..TextureInfo::default() };
+                        b.textures.insert(format!("{icon}_Mask"), info);
+                    }
+                }
+            }
+            if let Ok(pack) = store.kind("image") {
+                b.add_png(
+                    &pack,
+                    mvs_data::modded::PLUS_ICON.into(),
+                    mvs_data::path::modded_icon(mvs_data::modded::PLUS_ID),
+                );
+                b.add_png(
+                    &pack,
+                    mvs_data::modded::REVENGE_ICON.into(),
+                    mvs_data::path::modded_icon(mvs_data::modded::REVENGE_ID),
+                );
+            }
+        }
         if b.menu.is_some() {
+            for c in store.cosmetics() {
+                b.add_cosmetics(c);
+            }
             b.stages = mvs_data::stage_levels(store)
                 .map_err(|e| Error::Format { what: "gamedata stages".into(), why: e.to_string() })?;
             b.big_stages = big_stages(store, &b.stages)?;
+            b.modded = mvs_data::modded::ModdedPerks::load(store)
+                .map_err(|e| Error::Format { what: "modded perks".into(), why: e.to_string() })?;
+            b.add_modded_icons(store);
             let layouts = mvs_stage::shipped();
             b.add_custom_maps(&layouts);
             for layout in &layouts {
@@ -919,6 +975,97 @@ impl Bundle {
             }
         }
         Ok(b)
+    }
+
+    /// (the fork's own) The HUD portrait of each skin the cosmetics add, where the material kind holds it.
+    fn add_skin_portraits(&mut self, store: &mvs_store::Store) -> Result<()> {
+        for c in store.cosmetics() {
+            let materials = store.kind("material")?;
+            for v in c.fighters.values().flatten() {
+                let name = v.menu.get("hudPortrait").or_else(|| v.menu.get("icon")).and_then(Value::as_str);
+                let Some(name) = name else { continue };
+                let Some(path) = c.materials.get(name).map(|m| object_path(m)).filter(|p| materials.has(p)) else {
+                    continue;
+                };
+                self.materials.entry(name.to_owned()).or_insert_with(|| path.to_owned());
+                self.skin_portraits.entry(v.name.clone()).or_insert_with(|| name.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// (the fork's own) What the cosmetics `c` add to the menus: their pictures, their skins, and their taunts,
+    /// ring-outs and announcers in the choosers' lists. What the menus have by its name or slug stays theirs.
+    fn add_cosmetics(&mut self, c: &mvs_store::cosmetics::Cosmetics) {
+        let Some(menu) = &mut self.menu else { return };
+        for (name, m) in &c.materials {
+            self.materials.entry(name.clone()).or_insert_with(|| object_path(m).to_owned());
+        }
+        for (name, t) in &c.textures {
+            if let Some(info) = mvs_data::added(&c.label, name, t) {
+                self.textures.entry(name.clone()).or_insert(info);
+            }
+        }
+        let item = |row: &Value| mvs_data::added::<CosmeticItem>(&c.label, "a menu row", row);
+        let cos = &mut menu.cosmetics;
+        for i in c.announcers.iter().filter_map(|a| item(&a.menu)) {
+            add_item(&mut cos.announcer, i);
+        }
+        for i in c.ringouts.values().filter_map(|r| item(&r.menu)) {
+            add_item(&mut cos.ringout, i);
+        }
+        for (key, pack) in &c.taunts {
+            for i in pack.menu.iter().filter_map(item) {
+                for ch in cos.characters.values_mut().filter(|ch| ch.key == *key && !ch.taunts.contains(&i.slug)) {
+                    ch.taunts.push(i.slug.clone());
+                }
+                add_item(&mut cos.taunt, i);
+            }
+        }
+        for (key, variants) in &c.fighters {
+            let Some(fighter) = menu.fighters.get_mut(key) else { continue };
+            for v in variants {
+                let Some(skin) = mvs_data::added::<SkinInfo>(&c.label, &v.name, &v.menu) else { continue };
+                if !fighter.skins.iter().any(|s| s.name.eq_ignore_ascii_case(&skin.name) || s.slug == skin.slug) {
+                    fighter.skins.push(skin);
+                }
+            }
+        }
+    }
+
+    /// (the port's own) The texture `name` of the `image` kind's PNG `path`; false: no such PNG.
+    fn add_png(&mut self, pack: &mvs_store::Pack, name: String, path: String) -> bool {
+        if !pack.has(&path) {
+            return false;
+        }
+        let Ok(png) = pack.bytes(&path) else { return false };
+        let side = |at: usize| png.get(at..at + 4).and_then(|v| v.try_into().ok()).map(u32::from_be_bytes);
+        let (Some(w), Some(h)) = (side(16), side(20)) else { return false };
+        let info = TextureInfo {
+            image: Some(path),
+            srgb: true,
+            ax: "TA_Clamp".into(),
+            ay: "TA_Clamp".into(),
+            w,
+            h,
+            mips: 1,
+            ..TextureInfo::default()
+        };
+        self.textures.insert(name, info);
+        true
+    }
+
+    /// (the port's own) The Modded Perks package's own perk icons, PNG entries of the `image` kind.
+    fn add_modded_icons(&mut self, store: &mvs_store::Store) {
+        let (Some(modded), Ok(pack)) = (self.modded.clone(), store.kind("image")) else { return };
+        for p in &modded.perks {
+            let name = format!("ModdedPerk_{}", p.id);
+            if self.add_png(&pack, name.clone(), mvs_data::path::modded_icon(&p.id))
+                && let Some(info) = self.menu.as_mut().and_then(|m| m.perks.get_mut(&p.id))
+            {
+                info.icon = Some(name);
+            }
+        }
     }
 
     /// (the port's own) A map per layout (`map_custom_<key>`) after the build's: on the custom lobby's list (the
@@ -1073,6 +1220,7 @@ impl Bundle {
         };
         let mut bundle = Bundle {
             result_art: IndexMap::new(),
+            modded: None,
             widgets: r.widgets,
             typefaces: r.typefaces,
             faces: r.faces,
@@ -1085,16 +1233,10 @@ impl Bundle {
                 .map(|(k, v)| (k, std::array::from_fn(|i| v.get(i).copied().unwrap_or(0.0) as f32)))
                 .collect(),
             // A DrawRef `<object path>?ctx=slate`: the material's object path.
-            materials: r
-                .materials
-                .into_iter()
-                .map(|(k, v)| {
-                    let p = v.split('?').next().unwrap_or("").to_string();
-                    (k, p)
-                })
-                .collect(),
+            materials: r.materials.into_iter().map(|(k, v)| (k, object_path(&v).to_owned())).collect(),
             textures: r.textures,
             portraits: r.portraits,
+            skin_portraits: IndexMap::new(),
             texts: r.texts,
             input_icons: r.input_icons,
             hud_soft_textures: if menu.is_none() { r.soft_textures } else { Vec::new() },

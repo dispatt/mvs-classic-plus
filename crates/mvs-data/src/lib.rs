@@ -23,6 +23,7 @@ pub mod boxes;
 pub mod def;
 pub mod dump;
 pub mod fighter;
+pub mod modded;
 pub mod sound;
 pub mod stage;
 pub mod tables;
@@ -75,6 +76,12 @@ pub mod path {
     pub const RUMBLE: &str = "/GameData/Rumble.Rumble";
     pub const TUTORIALS: &str = "/GameData/Tutorials.Tutorials";
     pub const BUFF_SUPERS: &str = "/GameData/BuffSupers.BuffSupers";
+    /// (the port's own) Only a package gives it.
+    pub const MODDED_PERKS: &str = "/GameData/ModdedPerks.ModdedPerks";
+    /// A perk's own icon (a PNG of the `image` kind), from the same package.
+    pub fn modded_icon(id: &str) -> String {
+        format!("/ModdedPerks/{id}.png")
+    }
     pub fn char(key: &str) -> String {
         format!("/GameData/Char/{key}.{key}")
     }
@@ -97,6 +104,15 @@ pub enum DataError {
     NoStage(String),
 }
 
+/// (the fork's own) Carried only by an added character's data (a `.mvschar`; absent for the beta's own fighters).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomCharMeta {
+    /// Where the data came from (`"relaunch"`, `"pak"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
 /// One character key's data: `CharData` (its fighter data as `makeGameData` leaves it, the box index and
 /// frames, the definition), what `charDef` keeps beside the definition, its perk part and its skin audio (`None`
 /// for a data-only key).
@@ -111,6 +127,9 @@ pub struct CharData {
     pub def_extra: DefExtra,
     pub perks: Option<PerkTable>,
     pub skin_audio: Option<SkinAudio>,
+    /// Present only for an added character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomCharMeta>,
 }
 
 /// A stage's data, its manifest entry and the spawn areas the map's spawn area actors read.
@@ -150,6 +169,18 @@ pub struct GameData {
     /// Every buff class's Blueprint parents; empty where the store has none (a buff is then of its own
     /// class alone).
     pub buff_supers: BuffSupers,
+    /// (the port's own) The Modded Perks package's entry, where it is installed.
+    pub modded: Option<modded::ModdedPerks>,
+    /// (the fork's own) What the cosmetics (`mvs_store::cosmetics`) were added to, None with none.
+    pub plain: Option<Plain>,
+}
+
+/// (the fork's own) The parts of a match's data the cosmetics add to, as they are without them: the World numbers
+/// their names first, so a game with cosmetics numbers every other name as one without them does.
+#[derive(Clone, Debug)]
+pub struct Plain {
+    pub chars: IndexMap<String, Arc<CharData>>,
+    pub ring_outs: RingOutTable,
 }
 
 impl GameData {
@@ -195,12 +226,15 @@ impl GameData {
         }
         all.sort();
         let mut chars = IndexMap::new();
+        let mut plain_chars = IndexMap::new();
         for k in all {
             let p = path::char(&k);
             if !pack.has(&p) {
                 return Err(DataError::NoChar(k));
             }
-            chars.insert(k, shared::<CharData>(store, &p)?);
+            plain_chars.insert(k.clone(), shared::<CharData>(store, &p)?);
+            let ch = char_data(store, &k)?;
+            chars.insert(k, ch);
         }
         let sp = path::stage(stage);
         if !pack.has(&sp) {
@@ -214,6 +248,10 @@ impl GameData {
         ) -> Result<T, DataError> {
             Ok(T::clone(&*shared::<T>(store, path)?))
         }
+        let mut ring_outs: RingOutTable = copy(store, path::RING_OUTS)?;
+        let plain =
+            store.cosmetics().next().is_some().then(|| Plain { chars: plain_chars, ring_outs: ring_outs.clone() });
+        add_ring_outs(store, &mut ring_outs);
         Ok(GameData {
             chars,
             stage: st.data.clone(),
@@ -223,7 +261,7 @@ impl GameData {
             stage_manifest: st.manifest.clone(),
             spawn_areas: st.spawn_areas.clone(),
             perks: copy(store, path::PERKS)?,
-            ring_outs: copy(store, path::RING_OUTS)?,
+            ring_outs,
             announcer: copy(store, path::ANNOUNCER)?,
             arcade: copy(store, path::ARCADE)?,
             mutators: copy(store, path::MUTATORS)?,
@@ -232,6 +270,8 @@ impl GameData {
             rumble: copy(store, path::RUMBLE)?,
             tutorials: if pack.has(path::TUTORIALS) { copy(store, path::TUTORIALS)? } else { Tutorials::new() },
             buff_supers: if pack.has(path::BUFF_SUPERS) { copy(store, path::BUFF_SUPERS)? } else { BuffSupers::new() },
+            plain,
+            modded: modded::ModdedPerks::load(store)?,
         })
     }
 
@@ -271,13 +311,80 @@ pub fn shared<T: DeserializeOwned + Send + Sync + 'static>(
     store.cached(&format!("{KIND}:{path}"), || entry::<T>(&pack, path), |_| size)
 }
 
-/// A character key's data, the store's one copy ([`shared`]).
+/// A character key's data with the looks and taunts the cosmetics add to it, the store's one copy ([`shared`]).
 pub fn char_data(store: &mvs_store::Store, key: &str) -> Result<Arc<CharData>, DataError> {
     let p = path::char(key);
     if !store.kind(KIND)?.has(&p) {
         return Err(DataError::NoChar(key.to_owned()));
     }
-    shared(store, &p)
+    let base: Arc<CharData> = shared(store, &p)?;
+    if !store.cosmetics().any(|c| c.fighters.contains_key(key) || c.taunts.contains_key(key)) {
+        return Ok(base);
+    }
+    store.cached(&format!("{KIND}:{p}+cosmetics"), || Ok(with_cosmetics(store, key, &base)), |_| 0)
+}
+
+/// (the fork's own) `base` with the looks and taunts the cosmetics add to `key`; a name it has already stays its own,
+/// a record that does not read is left out with a line on stderr.
+fn with_cosmetics(store: &mvs_store::Store, key: &str, base: &CharData) -> CharData {
+    let mut out = base.clone();
+    let f = &mut out.fighter;
+    let anims = store.kind("animation").map_err(|e| eprintln!("cosmetics: no clip of a taunt is found: {e}")).ok();
+    for c in store.cosmetics() {
+        for v in c.fighters.get(key).into_iter().flatten() {
+            if let Some(look) = added(&c.label, &v.name, &v.look) {
+                f.skins.get_or_insert_default().entry(v.name.clone()).or_insert(look);
+            }
+        }
+        let Some(taunts) = c.taunts.get(key) else { continue };
+        for (name, m) in &taunts.montages {
+            if let Some(m) = added(&c.label, name, m) {
+                let m = f.montages.entry(name.clone()).or_insert(m);
+                if let Some(anims) = &anims {
+                    add_clips(&mut f.paths.clips, m, || anims.paths());
+                }
+            }
+        }
+        for (name, t) in &taunts.table {
+            if let Some(t) = added(&c.label, name, t) {
+                f.taunt_table.get_or_insert_default().entry(name.clone()).or_insert(t);
+            }
+        }
+    }
+    out
+}
+
+/// (the fork's own) The clips the added montage `m` plays that `clips` lacks (a cosmetics file names a clip alone, not
+/// its path): each one's path is the entry of the animation kind (`paths`) with its object name.
+fn add_clips<'p, P: Iterator<Item = &'p str>>(
+    clips: &mut IndexMap<String, String>,
+    m: &fighter::Montage,
+    paths: impl Fn() -> P,
+) {
+    for s in m.slots.iter().flat_map(|s| &s.segments).filter(|s| !s.anim.is_empty()) {
+        if clips.contains_key(&s.anim) {
+            continue;
+        }
+        if let Some(p) = paths().find(|p| p.rsplit_once('.').is_some_and(|(_, n)| n == s.anim)) {
+            clips.insert(s.anim.clone(), p.to_owned());
+        }
+    }
+}
+
+/// (the fork's own) The ring-outs the cosmetics add, in `table`.
+fn add_ring_outs(store: &mvs_store::Store, table: &mut RingOutTable) {
+    for c in store.cosmetics() {
+        for (name, r) in &c.ringouts {
+            if let Some(asset) = added(&c.label, name, &r.asset) {
+                table.assets.entry(name.clone()).or_insert(asset);
+            }
+        }
+    }
+}
+
+/// (the fork's own) The record `v` that the cosmetics `label` give `name`; None, said on stderr, when it does not read.
+pub fn added<T: DeserializeOwned>(label: &str, name: &str, v: &serde_json::Value) -> Option<T> {
+    serde_json::from_value(v.clone()).map_err(|e| eprintln!("cosmetics {label}: {name}: {e}")).ok()
 }
 
 /// The announcer pack this machine hears (PreferencesManager LoadStoredAnnouncerPackAssetData: the pack at
@@ -288,6 +395,12 @@ pub fn stored_announcer_pack(store: &mvs_store::Store, path: &str) -> Result<Ann
     let found = store.version(KIND);
     if found.map(format_of) != Some(KIND_VERSION) {
         return Err(DataError::Version { found });
+    }
+    let extra = store.cosmetics().flat_map(|c| c.announcers.iter().map(move |a| (c, a)));
+    for (c, a) in extra.filter(|(_, a)| !path.is_empty() && a.pack["path"] == path) {
+        if let Some(p) = added(&c.label, path, &a.pack) {
+            return Ok(p);
+        }
     }
     let pack = store.kind(KIND)?;
     if !path.is_empty() && pack.has(path::ANNOUNCER_PACKS) {
@@ -362,5 +475,28 @@ fn by_path<F: Typed>(path: &str, bytes: &[u8], f: F) -> Result<F::Out, String> {
         p if p.starts_with("/GameData/Char/") => f.go::<CharData>(bytes),
         p if p.starts_with("/GameData/Stage/") => f.go::<StageEntry>(bytes),
         p => Err(format!("no entry kind for {p}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cosmetics file names a taunt's clips alone: each clip the fighter lacks takes its path from the animation
+    /// kind, one it has keeps its own, one no entry holds is left out.
+    #[test]
+    fn an_added_montage_brings_its_clips() {
+        let seg = |anim: &str| serde_json::json!({ "anim": anim, "animType": "AnimSequence", "start": 0, "a0": 0, "a1": 1, "rate": 1, "loops": 1 });
+        let m: fighter::Montage = serde_json::from_value(serde_json::json!({
+            "name": "M", "length": 1, "blendIn": 0, "blendOut": 0, "autoBlendOut": true, "blendOutTriggerTime": -1,
+            "rateScale": 1, "sections": [], "notifies": [],
+            "slots": [{ "slot": "DefaultSlot", "segments": [seg("Own"), seg("Wave"), seg("Wave"), seg("Gone")] }]
+        }))
+        .unwrap();
+        let mut clips: IndexMap<String, String> = [("Own".to_owned(), "/A/Own.Own".to_owned())].into_iter().collect();
+        let kind = ["/B/BigWave.BigWave", "/B/Own.Own", "/B/Wave.Wave"];
+        add_clips(&mut clips, &m, || kind.into_iter());
+        let got: Vec<_> = clips.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(got, [("Own", "/A/Own.Own"), ("Wave", "/B/Wave.Wave")]);
     }
 }

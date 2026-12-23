@@ -774,11 +774,11 @@ pub const REBUILD_TITLE: &str = "Rebuild the game?";
 pub const REBUILD_ASK: &str = "MVS Classic + builds the game again from your Open Beta. This takes several minutes, and PLAY waits until it is done.";
 pub const REBUILD_GO: &str = "Rebuild";
 pub const NOT_SET_UP: &str = "NOT SET UP";
-/// (the fork's own) Classic's line under "Ready to play": the same game, its mods and added characters off.
-pub const STANDARD_DETAIL: &str = "Your mods are off: the game as it was released";
-/// (the fork's own) Classic's line while the store still holds the mods: PLAY takes them out first.
-pub const STANDARD_PENDING: &str = "Your mods come out when you press PLAY";
-/// (the fork's own) The log's line as Classic takes the mods out.
+/// (the fork's own) Classic's line under "Ready to play": the same game, its added characters off.
+pub const STANDARD_DETAIL: &str = "The released game. Your visual mods work here too";
+/// (the fork's own) Classic's line while the store still holds Classic +'s packages: PLAY takes them out first.
+pub const STANDARD_PENDING: &str = "Your added characters come out when you press PLAY";
+/// (the fork's own) The log's line as Classic takes the packages out, with no look or sound mod to apply.
 pub const TAKING_MODS_OUT: &str = "Taking the mods out for Classic";
 pub fn mode_not_saved(e: &str) -> String {
     format!("The choice of game could not be saved: {e}")
@@ -792,15 +792,39 @@ pub const KIND_ALL: &str = "All";
 pub const KIND_CHARACTERS: &str = "Characters";
 pub const KIND_FEATURES: &str = "Feature packs";
 pub const KIND_LOOKS: &str = "Look and sound";
+pub const KIND_COSMETICS: &str = "Skins and taunts";
 pub const KIND_CHARACTER: &str = "Character";
 pub const KIND_FEATURE: &str = "Feature pack";
 pub const CHARACTER_LINE: &str = "Character, Classic + only";
 pub const FEATURE_LINE: &str = "Feature pack, Classic + only";
+pub const KIND_PERKS: &str = "Perks";
+pub const PERKS_LINE: &str = "Perks, Classic + only";
+pub const PERKS_ABOUT: &str = "Adds perks to every mode.";
+pub const SWITCH_PERKS: &str = "Online players need the same perks file.";
 // The picked mod's panel.
 pub const FEATURE_ABOUT: &str = "Adds something new to the game, such as a mode, a rule or a menu.";
 pub const LOOK_ABOUT: &str = "Changes how a fighter, a stage or a sound looks or sounds in your own game.";
+/// (the fork's own) A cosmetics file (`.mvsskins`), in its panel and its row.
+pub const COSMETICS_ABOUT: &str =
+    "Adds skins, taunts, ring-outs or announcers to pick in the game's menus. The game's own stay as they are.";
+pub const COSMETICS_ADDS: &str = "Adds";
+pub const COSMETICS_READING: &str = "Reading the file\u{2026}";
+pub const ONLINE_COSMETICS: &str = "You can play with anyone. A player without the file sees the default skin. An added taunt or ring-out plays only when everyone in the match has the same ones.";
+pub fn cosmetics_adds(skins: usize, taunts: usize, ring_outs: usize, announcers: usize) -> String {
+    let parts = [(skins, "skin"), (taunts, "taunt"), (ring_outs, "ring-out"), (announcers, "announcer")];
+    let parts: Vec<String> = parts.iter().filter(|p| p.0 > 0).map(|&(n, word)| plural(n, word)).collect();
+    if parts.is_empty() { "Adds nothing this game reads".into() } else { parts.join(", ") }
+}
+pub fn cosmetics_refused(why: &str) -> String {
+    format!("This file cannot be used: {why}")
+}
+/// The cosmetics could not be named to the game: it starts without them.
+pub fn cosmetics_not_set(why: &str) -> String {
+    format!("The added skins and taunts could not be loaded: {why}")
+}
 pub const WORKS_IN: &str = "Works in";
-pub const WORKS_MODDED_NOW: &str = "Classic + for now";
+/// Where a look or sound mod and a cosmetics file work: they change no match, so in both.
+pub const WORKS_BOTH: &str = "Classic, Classic +";
 pub const MOD_ONLINE: &str = "Online";
 pub const ONLINE_SAME: &str = "Everyone in the match needs the same version";
 pub const ONLINE_ALONE: &str = "Only you see and hear it";
@@ -832,6 +856,7 @@ pub fn mod_not_removed(name: &str, e: &str) -> String {
 }
 pub const NO_CHARACTERS: &str = "No added characters in Classic + yet.";
 pub const NO_FEATURE_PACKS: &str = "No feature packs in Classic + yet.";
+pub const NO_COSMETICS: &str = "No added skins or taunts yet. Add a .mvsskins file to get some.";
 /// A character's name from its key ("jason": Jason).
 pub fn character_name(key: &str) -> String {
     let mut c = key.chars();
@@ -842,15 +867,15 @@ pub fn character_name(key: &str) -> String {
 pub const MODS: &str = "Mods";
 pub const OPEN_MODS_FOLDER: &str = "Open mods folder";
 pub const ADD_MOD: &str = "Add mod\u{2026}";
-pub const PICK_MOD: &str = "Select a mod (.pak, .zip or .mvs)";
-pub const PICK_MOD_TYPES: &str = "Mods (.pak, .zip, .mvs)";
+pub const PICK_MOD: &str = "Select a mod";
+pub const PICK_MOD_TYPES: &str = "Mods (.pak, .zip, .mvs, .mvschar, .mvsskins)";
 pub const MODS_WHAT: &str = "A look or sound mod is a .pak file made for the 2022-2023 Open Beta by its players. It changes how a fighter, a stage or a sound looks or sounds in your game.";
 pub const MODS_WORKS: &str = "Looks and sound work: models, textures, recolours, stages, voices and music. Moves, stats and stage collision always stay as the beta had them, so a match plays the same for everyone.";
 pub const MODS_HOW: &str = "Three ways to add one";
 pub const MODS_WAYS: [&str; 3] = [
     "Open mods folder and put the mod's .pak file in it.",
-    "Add mod\u{2026} and choose a .pak, a .zip as mod sites ship them, or a character's .mvs.",
-    "Drag a .pak, .zip or .mvs onto this window.",
+    "Add mod\u{2026} and choose a .pak, a .zip as mod sites ship them, or a character's .mvs or .mvschar.",
+    "Drag a .pak, .zip, .mvs or .mvschar onto this window.",
 ];
 pub const MODS_SIG: &str = "A .sig file that comes with a mod is not needed: MVS Classic + does not read it.";
 pub const MODS_TEAM_COLOURS: &str = "Team colours cover a model mod's own colours: turn off \u{201c}Characters use team colors\u{201d} in the game's Interface settings to see them.";
@@ -925,7 +950,7 @@ pub fn zip_left(files: &[String]) -> String {
     format!("Left in the zip (not a mod's file): {}", files.join(", "))
 }
 pub fn zip_no_pak(zip: &str) -> String {
-    format!("{zip} holds no .pak file: it is not a mod for the beta.")
+    format!("{zip} holds no .pak, .mvsskins or .mvschar file: it is not a mod for the beta.")
 }
 pub fn zip_too_large(name: &str, size: &str) -> String {
     format!("{name} in the zip is {size}, larger than a mod can be: it was not taken out.")
@@ -940,14 +965,14 @@ pub fn pak_too_large(name: &str, size: &str) -> String {
     format!("{name} is {size}, larger than a mod can be: it was not added.")
 }
 pub fn not_a_mod(file: &str) -> String {
-    format!("{file} is not a .pak, .zip or .mvs file.")
+    format!("{file} is not a .pak, .zip, .mvs, .mvschar or .mvsskins file.")
 }
 /// (the fork's own) A package (`.mvs`) added, removed, or one that could not be.
 pub fn package_added(name: &str, version: &str) -> String {
     format!("Added {name} ({version}). Play builds it into Classic + first.")
 }
 pub fn package_removed(name: &str) -> String {
-    format!("{name} was removed. Your .mvs file was not touched.")
+    format!("{name} was removed. The file you added it from was not touched.")
 }
 pub fn package_not_changed(name: &str, why: &str) -> String {
     format!("{name} could not be changed: {why}")

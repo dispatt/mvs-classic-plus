@@ -31,15 +31,15 @@ use mvs_data::{Props, Value};
 use mvs_sim::World;
 use mvs_sim::actors::item::{Item, ItemExt};
 use mvs_sim::actors::projectile::{AttachParentOut, Projectile, attach_parent};
-use mvs_sim::actors::{ActorRef, ItemId, ProjectileId};
+use mvs_sim::actors::{ActorRef, ItemClass, ItemId, ProjectileId};
 use mvs_sim::combat::buff_class::BuffClass;
 use mvs_sim::combat::elem::ElemState;
 use mvs_sim::fighter::FighterId;
 use mvs_sim::names::Name;
 use mvs_sim::registry::entries::ActorHooks;
-use mvs_vfx::math::{rotation_rows, rotator_rows};
+use mvs_vfx::math::{compose_rows, rotation_rows, rotator_rows};
 
-use crate::actor_view::{SkinnedActor, StaticView, Xform, item_rows, xyz};
+use crate::actor_view::{IDENT, SkinnedActor, StaticView, Xform, comp_of, item_rows, place_at, place_under, xyz};
 use crate::anim::Clips;
 use crate::blend::BlendSpaces;
 use crate::frame::{ActorPose, MaterialRef, MeshPose};
@@ -715,13 +715,24 @@ pub(crate) struct StaticModel {
     pub(crate) mats: Vec<MaterialRef>,
 }
 
+/// The music-note prop already imported with Gizmo's effects.
+pub const MARCELINE_NOTE_EFFECT_BONE: &str = "Note";
+pub(crate) const MARCELINE_NOTE_MESH: &str =
+    "/Game/Panda_Main/Characters/C023A/SubMeshes/MusicNotes/MusicNote_01.MusicNote_01";
+
 /// A projectile's SkeletalMeshComponent the shared path draws (projView's skeletal branch): one of the owner's skin
-/// sub-meshes at the component's relative Z and X scale, in its reference pose, turned by the actor's look.
+/// sub-meshes or actor meshes, placed by its relative transform under the actor's rotation (or `look_yaw`/`look_pitch`
+/// for RotateGate projectiles like Morty's grenade).
 #[derive(Debug)]
 struct SkeletalComp {
     view: SkinnedActor,
+    loc: [f64; 3],
+    rot: Rows,
+    scale: [f64; 3],
     z: f64,
     s: f64,
+    use_actor_rot: bool,
+    use_owner_outline: bool,
 }
 
 /// A spawned actor's view as it is kept: a rule's, the shared skeletal component, the
@@ -938,18 +949,22 @@ impl ActorViews {
             .and_then(|p| p.skin.as_deref());
         let skin = host.draws_of(w, from).and_then(|dr| crate::skins::skin_of(fd, dr, pick).ok());
         let part = sub_mesh.as_ref().and_then(|k| skin.as_ref()?.parts.iter().find(|p| p.key.eq_ignore_ascii_case(k)));
-        let (Some(skin), Some(part)) = (skin.as_ref(), part) else {
+        let (info, keys) = if let (Some(skin), Some(part)) = (skin.as_ref(), part) {
+            let info = part.path.as_deref().and_then(|p| host.mesh(p));
+            let keys = host.draws_of(w, from).and_then(|d| {
+                if part.own {
+                    d.actor(&part.mesh, None).map(|a| a.1)
+                } else {
+                    d.set(&skin.name, &part.key, Variant::Local).ok()
+                }
+            });
+            (info, keys)
+        } else if let Some((path, keys)) = host.draws_of(w, from).and_then(|d| d.actor(mesh, None)) {
+            (host.mesh(&path), Some(keys))
+        } else {
             warn_once(&mut self.undrawn, format!("{name}: actor mesh {mesh} is not a skin sub-mesh"));
             return View::Shared;
         };
-        let info = part.path.as_deref().and_then(|p| host.mesh(p));
-        let keys = host.draws_of(w, from).and_then(|d| {
-            if part.own {
-                d.actor(&part.mesh, None).map(|a| a.1)
-            } else {
-                d.set(&skin.name, &part.key, Variant::Local).ok()
-            }
-        });
         let (Some(info), Some(mut keys)) = (info, keys) else {
             warn_once(&mut self.undrawn, format!("{name}: actor mesh {mesh} not loaded"));
             return View::Shared;
@@ -958,10 +973,21 @@ impl ActorViews {
             d.pad_own(&mut keys, &info);
         }
         let scale = pr.scale;
+        let has_rel = (sk.loc[0].abs() > 1e-6 || sk.loc[1].abs() > 1e-6)
+            || sk.rot.iter().zip(IDENT).any(|(a, b)| (a - b).abs() > 1e-6);
+        let use_actor_rot = !pr.rotate_gate && (has_rel || pr.follows);
         View::Skeletal(Box::new(SkeletalComp {
             view: SkinnedActor::new(info, &keys),
+            loc: sk.loc,
+            rot: sk.rot,
+            scale: sk.scale,
             z: sk.loc[2] * f64::from(scale),
             s: sk.scale[0] * f64::from(scale),
+            use_actor_rot,
+            use_owner_outline: class_def(w, a)
+                .and_then(|def| def.p.get("UseOwnerOutline"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }))
     }
 
@@ -1072,22 +1098,47 @@ impl ActorViews {
                     if hidden {
                         continue;
                     }
-                    // UE yaw to the view: the model at rotation.y 0 faces UE +X (yaw -90 is rotation.y +90)
-                    let q = yaw_pitch(f64::from(-pr.look_yaw.to_radians()), f64::from(pr.look_pitch.to_radians()));
-                    let root = math::compose(
-                        [
-                            0.0,
-                            lerp(f64::from(pr.prev_y), f64::from(pr.y)) / 100.0,
-                            -lerp(f64::from(pr.prev_x), f64::from(pr.x)) / 100.0,
-                        ],
-                        [0.0, 0.0, 0.0, 1.0],
-                        [1.0; 3],
-                    );
-                    let local = math::compose([0.0, sc.z / 100.0, 0.0], q, [sc.s; 3]);
-                    let m = math::to_ue(&math::mul(&root, &local));
-                    sc.view.set(&mat_xform(&m));
+                    if sc.use_actor_rot {
+                        let actor_r = actor_rot(w, pr);
+                        let x = lerp(f64::from(pr.prev_x), f64::from(pr.x));
+                        let y = lerp(f64::from(pr.prev_y), f64::from(pr.y));
+                        let mut at = [0.0, -x, y];
+                        for k in 0..3 {
+                            at[k] += scale
+                                * (sc.loc[0] * actor_r[k] + sc.loc[1] * actor_r[3 + k] + sc.loc[2] * actor_r[6 + k]);
+                        }
+                        let xf = Xform {
+                            loc: at,
+                            rot: compose_rows(&sc.rot, &actor_r),
+                            scale: [sc.scale[0] * scale, sc.scale[1] * scale, sc.scale[2] * scale],
+                        };
+                        sc.view.set(&xf);
+                    } else {
+                        // UE yaw to the view: the model at rotation.y 0 faces UE +X (yaw -90 is rotation.y +90)
+                        let q = yaw_pitch(f64::from(-pr.look_yaw.to_radians()), f64::from(pr.look_pitch.to_radians()));
+                        let root = math::compose(
+                            [
+                                0.0,
+                                lerp(f64::from(pr.prev_y), f64::from(pr.y)) / 100.0,
+                                -lerp(f64::from(pr.prev_x), f64::from(pr.x)) / 100.0,
+                            ],
+                            [0.0, 0.0, 0.0, 1.0],
+                            [1.0; 3],
+                        );
+                        let local = math::compose([0.0, sc.z / 100.0, 0.0], q, [sc.s; 3]);
+                        let m = math::to_ue(&math::mul(&root, &local));
+                        sc.view.set(&mat_xform(&m));
+                    }
                     let mut meshes = Vec::new();
                     sc.view.draw(&mut meshes);
+                    if sc.use_owner_outline {
+                        let colour = host.colour(w, owner);
+                        if colour.outline && mvs_sim::fighter::outlines_on(w, owner) {
+                            for mesh in &mut meshes {
+                                mesh.custom_stencil = colour.stencil;
+                            }
+                        }
+                    }
                     out.push(ActorPose { meshes, actor: Some(a), bones: Vec::new(), second: None });
                     continue;
                 }
@@ -1173,6 +1224,12 @@ impl ActorViews {
             push_rule(out, a, meshes, &**m);
             return;
         }
+        if it.class == ItemClass::MarcelineNote {
+            if item_shown(w, it) {
+                self.present_marceline_note(host, w, id, it, alpha, out);
+            }
+            return;
+        }
         if !visible {
             return;
         }
@@ -1191,6 +1248,58 @@ impl ActorViews {
         let z = vec_x(geo, "RelativeLocation", "Z").unwrap_or(0.0) * f64::from(it.scale);
         let s = if it.big_geo { 2.0 } else { vec_x(geo, "RelativeScale3D", "X").unwrap_or(1.0) * f64::from(it.scale) };
         out.push(ActorPose { meshes: vec![static_pose(model, x, y, q, z, s)], ..ActorPose::default() });
+    }
+
+    fn present_marceline_note(
+        &self,
+        host: &ActorHost<'_>,
+        w: &World,
+        id: ItemId,
+        it: &Item,
+        alpha: f64,
+        out: &mut Vec<ActorPose>,
+    ) {
+        let actor = ActorRef::Item(id);
+        let Some(at) = actor_place(w, actor) else { return };
+        let Some(geo) = comp_of(it.def(&w.data).components, "Geo") else { return };
+        let Some(model) = self.models.get(MARCELINE_NOTE_MESH) else { return };
+        let hand = at.holder.and_then(|h| {
+            let socket = mvs_sim::fighter::match_side::hold_socket(w, h);
+            let mut hold = host.hold_place(w, h, &socket)?;
+            if w.names.str(w.fighter(h).ch).eq_ignore_ascii_case("marceline") {
+                let palm = if socket.to_ascii_lowercase().contains("l_") {
+                    "fml_un_L_hand_middle"
+                } else {
+                    "fml_un_R_hand_middle"
+                };
+                let local = Xform { loc: [0.0; 3], rot: crate::actor_view::IDENT, scale: [1.0; 3] };
+                if let Some(center) = host.socket_follow(w, h, palm, &local) {
+                    hold.loc = center.loc;
+                }
+            }
+            Some(hold)
+        });
+        let pose = match hand {
+            Some(hand) => place_at(&geo, &geo.rot, geo.rs, &hand.rot, at.scale, hand.loc),
+            None => {
+                let (x, y) = at.at(alpha);
+                place_under(&geo, &at.rot, at.scale, x, y)
+            }
+        };
+        let mut mesh = static_pose_matrix(model, crate::actor_view::to_world(&pose));
+        if let Some(owner) = at.holder.or(it.owner) {
+            let colour = host.colour(w, owner);
+            if colour.outline && mvs_sim::fighter::outlines_on(w, owner) {
+                mesh.custom_stencil = colour.stencil;
+            }
+        }
+        let effect = Xform { loc: pose.loc, rot: crate::actor_view::IDENT, scale: [1.0; 3] };
+        out.push(ActorPose {
+            actor: Some(actor),
+            meshes: vec![mesh],
+            bones: vec![(Arc::from(MARCELINE_NOTE_EFFECT_BONE), effect)],
+            ..ActorPose::default()
+        });
     }
 }
 
@@ -1234,10 +1343,14 @@ fn actor_bones(m: &dyn ActorMesh) -> Vec<(Arc<str>, Xform)> {
 fn static_pose(m: &StaticModel, x: f64, y: f64, q: [f64; 4], z: f64, s: f64) -> MeshPose {
     let root: Mat4 = math::compose([0.0, y / 100.0, -x / 100.0], q, [1.0; 3]);
     let local = math::compose([0.0, z / 100.0, 0.0], [0.0, 0.0, 0.0, 1.0], [s; 3]);
+    static_pose_matrix(m, math::rows3x4(&math::to_ue(&math::mul(&root, &local))))
+}
+
+fn static_pose_matrix(m: &StaticModel, to_world: [f32; 12]) -> MeshPose {
     MeshPose {
         mesh: Arc::from(m.info.path.as_str()),
         lod: 0,
-        to_world: math::rows3x4(&math::to_ue(&math::mul(&root, &local))),
+        to_world,
         bones: Vec::new(),
         shown: m.info.sections.iter().map(|s| !s.disabled).collect(),
         materials: m.mats.clone(),

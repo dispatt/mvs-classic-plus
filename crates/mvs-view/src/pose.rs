@@ -12,10 +12,12 @@ use mvs_sim::fighter::anim::{AnimKey, MontageSlot};
 use mvs_sim::names::Name;
 use mvs_sim::{Event, World};
 
-use crate::actors::{ActorHost, ActorViews, FighterBones, StaticModel};
+use crate::actors::{ActorHost, ActorViews, FighterBones, MARCELINE_NOTE_MESH, StaticModel};
 use crate::anim::{Clips, HeadScaleStep, Rig};
 use crate::blend::BlendSpaces;
-use crate::chars::{self, CharRender, MinionView, PawnActor, PawnCx, PoseHook, PoseOf, SANDWICH, render_of};
+use crate::chars::{
+    self, CharRender, MinionView, PawnActor, PawnCx, PoseHook, PoseOf, SANDWICH, render_of_data, render_of_world,
+};
 use crate::frame::{ActorPose, FighterPose, MaterialRef, MeshPose, SecondKind};
 use crate::ghost::{self, Ghost};
 use crate::heart_skin;
@@ -86,6 +88,14 @@ struct MontageView {
     own: Option<Mat4>,
     /// The view's shown bones in component space (scratch of the own case).
     cs: Vec<Mat4>,
+    /// Opt-in custom/relaunch transformation flag: hide the fighter's main body & submesh parts while this montage mesh
+    /// is spawned (so an independent-skeleton form replaces the base body cleanly and vanishes when the montage ends).
+    hide_owner_body: bool,
+    /// Optional animation start offset in seconds (`AnimStartTime` on `AnimNotify_SubMeshSpawn_C`) so mid-montage form
+    /// swaps sample their clip/montage in lockstep with the owning montage.
+    anim_start: f64,
+    /// Lock the spawned mesh's root bone when sampling its clip/montage (`LockRoot` or `HideOwnerBody`).
+    lock_root: bool,
 }
 
 /// Where a component mesh hangs (montageMeshAttach's result): the view bone (None: the model) and the matrix under
@@ -146,6 +156,7 @@ pub(crate) struct Rec {
     pub(crate) fid: FighterId,
     pub(crate) id: i32,
     pub(crate) key: String,
+    pub(crate) render: &'static CharRender,
     pub(crate) skin: Skin,
     pub(crate) view: CharView,
     pub(crate) colour: FighterColour,
@@ -733,7 +744,7 @@ impl ViewPoser {
         p.seconds = Seconds::new(&mut p, store, world)?;
         // the minion views of the fighters' modules (made with the match, hidden until a minion lives)
         for f in world.all_ids() {
-            for m in render_of(world.names.str(world.fighter(f).ch)).minions {
+            for m in render_of_world(world, world.names.str(world.fighter(f).ch)).minions {
                 if !world.data.chars.contains_key(m.key) {
                     eprintln!("warning: the match holds no {} (a minion's character): its view is not drawn", m.key);
                     continue;
@@ -750,6 +761,15 @@ impl ViewPoser {
         let info = p.meshes[SANDWICH].clone();
         let mats = prop_materials(&info, drawn.map(|d| d.1).unwrap_or_default());
         p.actors.models.insert("Sandwich", StaticModel { info, mats });
+        let note = mvs_sim::actors::ItemClass::MarcelineNote.name();
+        if world.data.chars.values().any(|c| c.fighter.actors.as_ref().is_some_and(|a| a.contains_key(note))) {
+            let info = p.mesh(store, MARCELINE_NOTE_MESH)?;
+            let mats = prop_materials(
+                &info,
+                vec![Some("/Game/Panda_Main/Characters/BugsBunnyV2/blackMat.blackMat?ctx=locallm".into())],
+            );
+            p.actors.models.insert(MARCELINE_NOTE_MESH, StaticModel { info, mats });
+        }
         Ok(p)
     }
 
@@ -845,7 +865,7 @@ impl ViewPoser {
             return Ok(());
         }
         let mut rec = self.make_rec(store, w, f, &key, skin, colour, None)?;
-        if let Some(c) = render_of(&key).components {
+        if let Some(c) = rec.render.components {
             (c.make)(&mut rec, w, &self.clips[&key], &self.draws[&key], &self.meshes);
         }
         for (h, k) in chars::held_items().zip(&item_keys) {
@@ -868,7 +888,7 @@ impl ViewPoser {
     /// Character `key`'s clips (with its entry's blend spaces' clips), draws and actor meshes, once a match.
     fn load_char(&mut self, store: &mvs_store::Store, w: &World, key: &str) -> Result<()> {
         if !self.clips.contains_key(key) {
-            let render = render_of(key);
+            let render = render_of_world(w, key);
             let blend = match render.blend_spaces {
                 Some(t) => BlendSpaces::bind(store, key, t)?,
                 None => BlendSpaces::default(),
@@ -914,7 +934,7 @@ impl ViewPoser {
             }
         }
         // (the meshes its actors' graphs set that no SCS component holds: the entry's actor_meshes)
-        for n in render_of(key).actor_meshes {
+        for n in render_of_data(key, cd.custom.as_ref()).actor_meshes {
             let Some(path) = cd.fighter.paths.meshes.get(*n) else {
                 eprintln!("warning: {key}: actor mesh {n} is not among the character's mesh paths");
                 continue;
@@ -994,6 +1014,7 @@ impl ViewPoser {
             fid: f,
             id: w.fighter(f).id,
             key: key.to_owned(),
+            render: &CharRender::GENERIC,
             flash: Vec::new(),
             skin,
             view,
@@ -1083,8 +1104,9 @@ impl ViewPoser {
     ) -> Result<Rec> {
         let fi = w.fighter(f);
         let key = key.to_owned();
-        let render: &CharRender = if minion.is_some() { &CharRender::GENERIC } else { render_of(&key) };
         let cd = &w.data.chars[&key];
+        let render: &CharRender =
+            if minion.is_some() { &CharRender::GENERIC } else { render_of_data(&key, cd.custom.as_ref()) };
         self.load_char(store, w, &key)?;
         if minion.is_none() {
             self.load_skin_props(store, cd, &skin.name)?;
@@ -1200,7 +1222,7 @@ impl ViewPoser {
                 hide_minion(r);
                 continue;
             }
-            if let Some(reset) = render_of(&r.key).components.and_then(|c| c.reset) {
+            if let Some(reset) = r.render.components.and_then(|c| c.reset) {
                 reset(r);
             }
         }
@@ -1261,7 +1283,7 @@ impl ViewPoser {
         actors.append(&mut minions);
         // the pawns' own actors, on the bones just presented (a minion's view has none)
         for r in recs.iter_mut().filter(|r| r.minion.is_none()) {
-            let Some(make) = render_of(&r.key).pawn_actors else { continue };
+            let Some(make) = r.render.pawn_actors else { continue };
             let list = r.pawn.get_or_insert_with(|| make(&host, world, r.fid));
             let fi = world.fighter(r.fid);
             let cx = PawnCx {
@@ -1446,7 +1468,7 @@ impl ViewPoser {
             }
             let store = self.store.clone();
             let made = self.add(&store, w, f, None).and_then(|()| {
-                for m in render_of(w.names.str(w.fighter(f).ch)).minions {
+                for m in render_of_world(w, w.names.str(w.fighter(f).ch)).minions {
                     if w.data.chars.contains_key(m.key) {
                         self.add(&store, w, f, Some(m))?;
                     }
@@ -1608,7 +1630,7 @@ impl ViewPoser {
     /// meshes).
     fn place_components(&mut self, w: &World) {
         for r in self.recs.iter_mut().filter(|r| r.follows_fighter()) {
-            if let Some(c) = render_of(&r.key).components {
+            if let Some(c) = r.render.components {
                 (c.place)(r, w);
             }
         }
@@ -1806,10 +1828,19 @@ fn place_view(r: &mut Rec, clips: &mut Clips, w: &World, ghost: Ghost) {
         s.parts(&mut r.intro_vis);
     }
     let has = |set: &indexmap::IndexSet<Name>, t: &str| w.names.get(t).is_some_and(|n| set.contains(&n));
+    let idle_clip = w.names.str(fi.anim.anim);
+    let idle_bass = if matches!(idle_clip, "C031_Nav_IdleAlt_Enter" | "C031_Nav_IdleAlt") {
+        clips
+            .get(idle_clip)
+            .and_then(|clip| crate::curves::clip_curve(clips, clip, "show_Bass", f64::from(fi.anim.anim_time)))
+    } else {
+        None
+    };
     for (k, t) in r.skin.part_tags.iter().enumerate() {
         r.view.part_on[k] = match (kept.filter(|_| parts_only), t) {
             (Some(kept), Some(t)) => has(kept, t),
             (Some(_), None) => false,
+            (None, Some(t)) if t == "guitar" && idle_bass.is_some() => idle_bass.is_some_and(|value| value > 0.5),
             (None, Some(t)) => !has(&fi.pose.sub_hidden, t),
             // (a part the sim keeps no tag of: its skin's initial visibility, or the skin intro's state)
             (None, None) if si.is_some() && r.intro_vis[k] >= 0 => r.intro_vis[k] == 1,
@@ -2046,6 +2077,10 @@ fn place_montage_meshes(r: &mut Rec, w: &World, draws: &FighterDraws, meshes: &M
     let list = &fi.montages.montage_meshes;
     let data = &w.data.chars[&r.key].fighter;
     let anim_of = |a: Name| Some(w.names.str(a)).filter(|s| !s.is_empty());
+    let active_pos = |anim: Name| -> Option<f64> {
+        let m = fi.montages.montage.as_ref()?;
+        (m.montage.name == anim).then_some(m.pos)
+    };
     r.montage.retain(|m| list.iter().any(|e| e.mesh == m.name));
     for e in list {
         if let Some(mv) = r.montage.iter_mut().find(|m| m.name == e.mesh) {
@@ -2056,7 +2091,8 @@ fn place_montage_meshes(r: &mut Rec, w: &World, draws: &FighterDraws, meshes: &M
                 }
                 mv.anim = e.anim;
             }
-            pose_montage_mesh(&r.view, mv, f64::from(e.age) * STEP, e.looping, clips);
+            let synced = mv.lock_root.then(|| active_pos(mv.anim)).flatten();
+            pose_montage_mesh(&r.view, mv, f64::from(e.age) * STEP, synced, e.looping, clips);
             continue;
         }
         let name = w.names.str(e.mesh);
@@ -2080,8 +2116,26 @@ fn place_montage_meshes(r: &mut Rec, w: &World, draws: &FighterDraws, meshes: &M
         let skin =
             info.skeleton.is_some().then(|| SocketSkin::new(&info, clips, mesh_clip(clips, data, anim_of(e.anim))));
         let own = own.then_some(matrix);
-        let mut mv = MontageView { name: e.mesh, info, mats, bone, matrix, skin, anim: e.anim, own, cs: Vec::new() };
-        pose_montage_mesh(&r.view, &mut mv, f64::from(e.age) * STEP, e.looping, clips);
+        let hide_owner_body = spawn.and_then(|p| p.get("HideOwnerBody")).and_then(Value::as_bool).unwrap_or(false);
+        let lock_root =
+            hide_owner_body || spawn.and_then(|p| p.get("LockRoot")).and_then(Value::as_bool).unwrap_or(false);
+        let anim_start = spawn.and_then(|p| p.get("AnimStartTime")).and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+        let mut mv = MontageView {
+            name: e.mesh,
+            info,
+            mats,
+            bone,
+            matrix,
+            skin,
+            anim: e.anim,
+            own,
+            cs: Vec::new(),
+            hide_owner_body,
+            anim_start,
+            lock_root,
+        };
+        let synced = mv.lock_root.then(|| active_pos(mv.anim)).flatten();
+        pose_montage_mesh(&r.view, &mut mv, f64::from(e.age) * STEP, synced, e.looping, clips);
         r.montage.push(mv);
     }
 }
@@ -2090,9 +2144,25 @@ fn place_montage_meshes(r: &mut Rec, w: &World, draws: &FighterDraws, meshes: &M
 /// node, its holder's matrix (ownBoneLocal facing left: the attach parent follows a turn, the offset stays the spawn's).
 // Unverified: B of ownBoneLocal is the bone's world matrix of the tick's pose; a bone object of the view holds the pose
 // its last frame drew.
-fn pose_montage_mesh(view: &CharView, mv: &mut MontageView, age: f64, looped: bool, clips: &mut Clips) {
+fn pose_montage_mesh(
+    view: &CharView,
+    mv: &mut MontageView,
+    age: f64,
+    synced_pos: Option<f64>,
+    looped: bool,
+    clips: &mut Clips,
+) {
     if let Some(sk) = &mut mv.skin {
-        sk.pose_at(clips, age, looped);
+        if let Some(pos) = synced_pos {
+            sk.pose_at_montage_pos(clips, pos, sk.root());
+        } else {
+            let t = mv.anim_start + age;
+            if mv.lock_root {
+                sk.pose_locked(clips, t, looped, sk.root());
+            } else {
+                sk.pose_at(clips, t, looped);
+            }
+        }
     }
     // (a bone the view lacks: the holder hangs on the model, whose matrix is then B)
     if let Some(rel) = mv.own {
@@ -2152,7 +2222,23 @@ pub(crate) fn preview_mesh_add(
     let anim = p.get("Animation").and_then(Value::as_str).filter(|s| !s.is_empty());
     let skin = info.skeleton.is_some().then(|| SocketSkin::new(&info, clips, mesh_clip(clips, &cd.fighter, anim)));
     let own = own.then_some(matrix);
-    r.montage.push(MontageView { name: mesh, info, mats, bone, matrix, skin, anim: mesh, own, cs: Vec::new() });
+    let hide_owner_body = p.get("HideOwnerBody").and_then(Value::as_bool).unwrap_or(false);
+    let lock_root = hide_owner_body || p.get("LockRoot").and_then(Value::as_bool).unwrap_or(false);
+    let anim_start = p.get("AnimStartTime").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+    r.montage.push(MontageView {
+        name: mesh,
+        info,
+        mats,
+        bone,
+        matrix,
+        skin,
+        anim: mesh,
+        own,
+        cs: Vec::new(),
+        hide_owner_body,
+        anim_start,
+        lock_root,
+    });
     Ok(true)
 }
 
@@ -2241,7 +2327,7 @@ pub(crate) fn preview_mesh_anim(
 pub(crate) fn preview_mesh_pose(r: &mut Rec, clips: &mut Clips, mesh: Name, age: f64, looped: bool) {
     let Rec { view, montage, .. } = r;
     if let Some(mv) = montage.iter_mut().find(|m| m.name == mesh) {
-        pose_montage_mesh(view, mv, age, looped, clips);
+        pose_montage_mesh(view, mv, age, None, looped, clips);
     }
 }
 
@@ -2381,56 +2467,29 @@ fn mirror_bones(info: &MeshInfo, mirror: &[DrawBone], bones: &mut [[f32; 12]], c
     }
 }
 
-/// `setPropMirror`, with `turns` and no copied props: per part, the draw bone of each mirrored bone
-/// it is skinned to. The mirror node's mirrored prop bones B draw at F_B x the view's bone partner(B) facing left (the
-/// prop meshes, VisMesh children of BodyMesh with CharacterMesh0 as master pose, take two scales and so show the
-/// node's mirrored bones unscaled), at B facing right. A section whose joints are all kept is drawn on the view's
-/// bones; one weighted to mirrored and kept bones is refused.
-// Unverified: not checked against the running game; a prop mesh on kept bones (the Trident: the body's picture
-// reflected in depth) is not handled.
-// Deviation: a section's mesh is bound to the draw bones when its own joints are mirrored and a kept-only
-// section stays on the view's bones; a MeshPose has one bone list, so a part with both kinds of section draws every
-// section on the draw bones (warned; the draw bones are only the mirrored joints, which a kept section does not use).
+/// A left-facing prop uses its mirrored joints and keeps the regular pose on the other joints.
 fn prop_mirror(
     parts: &[ViewMesh],
     part_bones: &[Vec<usize>],
     names: &[String],
     skel: &mvs_data::fighter::Skeleton,
-) -> Result<Vec<Vec<DrawBone>>> {
+) -> Vec<Vec<DrawBone>> {
     let axis_of = |n: &str| skel.flip.as_ref().and_then(|f| f.get(n)).map_or("Y", String::as_str);
     let mut out = Vec::with_capacity(parts.len());
     for (p, map) in parts.iter().zip(part_bones) {
-        let info = &p.info;
-        let own = |j: usize| names[map[j]].as_str();
         let mut draws = vec![None; map.len()];
-        let mut any = false;
-        let mut kept_only = false;
-        for (k, used) in info.used_joints.iter().enumerate() {
-            let mirrored = used.iter().filter(|&&j| axis_of(own(j)) != "None").count();
-            if mirrored == 0 {
-                kept_only |= !used.is_empty();
-                continue;
-            }
-            if mirrored != used.len() {
-                return Err(Error::Format {
-                    what: format!("prop mirror: {} section {k}", info.path),
-                    why: "weighted to mirrored and kept bones".into(),
-                });
-            }
-            any = true;
-            for &j in used {
-                let n = own(j);
-                let flip = crate::view::flip_scale(axis_of(n)).expect("a mirrored bone");
-                let partner = skel.mirror.get(n).and_then(|m| names.iter().position(|x| x == m)).unwrap_or(map[j]);
-                draws[j] = Some((partner, flip));
-            }
+        for &joint in p.info.used_joints.iter().flatten() {
+            let bone = names[map[joint]].as_str();
+            let Some(flip) = crate::view::flip_scale(axis_of(bone)) else { continue };
+            let partner = skel.mirror.get(bone).and_then(|m| names.iter().position(|name| name == m));
+            draws[joint] = Some((partner.unwrap_or(map[joint]), flip));
         }
-        if any && kept_only {
-            eprintln!("warning: prop mirror: {} has sections on kept bones and on mirrored ones", info.path);
+        if draws.iter().all(Option::is_none) {
+            draws.clear();
         }
-        out.push(if any { draws } else { Vec::new() });
+        out.push(draws);
     }
-    Ok(out)
+    out
 }
 
 /// What [`build_rec`] makes a view of: the fighter (FighterId, pawn id), its character's data, skin and colour, the
@@ -2501,7 +2560,7 @@ pub(crate) fn build_rec(m: RecMake<'_>, clips: &mut Clips, blend: &BlendSpaces, 
     });
     view.head_step = HeadScaleStep::new(&view.rig.names, render.head_scale);
     let part_mirror = if render.turns && !render.copied_props {
-        prop_mirror(&parts, &part_bones, &view.rig.names, &cd.fighter.skeleton)?
+        prop_mirror(&parts, &part_bones, &view.rig.names, &cd.fighter.skeleton)
     } else {
         vec![Vec::new(); parts.len()]
     };
@@ -2516,6 +2575,7 @@ pub(crate) fn build_rec(m: RecMake<'_>, clips: &mut Clips, blend: &BlendSpaces, 
         fid,
         id,
         key: key.clone(),
+        render,
         flash: draws.skinned(&skin.name),
         skin,
         view,
@@ -2644,7 +2704,8 @@ pub(crate) fn meshes_into(r: &Rec, cs: &[Mat4], cs_ue: &[Mat4], out: &mut Vec<Me
     let drawn = |p: &mut MeshPose, m: &ViewMesh| {
         p.shown.extend(m.info.sections.iter().map(|s| !s.disabled && m.mats.get(s.slot).is_some_and(Option::is_some)));
     };
-    if !r.view.parts_only {
+    let hide_body = r.montage.iter().any(|mv| mv.hide_owner_body);
+    if !r.view.parts_only && !hide_body {
         let body = out.next();
         skinned(body, &r.body, None, stencil);
         drawn(body, &r.body);
@@ -2674,12 +2735,14 @@ pub(crate) fn meshes_into(r: &Rec, cs: &[Mat4], cs_ue: &[Mat4], out: &mut Vec<Me
             }
         }
     };
-    for (k, p) in r.parts.iter().enumerate() {
-        if r.view.part_on[k] {
-            let m = out.next();
-            part(m, k, p, stencil);
-            drawn(m, p);
-            own(m, p);
+    if !hide_body {
+        for (k, p) in r.parts.iter().enumerate() {
+            if r.view.part_on[k] {
+                let m = out.next();
+                part(m, k, p, stencil);
+                drawn(m, p);
+                own(m, p);
+            }
         }
     }
     // Deviation: the main mesh's overlay copy leaves out a disabled section, where the view draws it (no Shaggy mesh

@@ -102,6 +102,7 @@ pub struct NetLobby {
     /// A lobby joined by a code, kept after the open takes `join_code`.
     by_code: bool,
     compat: String,
+    cosmetics: String,
     session: Option<Taken>,
     opening: bool,
     /// Closed for good (left, kicked, lost).
@@ -131,8 +132,9 @@ pub struct NetLobby {
 
 impl NetLobby {
     /// `signed_in_as`: the sign-in's id; `join`: the lobby code to join (None: a lobby of this player's own);
-    /// `compat`: the game's compatibility id.
-    pub fn new(signed_in_as: &str, join: Option<String>, compat: &str, name: &str) -> NetLobby {
+    /// `compat`: the game's compatibility id; `cosmetics`: the id of its added taunts and ring-outs
+    /// (`mvs_protocol::mods`).
+    pub fn new(signed_in_as: &str, join: Option<String>, compat: &str, cosmetics: &str, name: &str) -> NetLobby {
         NetLobby {
             id: String::new(),
             rules: LobbyRules::new(),
@@ -140,6 +142,7 @@ impl NetLobby {
             by_code: join.is_some(),
             join_code: join,
             compat: compat.to_string(),
+            cosmetics: cosmetics.to_string(),
             session: None,
             opening: false,
             gone: false,
@@ -291,9 +294,10 @@ impl NetLobby {
         }
         self.session = Some(Taken::of(view));
         // the greeting of the open: lobby.join with the code, or lobby.enter (each carries the compatibility id)
+        let (compat, cosmetics) = (self.compat.clone(), self.cosmetics.clone());
         let m = match self.opening_join.take() {
-            Some(lobby) => ClientMessage::LobbyJoin { lobby, compat: self.compat.clone() },
-            None => ClientMessage::LobbyEnter { compat: self.compat.clone() },
+            Some(lobby) => ClientMessage::LobbyJoin { lobby, compat, cosmetics },
+            None => ClientMessage::LobbyEnter { compat, cosmetics },
         };
         self.send(m);
     }
@@ -543,8 +547,8 @@ impl NetLobby {
     pub fn start(&mut self) {
         let join = self.join_code.take();
         if self.session.is_some() && join.is_none() {
-            let compat = self.compat.clone();
-            self.send(ClientMessage::LobbyEnter { compat });
+            let (compat, cosmetics) = (self.compat.clone(), self.cosmetics.clone());
+            self.send(ClientMessage::LobbyEnter { compat, cosmetics });
         } else if !self.opening {
             self.open(join);
         }
@@ -698,7 +702,7 @@ mod tests {
     use super::*;
 
     fn lobby() -> NetLobby {
-        let mut n = NetLobby::new("me", None, "", "Me");
+        let mut n = NetLobby::new("me", None, "", "", "Me");
         n.session = Some(Taken { me: "me".into(), ..Taken::default() });
         n
     }

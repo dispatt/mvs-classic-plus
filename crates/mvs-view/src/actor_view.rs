@@ -47,7 +47,7 @@ pub fn item_rows(it: &Item) -> Rows {
 }
 
 /// UE's row-vector transform as the frame's FMatrix3x4 (StaticView.set's matrix).
-fn to_world(x: &Xform) -> [f32; 12] {
+pub(crate) fn to_world(x: &Xform) -> [f32; 12] {
     let (r, s, l) = (&x.rot, &x.scale, &x.loc);
     let mut o = [0.0f32; 12];
     for k in 0..3 {

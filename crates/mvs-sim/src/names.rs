@@ -16,6 +16,11 @@ impl Name {
     pub fn is_none(self) -> bool {
         self == Name::NONE
     }
+
+    /// (the fork's own) Whether only the cosmetics brought the name ([`COSMETIC_BASE`]).
+    pub fn is_cosmetic(self) -> bool {
+        (COSMETIC_BASE..FORK_BASE).contains(&self.0)
+    }
 }
 
 impl StateHash for Name {
@@ -30,6 +35,8 @@ impl StateHash for Name {
 #[derive(Clone, Debug)]
 pub struct Names {
     set: IndexSet<Box<str>>,
+    /// (the fork's own) The names only the cosmetics brought, numbered from [`COSMETIC_BASE`].
+    cosmetic: IndexSet<Box<str>>,
 }
 
 impl Default for Names {
@@ -39,7 +46,7 @@ impl Default for Names {
         for s in CODE {
             set.insert(Box::from(*s));
         }
-        Names { set }
+        Names { set, cosmetic: IndexSet::new() }
     }
 }
 
@@ -48,6 +55,9 @@ include!(concat!(env!("OUT_DIR"), "/code_names.rs"));
 /// (the fork's own) The first id of `FORK_CODE`'s names: far above any id the table gives, so the names only a
 /// package fighter's rules code holds never shift the beta's (whose ids go into the state hash).
 pub const FORK_BASE: u32 = 0x8000_0000;
+/// (the fork's own) The first id of the names only the cosmetics brought (`world::bind::intern_cosmetics`), as far
+/// above the table's.
+pub const COSMETIC_BASE: u32 = 0x4000_0000;
 
 const fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -129,17 +139,28 @@ impl Names {
         name_at(i)
     }
 
+    /// (the fork's own) Interns a name the cosmetics brought: in a range of its own when the match's data lacks it.
+    pub fn intern_cosmetic(&mut self, s: &str) {
+        if fork_id(s).is_none() && !self.set.contains(s) {
+            self.cosmetic.insert(Box::from(s));
+        }
+    }
+
     /// The name of `s` if it was interned at bind.
     pub fn get(&self, s: &str) -> Option<Name> {
         if let Some(n) = fork_id(s) {
             return Some(n);
         }
-        self.set.get_index_of(s).map(name_at)
+        let cosmetic = || self.cosmetic.get_index_of(s).map(|i| Name(COSMETIC_BASE + name_at(i).0));
+        self.set.get_index_of(s).map(name_at).or_else(cosmetic)
     }
 
     pub fn str(&self, n: Name) -> &str {
         if n.0 >= FORK_BASE {
             return code_str(n).unwrap_or("");
+        }
+        if n.0 >= COSMETIC_BASE {
+            return self.cosmetic.get_index((n.0 - COSMETIC_BASE) as usize).map_or("", |s| s);
         }
         self.set.get_index(n.0 as usize).map_or("", |s| s)
     }
@@ -156,6 +177,21 @@ mod tests {
         assert_eq!(names.get("SmallForceFeedbackRumbleEffect"), Some(n));
         assert_eq!(names.str(n), "SmallForceFeedbackRumbleEffect");
         assert_eq!(names.get(""), Some(Name::NONE));
+    }
+
+    #[test]
+    fn a_cosmetics_name_shifts_no_other() {
+        let mut names = Names::default();
+        names.intern("ZqBefore");
+        let mut plain = names.clone();
+        names.intern_cosmetic("Mod_ZqTaunt");
+        names.intern_cosmetic("ZqBefore");
+        let n = names.get("Mod_ZqTaunt").expect("interned");
+        assert!(n.is_cosmetic());
+        assert_eq!(names.str(n), "Mod_ZqTaunt");
+        assert_eq!(names.get("ZqBefore"), plain.get("ZqBefore"));
+        assert_eq!(names.intern("ZqAfter"), plain.intern("ZqAfter"));
+        assert_eq!(code_str(n), None);
     }
 
     #[test]

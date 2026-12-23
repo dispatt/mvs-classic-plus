@@ -352,6 +352,7 @@ pub fn hitstun_ended(w: &mut World, f: FighterId) {
     let x = w.fighter_mut(f);
     x.fast_fall.ff_triggered = false; // BPI_SetFastFallTriggered(false)
     x.hit.hitstun_end_time = x.clock.time;
+    x.decay.combo_projectile_hits.clear();
     let id = x.id;
     x.events.push(Event::SmokeTrail { fighter: id, on: false }); // HitStunEnded -> StopSmokeTrailMulticast
     buff_signal(w, f, BuffSignal::HitStunEnded, BuffSignalArg::default());
@@ -711,7 +712,7 @@ pub fn try_bounce(w: &mut World, f: FighterId, nx: Real, ny: Real, landing: bool
         knock_back_scaling: None,
         hit_stun_mult: None,
     };
-    register_hit_from(w, f, att, &dh, true, att);
+    register_hit_from(w, f, att, &dh, true, att, true);
     // The taken conditions' Attacker: the bounce's dealer, no hit box; no Instigator handed on.
     // Unverified: the bounce's damage alone goes through the taken pass (a 1.0 probe); its HitPause, direction and
     // effect are not taken from it (the bounce's DamageAndLaunch not read for them).

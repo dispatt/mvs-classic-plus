@@ -81,10 +81,21 @@ pub fn fresh(setup: &MatchSetup, seed: i32) -> Option<Harness> {
 
 /// [`fresh`] on the stage `stage` (its key, as a header's `stage`).
 pub fn fresh_on(setup: &MatchSetup, seed: i32, stage: &str) -> Option<Harness> {
+    fresh_edited(setup, seed, stage, |_| {})
+}
+
+/// [`fresh_on`] with `edit` run over the data (a test's package entry).
+pub fn fresh_edited(
+    setup: &MatchSetup,
+    seed: i32,
+    stage: &str,
+    edit: impl FnOnce(&mut mvs_data::GameData),
+) -> Option<Harness> {
     let store = store()?;
     let keys = crate::keys_of(setup);
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let data = mvs_data::GameData::load(&store, &refs, stage).expect("the gamedata kind loads");
+    let mut data = mvs_data::GameData::load(&store, &refs, stage).expect("the gamedata kind loads");
+    edit(&mut data);
     let book = Book::new(&data);
     let w = World::new(std::sync::Arc::new(data), seed, setup).expect("binds");
     Some(Harness { w, book, trace: None, at: 0, inputs: Vec::new(), stable: false })

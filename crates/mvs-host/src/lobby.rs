@@ -152,7 +152,9 @@ impl Core {
             self.send(k, &ServerMessage::LobbyError { why: LobbyErrorWhy::CompatMissing, name: None });
             return false;
         }
-        self.cm(k).compat = compat;
+        let c = self.cm(k);
+        c.compat = compat;
+        c.cosmetics = compat_of(m.get("cosmetics").unwrap_or(&Value::Null));
         true
     }
 

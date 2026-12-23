@@ -538,6 +538,8 @@ pub const PROTOCOL_DIFFERS: &str =
 pub const HOST_PROTOCOL_DIFFERS: &str =
     "The host plays another version of the game. Update your game, or ask the host to update theirs";
 /// The queue's close when matchmaking's server runs another version and Epic is not signed in.
+/// (the fork's own) The queue asked with an added character on.
+pub const QUEUE_ADDED: &str = "Matchmaking is off while an added character is on. Turn it off in the launcher's Mods page, or play a custom game over Steam.";
 pub const QUEUE_RELAY_VERSION: &str =
     "Matchmaking's server runs another version of the game. Update the game, or wait for the server's update";
 
@@ -666,6 +668,8 @@ pub const LOBBY_ON_EPIC: &str = "via Epic";
 pub const LOBBY_ON_STEAM: &str = "via Steam";
 /// Why a lobby is local, after the state: the lobby's own reasons here, online play's are the `WHY_` words. What
 /// to do, the line's tip (`_DO`).
+pub const LOBBY_LOCAL_ADDED: &str = "An added character is on";
+pub const LOBBY_LOCAL_ADDED_DO: &str = "Start Steam to host online, or turn the character off";
 pub const LOBBY_LOCAL_RELAY_VERSION: &str = "Server version differs";
 pub const LOBBY_LOCAL_RELAY_VERSION_DO: &str = "Update the game, or wait for the server's update";
 pub const LOBBY_LOCAL_CANNOT_HOST: &str = "Server can't host lobbies";

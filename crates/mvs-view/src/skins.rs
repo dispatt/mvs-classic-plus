@@ -539,8 +539,12 @@ pub fn skin_of(d: &FighterData, draws: &FighterDraws, pick: Option<&str>) -> Res
             None => (false, false, None),
         };
         let sim = has && sim_tags.contains(&tag);
+        // (the fork's own) a part only an added skin has: its own record says whether it is shown from the start
+        let own = !has
+            && draws.added.contains(name)
+            && subs.iter().any(|m| m.key.eq_ignore_ascii_case(&p.key) && m.tags.iter().any(|t| t == "PrimaryMesh"));
         part_tags.push(sim.then(|| tag.clone()));
-        part_init.push(has && (sim || primary));
+        part_init.push(has && (sim || primary) || own);
         part_armor.push(armor);
     }
     let def_intro =
@@ -567,6 +571,20 @@ pub struct FighterDraws {
     skin_slots: serde_json::Value,
     actors: serde_json::Value,
     materials: std::sync::Arc<mvs_store::Pack>,
+    /// (the fork's own) The skins the cosmetics added.
+    added: std::collections::HashSet<String>,
+}
+
+/// (the fork's own) The base skin whose name the fighter `key`'s props keyed by skin start with; None for a fighter
+/// with no such prop.
+fn prop_base(key: &str) -> Option<&'static str> {
+    match key {
+        "velma" => Some("Velma"),
+        "bugs" => Some("BugsBunny"),
+        "rick" => Some("C020_S00"),
+        "taz" => Some("C015_Default"),
+        _ => None,
+    }
 }
 
 /// A DrawRef's material object path (the `?ctx=` context off).
@@ -581,9 +599,50 @@ impl std::fmt::Debug for FighterDraws {
 }
 
 impl FighterDraws {
-    /// The fighter kind's entry of the character `key` (`/<dir>/<key>.<key>`).
+    /// The fighter kind's entry of the character `key` (`/<dir>/<key>.<key>`), with the skins the cosmetics add to it.
     pub fn load(store: &mvs_store::Store, key: &str) -> Result<FighterDraws> {
-        FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)
+        let mut draws = FighterDraws::read(&*store.kind("fighter")?, store.kind("material")?, key)?;
+        for c in store.cosmetics() {
+            for v in c.fighters.get(key).into_iter().flatten() {
+                draws.add_skin(key, &c.label, v);
+            }
+        }
+        Ok(draws)
+    }
+
+    /// (the fork's own) The skin `v` of the cosmetics `label` added to the fighter `key`; a skin of its name stays as
+    /// it is.
+    fn add_skin(&mut self, key: &str, label: &str, v: &mvs_store::cosmetics::SkinVariant) {
+        if self.looks.contains_key(&v.name) {
+            return;
+        }
+        let Some(meshes) = mvs_data::added(label, &v.name, &v.meshes) else { return };
+        if !self.skin_slots.is_object() {
+            self.skin_slots = serde_json::json!({});
+        }
+        self.skin_slots[&v.name] = v.slots.clone();
+        self.looks.insert(v.name.clone(), meshes);
+        self.added.insert(v.name.clone());
+        // (Velma's megaphone, Bugs' brush and the like are actors keyed "<skin>.<prop>": an added skin has none, so it
+        // takes the base skin's)
+        if let Some(base) = prop_base(key) {
+            self.add_props(base, &v.name);
+        }
+    }
+
+    /// (the fork's own) `skin`'s props copied from the base skin's, those it lacks.
+    fn add_props(&mut self, base: &str, skin: &str) {
+        let Some(actors) = self.actors.as_object_mut() else { return };
+        let props: Vec<(String, serde_json::Value)> = actors
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(base)?.strip_prefix('.')?.to_owned(), v.clone())))
+            .collect();
+        for (prop, mut row) in props {
+            if row.is_object() {
+                row["skin"] = skin.into();
+            }
+            actors.entry(format!("{skin}.{prop}")).or_insert(row);
+        }
     }
 
     /// [`FighterDraws::load`] once per store: the store's one copy, shared by every match and preview of the fighter.
@@ -614,12 +673,19 @@ impl FighterDraws {
             skin_slots: v.get("skinSlots").cloned().unwrap_or_default(),
             actors: v.get("actors").cloned().unwrap_or_default(),
             materials,
+            added: Default::default(),
         })
     }
 
     /// An actors table alone (the items entry's draws: crate::items), no skin sets; `materials` the material kind's.
     pub(crate) fn of_actors(actors: serde_json::Value, materials: std::sync::Arc<mvs_store::Pack>) -> FighterDraws {
-        FighterDraws { looks: Map::new(), skin_slots: serde_json::Value::Null, actors, materials }
+        FighterDraws {
+            looks: Map::new(),
+            skin_slots: serde_json::Value::Null,
+            actors,
+            materials,
+            added: Default::default(),
+        }
     }
 
     /// The meshes of skin `name` (a SkinData asset name the picker offers).

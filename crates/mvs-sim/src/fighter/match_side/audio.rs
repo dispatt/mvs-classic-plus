@@ -118,6 +118,11 @@ pub fn move_fx(w: &mut World, f: FighterId, kind: MoveFxKind) {
             surface_sfx(w, f, slide, y, true, Some(key), None);
             surface_sfx(w, f, attach, y, true, None, None);
         }
+        MoveFxKind::MarcelineWindRight
+        | MoveFxKind::MarcelineWindLeft
+        | MoveFxKind::MarcelineWindUp
+        | MoveFxKind::MarcelineWindDown
+        | MoveFxKind::MarcelineSlam => {}
         MoveFxKind::WallOff => {
             let exit = sfx_of(w, &d.wall_exit);
             sound_stop(w, f, key, C::WALL_SLIDE_STOP_FADE);

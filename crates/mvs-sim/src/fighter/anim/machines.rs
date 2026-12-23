@@ -520,6 +520,8 @@ fn ground_states(w: &mut World, f: FighterId, first: &mut Option<(Real, bool)>) 
         p,
     };
     let (speed, crouch, mont, cto) = (g.speed, g.crouch, g.mont, g.cto);
+    let bass_idle =
+        fi.ch == crate::combat::perks::marceline::KEY && an.alt_enter.as_deref() == Some("C031_Nav_IdleAlt_Enter");
     let cr = g.p.ex.crouch_run.as_ref();
     let names = w.names.clone();
     let clip = |s: &Option<String>| nmo(&names, s);
@@ -682,7 +684,7 @@ fn ground_states(w: &mut World, f: FighterId, first: &mut Option<(Real, bool)>) 
                 set_gs(w, f, GroundState::IdleReset, clip(&an.idle), 0.0, NO_OPT);
             } else if crouch && !edge {
                 g.to_crouch(w, f);
-            } else if !edge && gs_time > crate::math::narrow(g.p.ex.alt_idle_delay) && frac > 0.5 {
+            } else if !edge && (bass_idle || (gs_time > crate::math::narrow(g.p.ex.alt_idle_delay) && frac > 0.5)) {
                 // the set's AlternateIdle_TimeDelay
                 set_gs(w, f, GroundState::AltEnter, clip(&an.alt_enter), 0.1, NO_OPT);
             } else {

@@ -116,6 +116,12 @@ pub enum MoveFxKind {
     WallOff,
     /// SFX_Wall_Disable: the wall trail, dust and slide loop off while the pawn stays on the wall.
     WallDisable,
+    // (the fork's Marceline)
+    MarcelineWindRight,
+    MarcelineWindLeft,
+    MarcelineWindUp,
+    MarcelineWindDown,
+    MarcelineSlam,
 }
 
 /// `disguiseFx`'s `kind`.

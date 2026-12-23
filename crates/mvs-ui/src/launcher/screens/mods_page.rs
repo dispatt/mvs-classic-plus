@@ -97,11 +97,12 @@ const ICON_LOOK: Icon = &[
 ];
 
 /// The kinds' filters: a kind (None: every mod) and its label.
-const KINDS: [(Option<ModKind>, &str); 4] = [
+const KINDS: [(Option<ModKind>, &str); 5] = [
     (None, w::KIND_ALL),
     (Some(ModKind::Character), w::KIND_CHARACTERS),
     (Some(ModKind::Feature), w::KIND_FEATURES),
     (Some(ModKind::Look), w::KIND_LOOKS),
+    (Some(ModKind::Cosmetic), w::KIND_COSMETICS),
 ];
 
 /// A kind's name, its tile's colour and its icon.
@@ -109,7 +110,9 @@ fn kind_look(k: ModKind) -> (&'static str, Rgba, Icon) {
     match k {
         ModKind::Character => (w::KIND_CHARACTER, PICKED, ICON_CHARACTER),
         ModKind::Feature => (w::KIND_FEATURE, PICKED, ICON_FEATURE),
+        ModKind::Perks => (w::KIND_PERKS, PICKED, ICON_FEATURE),
         ModKind::Look => (w::KIND_LOOKS, PICKED, ICON_LOOK),
+        ModKind::Cosmetic => (w::KIND_COSMETICS, PICKED, ICON_LOOK),
     }
 }
 
@@ -223,7 +226,11 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
     }
     // The mods of the kind shown, and the one picked: the first until a row is.
     let kind = st.mods_kind;
-    let shown: Vec<&GameplayMod> = v.gameplay.iter().filter(|g| kind.is_none_or(|k| g.kind == k)).collect();
+    let shown: Vec<&GameplayMod> = v
+        .gameplay
+        .iter()
+        .filter(|g| kind.is_none_or(|k| g.kind == k || (k == ModKind::Feature && g.kind == ModKind::Perks)))
+        .collect();
     let looks: &[ModRow] = if kind.is_none_or(|k| k == ModKind::Look) { &v.rows } else { &[] };
     let keys = || shown.iter().map(|g| gameplay_key(g)).chain(looks.iter().map(|r| r.file.clone()));
     let picked = st.mod_open.clone().filter(|k| keys().any(|o| o == *k)).or_else(|| keys().next());
@@ -240,7 +247,7 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
         for g in &shown {
             let key = gameplay_key(g);
             let r = [x, y, pane[2], ROW_H];
-            if gameplay_row(c, g, m.home.mode, r, picked.as_ref() == Some(&key), out) {
+            if gameplay_row(c, g, m.home.mode, v.use_mods, r, picked.as_ref() == Some(&key), out) {
                 st.mod_open = Some(key);
             }
             y += ROW_H + ROW_GAP;
@@ -250,7 +257,11 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
         } else if kind.is_none_or(|k| k == ModKind::Look) {
             y = empty(c, x, pane[2], y + 8.0);
         } else if shown.is_empty() {
-            let none = if kind == Some(ModKind::Feature) { w::NO_FEATURE_PACKS } else { w::NO_CHARACTERS };
+            let none = match kind {
+                Some(ModKind::Feature) => w::NO_FEATURE_PACKS,
+                Some(ModKind::Cosmetic) => w::NO_COSMETICS,
+                _ => w::NO_CHARACTERS,
+            };
             y += 8.0 + c.para(Face::Body, 15.0, 22.0, x, y + 8.0, pane[2], none, SOFT);
         }
         y - top
@@ -343,15 +354,33 @@ fn row_face(c: &mut Canvas, r: [f32; 4], kind: ModKind, name: &str, line: (&str,
     c.text_cut(Face::Body, 13.0, nx, r[1] + 41.0, 18.0, line.0, line.1, room);
 }
 
-/// A gameplay mod's row: an installed package's switch (its click sends `TogglePackage`), else a tag that follows the
-/// game chosen on Home, as the mod is built into the modded game. True when the row was picked.
-fn gameplay_row(c: &mut Canvas, g: &GameplayMod, mode: Mode, r: [f32; 4], picked: bool, out: &mut Vec<Action>) -> bool {
-    let line = if g.kind == ModKind::Feature { w::FEATURE_LINE } else { w::CHARACTER_LINE };
-    row_face(c, r, g.kind, &g.name, (line, SOFT), picked);
+/// A gameplay mod's row: an installed package's or a cosmetics file's switch (its click sends `TogglePackage` or
+/// `ToggleCosmetics`), else a tag that follows the game chosen on Home, as the mod is built into the modded game. The
+/// "Use mods" switch (`use_mods`) turns the cosmetics off with the other looks. True when the row was picked.
+fn gameplay_row(
+    c: &mut Canvas,
+    g: &GameplayMod,
+    mode: Mode,
+    use_mods: bool,
+    r: [f32; 4],
+    picked: bool,
+    out: &mut Vec<Action>,
+) -> bool {
+    let line = match (&g.refused, g.kind) {
+        (Some(why), _) => (why.as_str(), BAD),
+        (None, ModKind::Feature) => (w::FEATURE_LINE, SOFT),
+        (None, ModKind::Perks) => (w::PERKS_LINE, SOFT),
+        (None, ModKind::Cosmetic) => (g.adds.as_str(), SOFT),
+        (None, _) => (w::CHARACTER_LINE, SOFT),
+    };
+    row_face(c, r, g.kind, &g.name, line, picked);
     if let Some(key) = &g.key {
         let t = toggle_at(r);
-        if toggle(c, t[0], t[1], g.on, false) {
-            out.push(Action::TogglePackage(key.clone()));
+        let cosmetic = g.kind == ModKind::Cosmetic;
+        let held = cosmetic && (!use_mods || g.refused.is_some());
+        if toggle(c, t[0], t[1], g.on && !held, held) {
+            let key = key.clone();
+            out.push(if cosmetic { Action::ToggleCosmetics(key) } else { Action::TogglePackage(key) });
             return false;
         }
         return c.clicked(r) && !c.hover(t);
@@ -477,21 +506,41 @@ fn gameplay_side(c: &mut Canvas, g: &GameplayMod, st: &mut PageState, side: [f32
     let (x, wd) = (pane[0], pane[2]);
     let mut scroll = st.mod_side_scroll;
     body(c, pane, &mut scroll, |c, top| {
-        let about = if g.kind == ModKind::Feature { w::FEATURE_ABOUT.to_owned() } else { w::character_about(&g.name) };
+        let about = match g.kind {
+            ModKind::Feature => w::FEATURE_ABOUT.to_owned(),
+            ModKind::Cosmetic => w::COSMETICS_ABOUT.to_owned(),
+            ModKind::Perks => w::PERKS_ABOUT.to_owned(),
+            _ => w::character_about(&g.name),
+        };
         let mut y = side_head(c, x, wd, top, &g.name, g.kind, &about);
+        if g.kind == ModKind::Cosmetic {
+            y = match &g.refused {
+                Some(why) => y + c.para(Face::Body, 13.0, 18.0, x, y, wd, why, BAD) + 9.0,
+                None => fact(c, x, wd, y, w::COSMETICS_ADDS, &g.adds),
+            };
+            y = fact(c, x, wd, y, w::WORKS_IN, w::WORKS_BOTH);
+            y = fact(c, x, wd, y, w::MOD_ONLINE, w::ONLINE_COSMETICS);
+            return fact(c, x, wd, y, w::MOD_SIZE, &g.size) - top;
+        }
         y = fact(c, x, wd, y, w::WORKS_IN, w::MODE_MODDED);
         y = fact(c, x, wd, y, w::MOD_ONLINE, w::ONLINE_SAME);
         if g.key.is_some() {
             y = fact(c, x, wd, y, w::VERSION, &g.version);
         }
-        let switch = if g.key.is_some() { w::SWITCH_PACKAGE } else { w::SWITCH_BUILT_IN };
+        let switch = match g.key {
+            Some(_) if g.kind == ModKind::Perks => w::SWITCH_PERKS,
+            Some(_) => w::SWITCH_PACKAGE,
+            None => w::SWITCH_BUILT_IN,
+        };
         fact(c, x, wd, y, w::MOD_SWITCH, switch) - top
     });
     st.mod_side_scroll = scroll;
     if remove(c, side, g.key.is_none())
         && let Some(key) = &g.key
     {
-        out.push(Action::RemovePackage(key.clone()));
+        let key = key.clone();
+        let cosmetic = g.kind == ModKind::Cosmetic;
+        out.push(if cosmetic { Action::RemoveCosmetics(key) } else { Action::RemovePackage(key) });
     }
 }
 
@@ -517,7 +566,7 @@ fn look_side(c: &mut Canvas, v: &ModsView, at: usize, st: &mut PageState, side: 
     let mut scroll = st.mod_side_scroll;
     body(c, pane, &mut scroll, |c, top| {
         let mut y = side_head(c, x, wd, top, &row.name, ModKind::Look, w::LOOK_ABOUT);
-        y = fact(c, x, wd, y, w::WORKS_IN, w::WORKS_MODDED_NOW);
+        y = fact(c, x, wd, y, w::WORKS_IN, w::WORKS_BOTH);
         y = fact(c, x, wd, y, w::MOD_ONLINE, w::ONLINE_ALONE);
         let changes = match () {
             () if !row.applied => w::NOT_APPLIED,
@@ -607,7 +656,12 @@ fn files(c: &mut Canvas, row: &ModRow, x: f32, wd: f32, mut y: f32) -> f32 {
 /// apply, Apply now (after a failed apply, Play without mods too) at the right.
 fn foot(c: &mut Canvas, m: &Model, [x, y, wd]: [f32; 3], out: &mut Vec<Action>) {
     let v = &m.mods;
-    let built_in = if m.home.mode == Mode::Modded { v.gameplay.len() } else { 0 };
+    // (a cosmetics file counts while it is loaded: on, and with the looks', in both games; the rest in Classic +)
+    let counts = |g: &&GameplayMod| match g.kind {
+        ModKind::Cosmetic => g.on && v.use_mods && g.refused.is_none(),
+        _ => m.home.mode == Mode::Modded,
+    };
+    let built_in = v.gameplay.iter().filter(counts).count();
     let (text, col) = match &v.applied {
         Applied::Current if v.gameplay.is_empty() && v.rows.is_empty() => (w::MODS_NONE_ON.to_owned(), SOFT),
         Applied::Current => (w::mods_on_of(built_in + v.on, v.gameplay.len() + v.rows.len()), SOFT),

@@ -276,7 +276,7 @@ fn throw_setup(w: &mut World, it: ItemId) {
         ev(w, it, Event::SoundStart { fighter, ev: name!("sfx_shared_item_batarang_loop"), key });
         bs(w, it).looping = true;
     }
-    let dur = num(item(w, it).def(&w.data).p, "InitialMoveDuration").unwrap_or(0.65);
+    let dur = move_duration(w, it);
     let b = bs(w, it);
     b.ret_gen = true;
     b.return_left = timer_ticks(Some(dur)) + 1.0; // set outside the timer pass
@@ -288,6 +288,17 @@ fn attach_bomb(w: &mut World, it: ItemId) {
     let Some(b) = buff_of(w, o, name!("Buff_BatmanOnHitApplyBuff_C")) else { return };
     bs(w, it).bomb = true;
     end_buff(w, o, b);
+}
+
+/// (the port's own perk rule) Increased Batarang Control's number `key` for a batarang of `f`'s.
+fn perk(w: &World, f: Option<FighterId>, key: &str) -> Option<Real> {
+    crate::combat::perks::modded::value(w, f?, "Perk_Batman_IncreasedBatarangControl", key)
+}
+
+/// InitialMoveDuration, the perk's with it.
+fn move_duration(w: &World, it: ItemId) -> Real {
+    let data = num(item(w, it).def(&w.data).p, "InitialMoveDuration").unwrap_or(0.65);
+    perk(w, creator(w, it), "Duration").unwrap_or(data)
 }
 
 /// StopBatarang.
@@ -309,12 +320,13 @@ fn stop(w: &mut World, it: ItemId) {
 /// root): Velocity 0, HomingAccelerationMagnitude = InitialSpeed x 5, bIsHomingProjectile, HomingTargetComponent.
 fn on_return(w: &mut World, it: ItemId) {
     if st(item(w, it)).homing {
-        let dur = num(item(w, it).def(&w.data).p, "InitialMoveDuration").unwrap_or(0.65);
+        let dur = move_duration(w, it);
         bs(w, it).return_left = timer_ticks(Some(dur)); // set inside the timer pass
         return;
     }
+    let top = 3000.0 * perk(w, creator(w, it), "Speed").unwrap_or(1.0);
     let i = item_mut(w, it);
-    i.max_speed = 3000.0;
+    i.max_speed = top;
     let b = st_mut(i);
     b.can_be_stopped = true;
     b.can_control = false;
@@ -414,6 +426,9 @@ fn make(w: &mut World, f: FighterId, r: &SpawnRequest, x: Real, y: Real) -> Item
     let mult = num(&n, "ChargeSpeedMultiplier").unwrap_or(1.0);
     let mut speed = num(&n, "InitialSpeed").unwrap_or(0.0);
     speed += (speed * mult - speed) * alpha;
+    let slow = perk(w, Some(f), "Speed").unwrap_or(1.0);
+    speed *= slow;
+    let damage = perk(w, Some(f), "Damage");
     let launch = speed * size2d([dy, dz]);
     let facing = crate::fighter::facing(w, f);
     let (vx, vy) = (dy * speed * facing, dz * speed);
@@ -431,9 +446,12 @@ fn make(w: &mut World, f: FighterId, r: &SpawnRequest, x: Real, y: Real) -> Item
     b.flying = true;
     b.thrown = true;
     b.hit_on = true;
-    b.max_speed = max(launch, max_n + (max_n * mult - max_n) * alpha);
+    b.max_speed = max(launch, (max_n + (max_n * mult - max_n) * alpha) * slow);
     b.scale = scale;
     b.attack_id = r.attack_id;
+    if damage.is_some() {
+        b.hit.damage = damage;
+    }
     b.ext = ItemExt::Batarang(BatarangState {
         team: w.fighter(f).team.team,
         initial_speed: launch,

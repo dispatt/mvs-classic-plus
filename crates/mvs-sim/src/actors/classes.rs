@@ -151,11 +151,15 @@ pub enum ProjectileClass {
     C023AMusicProjectile,
     C023APianoNote,
     C023APopCorn,
+    // custom / backported characters (opt-in <store>/chars/ only)
+    CustomProjectileA,
+    CustomProjectileB,
+    CustomProjectileC,
 }
 
 impl ProjectileClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [ProjectileClass; 117] = [
+    pub const ALL: [ProjectileClass; 120] = [
         ProjectileClass::FireWallHazard,
         ProjectileClass::SelfActivateMeeseeksRun,
         ProjectileClass::ProjectileNeptrPie,
@@ -273,6 +277,9 @@ impl ProjectileClass {
         ProjectileClass::C023AMusicProjectile,
         ProjectileClass::C023APianoNote,
         ProjectileClass::C023APopCorn,
+        ProjectileClass::CustomProjectileA,
+        ProjectileClass::CustomProjectileB,
+        ProjectileClass::CustomProjectileC,
     ];
 
     /// The Blueprint class name.
@@ -395,6 +402,9 @@ impl ProjectileClass {
             ProjectileClass::C023AMusicProjectile => "C023A_Music_Projectile_C",
             ProjectileClass::C023APianoNote => "C023A_PianoNote_C",
             ProjectileClass::C023APopCorn => "C023A_PopCorn_C",
+            ProjectileClass::CustomProjectileA => "CustomProjectileA_C",
+            ProjectileClass::CustomProjectileB => "CustomProjectileB_C",
+            ProjectileClass::CustomProjectileC => "CustomProjectileC_C",
         }
     }
 }
@@ -447,11 +457,12 @@ pub enum ItemClass {
     FinnDashThrownTarget,
     // chars/stripe
     C023BDroppedBomb,
+    MarcelineNote,
 }
 
 impl ItemClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [ItemClass; 28] = [
+    pub const ALL: [ItemClass; 29] = [
         ItemClass::IceBlockItem,
         ItemClass::ItemSandwich,
         ItemClass::ItemDynamite,
@@ -480,6 +491,7 @@ impl ItemClass {
         ItemClass::C015Anvil,
         ItemClass::FinnDashThrownTarget,
         ItemClass::C023BDroppedBomb,
+        ItemClass::MarcelineNote,
     ];
 
     /// The Blueprint class name.
@@ -513,6 +525,7 @@ impl ItemClass {
             ItemClass::C015Anvil => "C015Anvil_C",
             ItemClass::FinnDashThrownTarget => "FinnDashThrownTarget_C",
             ItemClass::C023BDroppedBomb => "C023B_DroppedBomb_C",
+            ItemClass::MarcelineNote => "Item_MarcelineNote_C",
         }
     }
 }

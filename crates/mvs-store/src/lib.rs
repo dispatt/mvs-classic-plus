@@ -19,9 +19,13 @@
 //!
 //! The package layer (`package`), under the mod layer: the active packages' entries in `<dir>/packages/`, every kind
 //! the base has, the sim's included, but only added (a base path it gives anew must be one it names as merged).
+//!
+//! The cosmetics (`cosmetics`), between the two: the `.mvsskins` files the launcher lists, only added, never to a kind
+//! the sim reads.
 
 pub mod bundle;
 pub mod cache;
+pub mod cosmetics;
 pub mod layer;
 pub mod manage;
 pub mod merge;
@@ -32,7 +36,6 @@ pub use cache::{Cache, CacheStats};
 pub use manage::write_manifest;
 
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,6 +121,8 @@ struct Inner {
     manifest: Manifest,
     /// The package layer laid over the base: its folder and manifest.
     packages: Option<(PathBuf, package::PackageManifest)>,
+    /// (the fork's own) The cosmetic files on, each where it lies.
+    cosmetics: Vec<(PathBuf, cosmetics::Cosmetics)>,
     /// The mod layer laid over the base and the packages: its folder and manifest.
     layer: Option<(PathBuf, layer::LayerManifest)>,
     /// The packs opened, by kind (a cache: two threads asking for one kind read its index once, another kind's
@@ -158,11 +163,13 @@ impl Store {
         let packages = package::open_packages(&dir, &manifest, active);
         let ids = packages.as_ref().map(|(_, m)| m.id()).unwrap_or_default();
         let layer = layer::open_layer(&dir, &manifest, &ids);
+        let cosmetics = cosmetics::open(&dir, &manifest);
         Ok(Store {
             inner: Arc::new(Inner {
                 dir,
                 manifest,
                 packages,
+                cosmetics,
                 layer,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -189,13 +196,18 @@ impl Store {
         self.inner.packages.as_ref().map(|(_, m)| m)
     }
 
-    /// This store with no mod layer over it: every kind as the import made it from the beta, with the active
+    /// (the fork's own) The cosmetic files on, in the list's order.
+    pub fn cosmetics(&self) -> impl Iterator<Item = &cosmetics::Cosmetics> {
+        self.inner.cosmetics.iter().map(|(_, c)| c)
+    }
+
+    /// This store with no mod layer and no cosmetics over it: every kind as the import made it from the beta, with the active
     /// packages. For what a match is made from outside the kinds the mod layer never gives (a custom map's shapes come
     /// from its pieces' meshes), so that it is the same with or without mods. Its packs and cache are its own; a
-    /// store with no mod layer is itself.
+    /// store with neither is itself.
     #[must_use]
     pub fn base(&self) -> Store {
-        if self.inner.layer.is_none() {
+        if self.inner.layer.is_none() && self.inner.cosmetics.is_empty() {
             return self.clone();
         }
         Store {
@@ -203,6 +215,7 @@ impl Store {
                 dir: self.inner.dir.clone(),
                 manifest: self.inner.manifest.clone(),
                 packages: self.inner.packages.clone(),
+                cosmetics: Vec::new(),
                 layer: None,
                 packs: Cache::new(),
                 cache: Cache::new(),
@@ -234,6 +247,7 @@ impl Store {
                 m.check_adds(kind, &base, &p)?;
                 base = base.over(p);
             }
+            base = cosmetics::over(base, &self.inner.cosmetics, kind);
             let over = self
                 .inner
                 .layer
@@ -299,20 +313,30 @@ pub struct Pack {
 impl Pack {
     pub fn open(kind: &str, path: impl Into<PathBuf>) -> Result<Pack> {
         let path = path.into();
+        let len = std::fs::metadata(&path).map_err(|e| StoreError::Io(path.clone(), e))?.len();
+        Pack::open_part(kind, path, 0, len)
+    }
+
+    /// (the fork's own) The pack that lies `len` bytes from `start` inside the file at `path`.
+    pub fn open_part(kind: &str, path: impl Into<PathBuf>, start: u64, len: u64) -> Result<Pack> {
+        let path = path.into();
         let io = |e| StoreError::Io(path.clone(), e);
         let bad = |why: String| StoreError::Format(path.clone(), why);
-        let mut file = File::open(&path).map_err(io)?;
-        let len = file.metadata().map_err(io)?.len();
+        let file = File::open(&path).map_err(io)?;
+        let whole = file.metadata().map_err(io)?.len();
+        if start.checked_add(len).is_none_or(|end| end > whole) {
+            return Err(bad(format!("a pack of {len} bytes at {start} in {whole}")));
+        }
         if len < HEAD.len() as u64 + FOOTER {
             return Err(bad(format!("{len} bytes, too short for a pack")));
         }
         let mut head = [0u8; 8];
-        file.read_exact(&mut head).map_err(io)?;
+        read_at(&file, &mut head, start).map_err(io)?;
         if &head != HEAD {
             return Err(bad("not a pack (no MVSPACK2)".into()));
         }
         let mut foot = [0u8; FOOTER as usize];
-        read_at(&file, &mut foot, len - FOOTER).map_err(io)?;
+        read_at(&file, &mut foot, start + len - FOOTER).map_err(io)?;
         if &foot[16..24] != FOOT {
             return Err(bad("no MVSPIDX2 footer".into()));
         }
@@ -322,7 +346,7 @@ impl Pack {
             return Err(bad(format!("index at {index_offset} of {index_len} bytes in a {len}-byte pack")));
         }
         let mut raw = vec![0u8; index_len as usize];
-        read_at(&file, &mut raw, index_offset as u64).map_err(io)?;
+        read_at(&file, &mut raw, start + index_offset as u64).map_err(io)?;
         let mut r = Cursor { b: &raw, at: 0 };
         let short = || bad("index cut short".into());
         let count = r.u32().ok_or_else(short)? as usize;
@@ -351,7 +375,10 @@ impl Pack {
             if content_type as usize >= types.len() {
                 return Err(bad(format!("{p}: content type {content_type} of {}", types.len())));
             }
-            index.insert(p, EntryRecord { offset: offset as u64, length, size, content_type, codec });
+            index.insert(
+                p,
+                EntryRecord { offset: start.saturating_add(offset as u64), length, size, content_type, codec },
+            );
         }
         if r.at != raw.len() {
             return Err(bad(format!("{} bytes after the index's last entry", raw.len() - r.at)));
@@ -374,6 +401,13 @@ impl Pack {
         }
         self.layers.push(layer);
         self
+    }
+
+    /// (the fork's own) This pack with `added`'s entries it lacks; an entry of both stays this pack's.
+    #[must_use]
+    pub fn with_missing(self, mut added: Pack) -> Pack {
+        added.index.retain(|p, _| !self.index.contains_key(p));
+        self.over(added)
     }
 
     /// The top layer's pack that has `path`.

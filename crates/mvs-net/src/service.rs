@@ -465,6 +465,8 @@ pub struct NetService {
     /// else the one a core's first message named): custom games and the queue skip it until the relay's sign-in or its
     /// address changes.
     relay_other: Option<String>,
+    /// (the fork's own) An added character is on (a test's word; None: `mvs_protocol::roster::any_added`'s).
+    pub added: Option<bool>,
     /// The pages whose session left a relay of another version: their open, taken on to the next connection once the
     /// session is back out of the call.
     reopens: Vec<(PageId, SessionTarget)>,
@@ -560,6 +562,7 @@ impl NetService {
             connect_n: 0,
             slow: false,
             relay_other: None,
+            added: None,
             reopens: Vec::new(),
             held_backends: None,
         }
@@ -699,7 +702,10 @@ impl NetService {
         let signed = self.eos_of(BackendKind::Relay).is_some();
         // (a relay whose cores run another version of the game's protocol is skipped: `RelayHosted::skip`)
         let other = self.relay_other.clone().filter(|_| signed);
-        let relay = signed && other.is_none();
+        // (the fork's own) a relay's cores know the fighters every game of this version has: with an added character on
+        // nothing goes over one, and a custom game is a player's own core's (Steam's, else LAN's or a local one)
+        let added = self.added.unwrap_or_else(mvs_protocol::roster::any_added);
+        let relay = signed && other.is_none() && !added;
         let lan = self.lan.is_some();
         let other_text = other.as_ref().map(|p| format!("it runs protocol {p} (this game {PROTOCOL})"));
         // (the fork's own) Steam in Epic's place hosts a custom game before the relay: the game's Steam friends join
@@ -717,6 +723,9 @@ impl NetService {
             // relay core hosts it as the relay's does; then a local lobby, this PC's alone)
             // Deviation: online plan v4 section 5 turns v3's order (Epic first) round; the TS hosts on Epic first.
             let relay_why = if relay { self.relay_host_why() } else { None };
+            if added && signed {
+                self.log("custom: not hosted on the relay: an added character is on");
+            }
             if let Some(w) = relay_why.as_ref().map(CodeOnWhy::log_text).or(other_text) {
                 let then = if epic {
                     "hosted on Epic"
@@ -736,13 +745,20 @@ impl NetService {
                 let o = self.lan.as_ref().map(|l| l.o.clone()).expect("LAN is on");
                 Session::Hosted(Box::new(RelayHosted::open_lan(page, &o, self.waker())))
             } else {
-                let why =
-                    if other.is_some() { LocalWhy::RelayVersion } else { LocalWhy::Status { why: self.status_why() } };
+                let why = match () {
+                    () if added && signed => LocalWhy::Added,
+                    () if other.is_some() => LocalWhy::RelayVersion,
+                    () => LocalWhy::Status { why: self.status_why() },
+                };
                 Session::Host(Box::new(HostSession::open_local(self, page, why, now)))
             };
             return self.place(page, s, now);
         }
         // (the relay first: its one queue core holds every queuer; never LAN)
+        if added {
+            self.log("queue: off: an added character is on");
+            return self.post(page, NetEvent::Closed(ClosedWhy::Added));
+        }
         if let Some(w) = other_text {
             let then = if epic { "on Epic" } else { "not queued" };
             self.log(&format!("queue: not on the relay: {w}; {then}"));

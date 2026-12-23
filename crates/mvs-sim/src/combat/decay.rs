@@ -6,6 +6,7 @@ use crate::State;
 use crate::actors::ActorRef;
 use crate::fighter::FighterId;
 use crate::names::Name;
+use crate::state::{StateHash, StateHasher};
 use indexmap::{IndexMap, IndexSet};
 
 /// `comboReset`: the combo counter's pending reset, one object the World holds and every fighter shares
@@ -55,8 +56,80 @@ pub struct ComboDecay {
     pub attack_decay: Vec<Name>,
     pub current_decay_sequence: i32,
     pub landed_decay_sequences: Vec<i32>,
+    pub projectile_decay_hits: ProjectileDecayHits,
+    pub combo_projectile_hits: ComboProjectileHits,
     pub combo_res_map: IndexMap<Name, Real>,
     pub combo_resistance: bool,
+}
+
+/// Projectile owners and classes that have connected during the defender's current hitstun.
+#[derive(Clone, Debug, Default)]
+pub struct ComboProjectileHits(IndexSet<(FighterId, Name)>);
+
+impl ComboProjectileHits {
+    pub(super) fn record_repeat(&mut self, owner: FighterId, class: Name) -> bool {
+        !self.0.insert((owner, class))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl StateHash for ComboProjectileHits {
+    fn hash_state(&self, h: &mut StateHasher) {
+        if !self.0.is_empty() {
+            self.0.hash_state(h);
+        }
+    }
+}
+
+/// Landed projectiles for classes that delay attack decay.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectileDecayHits(IndexMap<Name, u32>);
+
+impl ProjectileDecayHits {
+    pub(super) fn ready(&mut self, class: Name, threshold: u32, landed: bool) -> bool {
+        if landed {
+            let hits = self.0.entry(class).or_default();
+            *hits = hits.saturating_add(1).min(threshold);
+        }
+        self.0.get(&class).copied().unwrap_or(0) >= threshold
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl StateHash for ProjectileDecayHits {
+    fn hash_state(&self, h: &mut StateHasher) {
+        // The beta's projectiles have no threshold and contribute no counter to the hash.
+        if !self.0.is_empty() {
+            self.0.hash_state(h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projectile_decay_counts_landed_hits_and_clears_on_reset() {
+        let mut hits = ProjectileDecayHits::default();
+        let stake = Name(1);
+        let other = Name(2);
+        for _ in 0..14 {
+            assert!(!hits.ready(stake, 15, true));
+            assert!(!hits.ready(stake, 15, false));
+        }
+        assert!(hits.ready(stake, 15, true));
+        assert!(hits.ready(stake, 15, false));
+        assert!(!hits.ready(other, 15, false));
+        hits.clear();
+        assert!(!hits.ready(stake, 15, false));
+    }
 }
 
 /// `DecayHit`: what RegisterHitFromFighter / GetHitStunDecay read from the hitbox.

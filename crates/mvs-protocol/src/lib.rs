@@ -9,6 +9,7 @@ pub mod lobby_listing;
 pub mod lobby_rules;
 pub mod match_wire;
 pub mod messages;
+pub mod mods;
 pub mod names;
 pub mod online;
 pub mod p2p_frame;

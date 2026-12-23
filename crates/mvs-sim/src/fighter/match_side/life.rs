@@ -515,6 +515,8 @@ pub fn reset_combat_state(w: &mut World, f: FighterId) {
         d.attack_decay.clear();
         d.current_decay_sequence = 0;
         d.landed_decay_sequences.clear();
+        d.projectile_decay_hits.clear();
+        d.combo_projectile_hits.clear();
     }
     // The respawn's RemoveHitstunFromKnockBack runs the hitstun end sequence, which clears the combo resistance map.
     hit::reset_combo_res(w, f);

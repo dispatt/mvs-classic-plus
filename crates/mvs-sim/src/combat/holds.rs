@@ -89,6 +89,18 @@ pub enum HoldOwn {
     None,
     /// Buff_JakEat_C's (`chars::jake::eat_buffs`).
     JakEat(crate::chars::jake::eat_buffs::JakEatOwn),
+    /// `since`, `x`, `y`: when and where she caught them, to draw them in from there.
+    MarcelineAirGrab {
+        release_at: i32,
+        since: i32,
+        x: i32,
+        y: i32,
+    },
+    MarcelineBite {
+        since: i32,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// The fighter's holds.
@@ -921,7 +933,7 @@ pub fn hold_end(w: &mut World, vic: FighterId, release: bool) {
     }
     clear_gravity_override(w, vic); // @9482, attached or not
     h.attached = false;
-    if release {
+    if release && !matches!(h.own, HoldOwn::MarcelineBite { .. }) {
         release_check(w, vic, h.by, h.cls);
     }
     apply_stun_buffs(w, vic, None, true); // the entry is ended already (frames 0): not a stun pick
@@ -1128,6 +1140,19 @@ pub fn hold_begin(w: &mut World, vic: FighterId, cls: Name, by: Option<FighterId
 pub fn hold_tick(w: &mut World, vic: FighterId) -> bool {
     let Some(h) = &w.fighter(vic).holds.hold else { return false };
     let (cls, by) = (h.cls, h.by);
+    if let HoldOwn::MarcelineAirGrab { release_at, .. } = h.own {
+        let active = w
+            .names
+            .get("Shaggy_Air_Charge_Montage")
+            .is_some_and(|montage| crate::fighter::anim::montages::montage_is_active(w, by, montage));
+        if !active || w.fighter(by).life.dead > 0.0 {
+            return true;
+        }
+        if h.attached && w.flow.tick >= release_at {
+            crate::combat::perks::marceline::throw_grabbed(w, by, vic, false);
+            return true;
+        }
+    }
     let kind = hold_kind(cls);
     if let Some(t) = kind.and_then(|k| k.tick)
         && t(w, vic)
@@ -1231,6 +1256,12 @@ fn hold_snap(w: &mut World, vic: FighterId) {
     let Some(h) = &w.fighter(vic).holds.hold else { return };
     let (cls, by, grip, socket, offset) = (h.cls, h.by, h.grip, h.socket, h.offset);
     let facing = w.fighter(by).body.facing_dir;
+    if let HoldOwn::MarcelineBite { since, x, y } = h.own {
+        let (tx, ty) = bite_place(w, vic, by, w.flow.tick - since);
+        let (tx, ty) = ease_in(w.flow.tick - since, x, y, tx, ty);
+        crate::fighter::moves::sweep_move(w, vic, tx, ty);
+        return;
+    }
     let mut sock = match grip.or(socket) {
         Some(n) => w.names.str(n).to_owned(),
         None => attach_socket(w, vic, cls),
@@ -1282,10 +1313,46 @@ fn hold_snap(w: &mut World, vic: FighterId) {
     // SelectFloat(Y, -Y, FacingLeft) (@1683 / @3297): +Y facing left, -Y facing right. FacingLeft's forward is +UE Y
     // and sim x is -UE Y, so a positive AttachOffset.Y is on the holder's facing side either way: +Y * facing in x.
     let nx = mesh_wx(w, by) + px * facing + oy * facing;
-    let ny = mesh_wy(w, by) + crate::math::narrow(py) + oz;
+    let mut ny = mesh_wy(w, by) + crate::math::narrow(py) + oz;
     // the fork's Jason's axe, buried in the floor by its slam: its victim stays on the floor
-    let ny = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ny, |y| max(ny, y));
+    ny = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ny, |y| max(ny, y));
+    let mut nx = nx;
+    if let Some(h) = &w.fighter(vic).holds.hold
+        && let HoldOwn::MarcelineAirGrab { since, x, y, .. } = h.own
+    {
+        (nx, ny) = ease_in(w.flow.tick - since, x, y, nx, ny);
+    }
     recall_move(w, vic, nx, ny);
+}
+
+/// Marceline's grabs draw the victim in over these ticks rather than putting them there at once.
+const PULL_TICKS: i32 = 8;
+/// Her bite: from this tick the victim is swung down, landing as the hold ends.
+pub(crate) const SLAM_FROM: i32 = 22;
+pub(crate) const SLAM_END: i32 = 30;
+
+fn ease_in(t: i32, x: i32, y: i32, tx: Real, ty: Real) -> (Real, Real) {
+    let k = crate::math::narrow(f64::from(t.clamp(0, PULL_TICKS)) / f64::from(PULL_TICKS));
+    let k = k * k * (3.0 - 2.0 * k);
+    let (x, y) = (crate::math::narrow(f64::from(x)), crate::math::narrow(f64::from(y)));
+    (x + (tx - x) * k, y + (ty - y) * k)
+}
+
+/// Where the bitten fighter is `t` ticks after the catch: at her mouth, a short heave up, then down in front of her.
+fn bite_place(w: &World, vic: FighterId, by: FighterId, t: i32) -> (Real, Real) {
+    let facing = w.fighter(by).body.facing_dir;
+    let x = w.fighter(by).body.x;
+    let reach = cap_radius(w, by) + cap_radius(w, vic);
+    let feet = actor_y(w, by) - capsule_half(w, by) + capsule_half(w, vic) + 4.0;
+    let mouth = crate::math::max(actor_y(w, by) + capsule_half(w, by) - 30.0, feet);
+    let part =
+        |from: i32, to: i32| crate::math::narrow(f64::from((t - from).clamp(0, to - from)) / f64::from(to - from));
+    let heave = part(PULL_TICKS + 4, SLAM_FROM);
+    let slam = part(SLAM_FROM, SLAM_END);
+    let slam = slam * slam;
+    let high = mouth + 70.0 * heave;
+    let low = crate::math::min(feet, high - 40.0);
+    ((x + (reach + 90.0 * slam) * facing), high + (low - high) * slam)
 }
 
 /// `/[LR]_/i`: the name holds L_ or R_, either case.

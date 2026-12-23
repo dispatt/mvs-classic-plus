@@ -182,6 +182,19 @@ impl Hooks {
     pub fn bind(r: &'static Registry, key: &str, asset: &str) -> Result<Hooks, BindError> {
         Ok(Hooks { char: r.chars.resolve(key, asset)?, pickup: r.pickups.get(key) })
     }
+
+    /// [`Hooks::bind`], but an added character (`custom`) with no entry of its own gets [`NO_HOOKS`].
+    pub fn bind_data(
+        r: &'static Registry,
+        key: &str,
+        custom: Option<&mvs_data::CustomCharMeta>,
+        asset: &str,
+    ) -> Result<Hooks, BindError> {
+        match custom {
+            Some(_) if r.chars.get(key).is_none() => Ok(Hooks { char: &NO_HOOKS, pickup: None }),
+            _ => Hooks::bind(r, key, asset),
+        }
+    }
 }
 
 impl StateHash for Hooks {
@@ -624,7 +637,7 @@ pub fn max_walk(w: &World, f: FighterId) -> Real {
         gliding = crate::chars::iron_giant::giant_gliding(w, f);
     }
     let v = if gliding { v * crate::math::narrow(def.hover_speed_mult) } else { v };
-    v * crate::world::own_rules::water_speed(w, f) // (the port's own Flood)
+    v * crate::world::own_rules::water_speed(w, f) * crate::combat::perks::marceline::bard_speed(w, f)
 }
 
 /// `inHitstun` (CheckHitstunActive): hitstun, a hit's pause with its launch pending, a pull or a buff stun.

@@ -890,6 +890,9 @@ fn all_branches(w: &World, f: FighterId, n: NotifyRef) -> Vec<Branch> {
 /// `rowOk` for a branch row: its Conditions, then with AbilitySlot >= 0 the ability
 /// manager's TriggerAbilityCheck.
 pub fn branch_ok(w: &mut World, f: FighterId, b: &Branch) -> bool {
+    if !super::montages::attack_ready(w, f, &b.attack) {
+        return false;
+    }
     let c = names_of(w, b.conditions.iter().map(|c| c.as_deref()));
     conds_ok(w, f, Some(&c), false) && b.ability_slot.is_none_or(|s| s < 0 || trigger_ability_check(w, f, s))
 }

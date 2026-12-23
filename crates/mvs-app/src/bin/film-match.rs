@@ -196,7 +196,7 @@ fn main() -> Result<(), String> {
         weather: h.weather,
         me: h.me,
         names: h.names.clone(),
-        content: mvs_app::online::glue::replay_id(store.manifest()),
+        content: mvs_app::online::glue::store_replay_id(&store),
         data: out.parent().map(PathBuf::from).unwrap_or_default(),
     };
     let mut rec = Recorder::new(begin, &world).ok_or("not a set-up a replay holds")?;

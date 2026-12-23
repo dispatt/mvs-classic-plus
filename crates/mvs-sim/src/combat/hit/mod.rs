@@ -446,8 +446,17 @@ pub fn register_level_hit(w: &mut World, f: FighterId, dealer: ActorRef, h: &Dec
 /// (GetAttackDecayFromHitbox finds no fighter or spawned actor); the attacker's note, SetMostRecentAttacker and the
 /// trace are taken as for any hit. `att`: LocalDmgDlrOwner (PreviousAttacker, SetMostRecentAttacker); `src`:
 /// GetAttackDecayFromHitbox's fighter (@591-791: a spawned actor's GetOwner), whose decay lists the hit fills (default
-/// `att`)
-pub fn register_hit_from(w: &mut World, f: FighterId, att: FighterId, h: &DecayHit, from_hitbox: bool, src: FighterId) {
+/// `att`). A custom projectile waiting for its hit threshold still records attack history and DI, with
+/// `counts_for_combo_resistance` false.
+pub fn register_hit_from(
+    w: &mut World,
+    f: FighterId,
+    att: FighterId,
+    h: &DecayHit,
+    from_hitbox: bool,
+    src: FighterId,
+    counts_for_combo_resistance: bool,
+) {
     note_attacker(w, f, ActorRef::Fighter(att), h);
     // DamageAndLaunch @5302..5569 (after the damage and the hitpause, on the light path too): SetMostRecentAttacker
     // only when LocalHitInformation.BaseKnockBack x ChargeKnockBackMultiplier > 0 (the hit's after CalculateArmor),
@@ -473,7 +482,7 @@ pub fn register_hit_from(w: &mut World, f: FighterId, att: FighterId, h: &DecayH
     // KnockBackOut into it (@7758 -> 479): a hit whose knockback an armor pack takes whole counts no name. `gate`
     // has that sign (the charge multiplier is positive).
     let x = w.fighter_mut(f);
-    if gate > 0.0 {
+    if gate > 0.0 && counts_for_combo_resistance {
         let n = x.decay.combo_res_map.get(&h.combo_name).copied().unwrap_or(0.0) + 1.0;
         x.decay.combo_res_map.insert(h.combo_name, n);
         if n >= COMBO_RES_MOVE_COUNT {
@@ -853,7 +862,13 @@ pub fn receive_hit(w: &mut World, f: FighterId, o: &ReceiveHitO) {
     // SetCanImpulse, which only the start without a timer has (@2556, @3384-3659). Not replaced (@444 pop): the timer
     // stays (hitstun_handler_tick pauses either for the hit's pause). All three go on to LastHitStunTime (@44), the
     // True Hitstun Timer block (@1418-1812) and OnHitStunExtended (@1840).
-    let sec = o.hitstun_sec.unwrap_or(o.hitstun_frames / 60.0);
+    // (the port's own perk rule) ApplyOutsideHitstunClamp.
+    let clamp = crate::combat::perks::modded::hitstun_clamp(w, f);
+    let cut = |frames, sec| match clamp {
+        Some(c) if sec > c => (crate::combat::hit::timer_ticks(Some(c)), c),
+        _ => (frames, sec),
+    };
+    let (frames, sec) = cut(o.hitstun_frames, o.hitstun_sec.unwrap_or(o.hitstun_frames / 60.0));
     let fresh = w.fighter(f).hit.hitstun <= 0.0;
     // A zero hit runs no AddDecayedHitStun (@4047 skipped): no start, no LastHitStunTime, True Hitstun Timer or
     // OnHitStunExtended.
@@ -868,7 +883,7 @@ pub fn receive_hit(w: &mut World, f: FighterId, o: &ReceiveHitO) {
     }
     if start {
         let h = &mut w.fighter_mut(f).hit;
-        h.hitstun = o.hitstun_frames;
+        h.hitstun = frames;
         h.hitstun_rate = sec;
         h.hitstun_counted = 0.0;
         h.hitstun_paused = false;
@@ -877,7 +892,8 @@ pub fn receive_hit(w: &mut World, f: FighterId, o: &ReceiveHitO) {
     if !zero {
         let x = w.fighter_mut(f);
         x.hit.last_hitstun_time = x.clock.time;
-        set_true_hitstun(w, f, o.kb_stun_frames, o.kb_stun_sec.unwrap_or(o.kb_stun_frames / 60.0), 0.0);
+        let (kb_frames, kb_sec) = cut(o.kb_stun_frames, o.kb_stun_sec.unwrap_or(o.kb_stun_frames / 60.0));
+        set_true_hitstun(w, f, kb_frames, kb_sec, 0.0);
         // OnHitStunExtended (@1840, every AddDecayedHitStun) -> PandaGameMode OnPlayerHitStunExtended
         w.fighter_mut(f).attackers.hitstun_count += 1;
     }

@@ -1404,8 +1404,9 @@ fn projectile_box_test(
     if once && !hits::light_armor_fails(w, &d, vic, &[]) {
         w.actors.projectiles.get_mut(pr).expect("a live projectile").hit_on = false;
     }
-    let destroy = d.flag(w, "DestroyOnHitFighter")
-        || w.actors.projectiles.get(pr).expect("a live projectile").destroy_on_enemy_hit;
+    let p = w.actors.projectiles.get(pr).expect("a live projectile");
+    let destroy = (d.flag(w, "DestroyOnHitFighter") || p.destroy_on_enemy_hit)
+        && !matches!(p.ext, crate::actors::projectile::ProjectileExt::MarcelineTornado { .. });
     pending.push(PendingHit::Projectile { pr, vic, mid_frame, destroy, bx });
 }
 

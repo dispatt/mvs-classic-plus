@@ -1,0 +1,33 @@
+{
+  "perks": [
+    {"id": "Perk_General_BackStab", "suffix": " (+)", "description": "Team back hits: +2.1 damage.", "stacked": "+0.1 per ally copy.", "bold": [[16, 12]], "bold_stacked": [[0, 4]]},
+    {"id": "Perk_General_Inevitable", "suffix": " (+)", "description": "Your team attacks <callout>break armor at 110%</>", "stacked": "<callout>100%</> with an ally's copy"},
+    {"id": "Perk_Batman_BombDownSpike", "suffix": " (+)", "bold": [[14, 23]]},
+    {"id": "Perk_Batman_IncreasedBatarangControl", "suffix": " (+)", "values": {"Damage": 6, "Speed": 0.7, "Duration": 1}, "bold": [[0, 33], [38, 32]]},
+    {"id": "Perk_C021_Bubble", "suffix": " (+)", "bold": [[30, 17], [55, 11]]},
+    {"id": "Perk_Creature_WreckingBall", "suffix": " (+)", "bold": [[54, 11]]},
+    {"id": "Perk_Finn_GemBoost", "suffix": " (+)", "bold": [[16, 31], [78, 15], [143, 12]]},
+    {"id": "Perk_Jake_SafetyNet", "suffix": " (+)", "typos": {"recieve": "receive"}, "bold": [[45, 15], [76, 35], [157, 21]]},
+    {"id": "Perk_C015_TornadoReflect", "suffix": " (+)", "values": {"Reach": 150}, "bold": [[52, 29], [98, 13]]},
+    {"id": "Perk_General_Aggro", "suffix": " (+)", "stacked": "Doesn't stack.", "bold": [[11, 35], [121, 14], [159, 22]]},
+    {"id": "Perk_General_Revenge", "suffix": " (+)", "category": 1, "stacked": "1s longer with an ally's copy", "values": {"AllySeconds": 1}, "bold": [[50, 35]], "bold_stacked": [[0, 9]]},
+    {"id": "Perk_General_Catch", "suffix": " (+)", "description": "Touch a reeling ally to end their hitstun.", "stacked": "", "bold": [[24, 18]]},
+    {"id": "Perk_General_Regroup", "suffix": " (+)", "bold": [[27, 26]], "bold_stacked": [[8, 13]]},
+    {"id": "Perk_General_BackToReality", "suffix": " (+)", "bold": [[26, 21]]}
+  ],
+  "buffs": {
+    "Buff_BackStab_C": {"DealtDamageModPerStack": {"DamageMod": 0.1}},
+    "Buff_Inevitable_C": {"DamageRequired": 120},
+    "Buff_Revenge_C": {"MaxRevengeHeal": 6},
+    "Buff_DelayKnockUp_C": {"ReversedDirectionHitBoxDamage": {"Damage": 2, "BaseKnockBack": 1500, "KnockBackScaling": 22, "KnockBackDirectionVector": {"X": 0, "Y": -1}, "HitReaction": 4, "HitPauseTime": 0.075, "HitStunMult": 1, "IgnoreFacing": true, "ForceKnockback": true, "PlayOnHitEffects": true, "ApplyHitPauseToDamageDealer": true, "AdditiveKBMode": "AdditiveKBMode::NewEnumerator1", "HitEachActorOnlyOnce": true, "KBI_Multiplier": 1}}
+  },
+  "actors": {
+    "Creature_WreckingBall_C": {
+      "props": {"HitBoxDamage": {"Damage": 7, "BaseKnockBack": 1050, "KnockBackScaling": 25, "HitStunMult": 2, "KnockBackDirectionVector": {"X": 100000, "Y": 1}}},
+      "components": {"Hitbox": {"SphereRadius": 300}},
+      "scale": [4.5, 0]
+    },
+    "FinnGemBoostBlast_C": {"components": {"HitBox": {"SphereRadius": 60}}, "scale": [0.65, 0.35]},
+    "FinnGemBoostUseProjectile_C": {"components": {"HitBox": {"SphereRadius": 20}}, "scale": [2, 1]}
+  }
+}

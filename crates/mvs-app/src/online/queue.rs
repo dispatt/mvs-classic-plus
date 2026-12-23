@@ -97,6 +97,8 @@ pub struct QueueSession {
     pub loadout: Option<NetLoadout>,
     /// This game's compatibility id, sent with each join.
     pub compat: String,
+    /// (the fork's own) The id of this game's added taunts and ring-outs (`mvs_protocol::mods`), sent with each join.
+    pub cosmetics: String,
     cancelling: bool,
     cancels_out: u32,
     joined_since_cancel: bool,
@@ -136,7 +138,7 @@ pub enum LabLeave {
 }
 
 impl QueueSession {
-    pub fn new(modes: Vec<QueueMode>, party: Option<PartyQueue>, compat: String) -> QueueSession {
+    pub fn new(modes: Vec<QueueMode>, party: Option<PartyQueue>, compat: String, cosmetics: String) -> QueueSession {
         QueueSession {
             modes,
             start_ms: 0.0,
@@ -151,6 +153,7 @@ impl QueueSession {
             relay_other: None,
             loadout: None,
             compat,
+            cosmetics,
             cancelling: false,
             cancels_out: 0,
             joined_since_cancel: false,
@@ -201,6 +204,7 @@ impl QueueSession {
             character: m.character,
             skin: m.skin,
             compat: self.compat.clone(),
+            cosmetics: self.cosmetics.clone(),
             loadout: self.loadout.clone(),
             // this game's share of the found match's random draws (the host core combines every human's)
             draw: Some(fresh_draw()),
@@ -251,6 +255,8 @@ impl QueueSession {
                 self.on_found(found, me, out);
             }
             ServerMessage::MatchStart(s) => {
+                let mut s = s.clone();
+                mvs_protocol::mods::receive(&mut s.setup);
                 let Some(f) = self.found.clone().filter(|f| s.match_id.as_deref() == Some(f.match_id.as_str())) else {
                     return;
                 };
@@ -705,7 +711,7 @@ mod tests {
     #[test]
     fn a_solo_search_finds_and_starts() {
         let t = Tables::default();
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.live = true;
         let mut out = Vec::new();
         q.start_matchmaking(0.0, &mut out);
@@ -760,7 +766,7 @@ mod tests {
     #[test]
     fn stale_cancels_and_lost_searches() {
         let t = Tables::default();
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.live = true;
         let mut out = Vec::new();
         q.local_locked(pick());
@@ -773,7 +779,7 @@ mod tests {
         q.take(&msg(json!({ "t": "queue.state", "on": false, "why": "cancel" })), &t, ("me", ""), 2.0, &mut out);
         assert!(out.is_empty() && q.searching);
         // the session lost under a new search: it ends as at a refused join
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.live = true;
         q.local_locked(pick());
         q.start_matchmaking(0.0, &mut out);
@@ -787,7 +793,7 @@ mod tests {
         let t = Tables::default();
         let mut out = Vec::new();
         // the session lost before the screen came up: the screen is kicked as it comes up
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.connection_lost(1.0, &mut out);
         assert!(out.is_empty() && q.ended == Some(KickNote::Error));
         q.screen_up(&mut out);
@@ -800,7 +806,7 @@ mod tests {
         assert_eq!(out, [QOut::Screen(PreMatchEvent::Kick(KickNote::Error))]);
         assert!(!q.searching);
         // a join the server never answers ends after JOIN_ANSWER_MS
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.screen_up(&mut out);
         q.local_locked(pick());
         out.clear();
@@ -813,7 +819,7 @@ mod tests {
         assert_eq!(out, [QOut::Screen(PreMatchEvent::Kick(KickNote::Error))]);
         assert!(!q.searching && q.next_due().is_none());
         // an answered join keeps searching past the wait
-        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.screen_up(&mut out);
         q.local_locked(pick());
         q.start_matchmaking(0.0, &mut out);
@@ -826,7 +832,7 @@ mod tests {
     #[test]
     fn a_partys_end_names_the_relays_version_when_the_queue_is_off_the_relay() {
         let party = PartyQueue { leader: true, list: QueueParty { members: vec!["me".into(), "p2".into()] } };
-        let mut q = QueueSession::new(vec![QueueMode::TwoVTwo], Some(party), "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::TwoVTwo], Some(party), "c1".into(), String::new());
         q.live = true;
         let mut out = Vec::new();
         q.party_ended(KickNote::PartyLeft("Two".into()), &mut out);
@@ -843,7 +849,7 @@ mod tests {
     fn a_party_leader_waits_for_the_members_ready() {
         let t = Tables::default();
         let party = PartyQueue { leader: true, list: QueueParty { members: vec!["me".into(), "p2".into()] } };
-        let mut q = QueueSession::new(vec![QueueMode::TwoVTwo], Some(party), "c1".into());
+        let mut q = QueueSession::new(vec![QueueMode::TwoVTwo], Some(party), "c1".into(), String::new());
         q.live = true;
         let mut out = Vec::new();
         q.opened(&mut out);

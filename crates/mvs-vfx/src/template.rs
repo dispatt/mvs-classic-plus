@@ -1078,7 +1078,8 @@ impl EmitterTemplate {
         // Sprites (UpdateRenderThreadResources 142c64010, fill 142c50180): PSA_Velocity takes the velocity tangents;
         // every other alignment without an axis lock is camera facing, and the fill squares the size (Y = X) for
         // FacingCameraPosition, Square and FacingCameraDistanceBlend only.
-        let sa = str_or(req, "ScreenAlignment", "PSA_Square");
+        // (the fork's own: a cosmetic's system keeps the enum's type in front, `EParticleScreenAlignment::PSA_Rectangle`)
+        let sa = enum_tail(&str_or(req, "ScreenAlignment", "PSA_Square")).to_string();
         let align = match sa.as_str() {
             "PSA_Velocity" => Align::Velocity,
             "PSA_Rectangle" | "PSA_AwayFromCenter" | "PSA_TypeSpecific" => Align::Rect,
@@ -1094,7 +1095,7 @@ impl EmitterTemplate {
             "RandomFlipUVIndependent" => Flip::RandomFlipUvIndependent,
             _ => Flip::None,
         };
-        let interp = match str_or(req, "InterpolationMethod", "PSUVIM_None").as_str() {
+        let interp = match enum_tail(&str_or(req, "InterpolationMethod", "PSUVIM_None")) {
             "PSUVIM_None" => SubUvMethod::None,
             "PSUVIM_Linear" => SubUvMethod::Linear,
             "PSUVIM_Linear_Blend" => SubUvMethod::LinearBlend,
@@ -1102,7 +1103,7 @@ impl EmitterTemplate {
             "PSUVIM_Random_Blend" => SubUvMethod::RandomBlend,
             _ => SubUvMethod::Other,
         };
-        let sort = match str_or(req, "SortMode", "PSORTMODE_None").as_str() {
+        let sort = match enum_tail(&str_or(req, "SortMode", "PSORTMODE_None")) {
             "PSORTMODE_ViewProjDepth" => SortMode::ViewProjDepth,
             "PSORTMODE_DistanceToView" => SortMode::DistanceToView,
             "PSORTMODE_Age_OldestFirst" => SortMode::AgeOldestFirst,
@@ -1142,10 +1143,10 @@ impl EmitterTemplate {
             .iter()
             .find(|m| type_of(m) == "Orbit")
             .map(|m| str_or(m, "ChainMode", "EOChainMode_Add").ends_with("Scale"));
-        let lock_flag = kept
-            .iter()
-            .find(|m| type_of(m) == "OrientationAxisLock")
-            .map_or_else(|| "EPAL_NONE".to_string(), |m| str_or(m, "LockAxisFlags", "EPAL_NONE"));
+        let lock_flag = kept.iter().find(|m| type_of(m) == "OrientationAxisLock").map_or_else(
+            || "EPAL_NONE".to_string(),
+            |m| enum_tail(&str_or(m, "LockAxisFlags", "EPAL_NONE")).to_string(),
+        );
         let lock = axis_lock(&lock_flag);
         let rotate_axis = match lock_flag.as_str() {
             "EPAL_ROTATE_X" => 1,

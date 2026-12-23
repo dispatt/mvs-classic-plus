@@ -238,6 +238,8 @@ pub enum SessionOn {
 pub enum LocalWhy {
     /// The relay is signed in and runs another version of the game's protocol, and no other connection is on.
     RelayVersion,
+    /// (the fork's own) An added character is installed, which a relay's cores do not know, and Steam hosts nothing.
+    Added,
     /// No connection is signed in: the status's why (signing in, or each backend off with its reason).
     Status { why: StatusWhy },
 }
@@ -262,6 +264,8 @@ pub enum ClosedWhy {
     NoQueue,
     /// The queue's relay runs another version of the game's protocol and Epic is not signed in. Never on the wire.
     RelayVersion,
+    /// (the fork's own) The queue, with an added character installed: a relay's cores do not know it. Never on the wire.
+    Added,
     /// QUEUE_NOT_RELAYED ('Epic could not keep this match relayed: ') + EOS's reason.
     NotRelayed { text: String },
     /// '<Name> is off: <why>'.

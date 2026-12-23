@@ -879,9 +879,17 @@ fn ak_vo(w: &mut World, f: FighterId, n: NotifyRef) {
     let p = &notify_data(w, &data, f, n).p;
     let Some(alias) = p.get("AliasToPlay").filter(|v| truthy(v)).and_then(Value::as_str) else { return };
     let prob = num_or(p, "Probability", 1.0);
+    // (the fork's Marceline) her spoken lines keep their distance from one another: 10 s
+    let spaced = alias.starts_with("marcy_");
+    let now = w.flow.tick;
+    if spaced && now < w.fighter(f).vo.vo_gap_until.0 {
+        return;
+    }
     if w.fighter_mut(f).rng.next() <= prob {
         let alias = name(w, alias);
-        play_vo(w, f, alias, &[], false);
+        if play_vo(w, f, alias, &[], false) && spaced {
+            w.fighter_mut(f).vo.vo_gap_until = crate::fighter::anim::ReadyAt(now.saturating_add(600));
+        }
     }
 }
 

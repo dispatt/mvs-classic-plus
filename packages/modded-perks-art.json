@@ -1,0 +1,21 @@
+{
+  "perks": [
+    {"id": "Perk_General_Inevitable", "suffix": " (+)", "description": "Your team attacks <callout>break armor at 110%</>", "stacked": "<callout>100%</> with an ally's copy"},
+    {"id": "Perk_General_Revenge", "suffix": " (+)", "category": 1, "stacked": "1s longer with an ally's copy", "values": {"AllySeconds": 1}, "bold": [[50, 35]], "bold_stacked": [[0, 9]]},
+    {"id": "Perk_Creature_WreckingBall", "suffix": " (+)", "bold": [[54, 11]]},
+    {"id": "Perk_Jake_SafetyNet", "suffix": " (+)", "typos": {"recieve": "receive"}, "bold": [[45, 15], [76, 35], [157, 21]]},
+    {"id": "Perk_C021_Bubble", "suffix": " (+)", "bold": [[30, 17], [55, 11]]},
+    {"id": "Perk_C015_TornadoReflect", "suffix": " (+)", "values": {"Reach": 150}, "bold": [[52, 29], [98, 13]]}
+  ],
+  "buffs": {
+    "Buff_Inevitable_C": {"DamageRequired": 120},
+    "Buff_Revenge_C": {"MaxRevengeHeal": 6}
+  },
+  "actors": {
+    "Creature_WreckingBall_C": {
+      "props": {"HitBoxDamage": {"Damage": 7, "BaseKnockBack": 1050, "KnockBackScaling": 25, "HitStunMult": 2, "KnockBackDirectionVector": {"X": 100000, "Y": 1}}},
+      "components": {"Hitbox": {"SphereRadius": 300}},
+      "scale": [4.5, 0]
+    }
+  }
+}

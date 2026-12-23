@@ -510,6 +510,9 @@ pub enum Action {
     /// (the fork's own) A package's switch, and the package taken out (its key).
     TogglePackage(String),
     RemovePackage(String),
+    /// (the fork's own) The cosmetics file of this name turned on or off, or taken out of the mods folder.
+    ToggleCosmetics(String),
+    RemoveCosmetics(String),
     /// After an apply failed: the game without the mod layer.
     PlayWithoutMods,
     /// The title bar's buttons (launcher.ts win-min, win-close).

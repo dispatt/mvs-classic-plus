@@ -57,9 +57,20 @@ pub enum ClientMessage {
     #[serde(rename = "ping")]
     Ping { n: u32 },
     #[serde(rename = "lobby.enter")]
-    LobbyEnter { compat: String },
+    LobbyEnter {
+        compat: String,
+        /// (the fork's own) The id of the cosmetics' taunts and ring-outs this game has (`crate::mods`; '' none), here and
+        /// in the other joins.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        cosmetics: String,
+    },
     #[serde(rename = "lobby.join")]
-    LobbyJoin { lobby: String, compat: String },
+    LobbyJoin {
+        lobby: String,
+        compat: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        cosmetics: String,
+    },
     #[serde(rename = "lobby.leave")]
     LobbyLeave,
     #[serde(rename = "lobby.joinTeam")]
@@ -129,6 +140,8 @@ pub enum ClientMessage {
         character: String,
         skin: String,
         compat: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        cosmetics: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loadout: Option<NetLoadout>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

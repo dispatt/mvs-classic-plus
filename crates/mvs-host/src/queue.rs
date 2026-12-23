@@ -371,7 +371,9 @@ impl Core {
         if compat.is_empty() {
             return self.queue_off(k, QueueWhy::Compat);
         }
-        self.cm(k).compat.clone_from(&compat);
+        let c = self.cm(k);
+        c.compat.clone_from(&compat);
+        c.cosmetics = compat_of(m.get("cosmetics").unwrap_or(&Value::Null));
         let now = self.now;
         let refused = self.custom || !self.cm(k).join.take(1.0, now) || {
             let c = self.c(k);

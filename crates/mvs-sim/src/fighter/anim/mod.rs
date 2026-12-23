@@ -192,9 +192,22 @@ pub struct DispatchOwed {
 }
 
 /// The montage slots and their bookkeeping.
+/// A tick before which a move is not ready again; 0 (never set) adds nothing to the state hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadyAt(pub i32);
+
+impl crate::state::StateHash for ReadyAt {
+    fn hash_state(&self, h: &mut crate::state::StateHasher) {
+        if self.0 != 0 {
+            h.write_u32(self.0.cast_unsigned());
+        }
+    }
+}
+
 #[derive(State, Debug, Default)]
 pub struct Montages {
     pub montage: Option<MontageState>,
+    pub marceline_ground_side_ready_at: ReadyAt,
     pub montage_hit: bool,
     /// `activeHits`, by notify index.
     pub active_hits: IndexMap<i32, ActiveHit>,

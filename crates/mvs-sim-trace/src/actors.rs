@@ -196,6 +196,10 @@ macro_rules! fire_wall_keys {
 /// The class's own keys of a projectile's `ext`.
 fn ext_put(p: &Projectile, x: &Wx, o: &mut Vec<(String, Value)>) {
     match &p.ext {
+        ProjectileExt::MarcelineTornado { owner, flight } => {
+            o.push(("marcelineTornadoOwner".into(), owner.to_value(x)));
+            o.push(("marcelineTornadoFlight".into(), flight.to_value(x)));
+        }
         ProjectileExt::Plain => {}
         ProjectileExt::Grapple(g) => {
             grapple_keys!(put g, x, o;);
@@ -276,6 +280,15 @@ fn ext_put(p: &Projectile, x: &Wx, o: &mut Vec<(String, Value)>) {
 /// [`ext_put`]'s inverse; the keys it knows go into `known`.
 fn ext_load(p: &mut Projectile, ob: &mvs_trace::Obj, l: &mut Lx, known: &mut Vec<&'static str>) {
     match &mut p.ext {
+        ProjectileExt::MarcelineTornado { owner, flight } => {
+            known.extend(["marcelineTornadoOwner", "marcelineTornadoFlight"]);
+            if let Some(v) = ob.get("marcelineTornadoOwner") {
+                owner.load_value(v, l);
+            }
+            if let Some(v) = ob.get("marcelineTornadoFlight") {
+                flight.load_value(v, l);
+            }
+        }
         ProjectileExt::Plain => {}
         ProjectileExt::Grapple(g) => {
             grapple_keys!(load g, ob, l;);
@@ -782,6 +795,9 @@ pub fn projectile_load(p: &mut Projectile, r: &ProjectileRecord, l: &mut Lx) {
             },
             _ => None,
         };
+        if ob.get("marcelineTornadoOwner").is_some() && let Some(owner) = p.owner {
+            p.ext = ProjectileExt::MarcelineTornado { owner, flight: 0.0 };
+        }
         ext_load(p, ob, l, &mut known);
         check_keys(ob, &known, l);
     });

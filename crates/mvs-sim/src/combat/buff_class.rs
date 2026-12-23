@@ -111,6 +111,10 @@ pub enum BuffClass {
     BuffDamageBoostOnDebuffHit,
     BuffClearHeadspace,
     BuffInevitable,
+    BuffPerkRegroup,
+    BuffRevenge,
+    BuffPerkAggro,
+    BuffCatch,
     BuffCullTheWeak,
     BuffPaintedTarget,
     BuffSniper,
@@ -348,11 +352,14 @@ pub enum BuffClass {
     BuffJasonResurrectionist,
     BuffJasonMonstrousSidestep,
     BuffJasonResurrectionistActivated,
+    MarcelineEmpress,
+    MarcelineBard,
+    MarcelineWindTunnels,
 }
 
 impl BuffClass {
     /// Every class, in the order of the variants.
-    pub const ALL: [BuffClass; 303] = [
+    pub const ALL: [BuffClass; 310] = [
         BuffClass::BuffInvisibility,
         BuffClass::BuffInvisibilityFog,
         BuffClass::BuffInvulnerable,
@@ -446,6 +453,10 @@ impl BuffClass {
         BuffClass::BuffDamageBoostOnDebuffHit,
         BuffClass::BuffClearHeadspace,
         BuffClass::BuffInevitable,
+        BuffClass::BuffPerkRegroup,
+        BuffClass::BuffRevenge,
+        BuffClass::BuffPerkAggro,
+        BuffClass::BuffCatch,
         BuffClass::BuffCullTheWeak,
         BuffClass::BuffPaintedTarget,
         BuffClass::BuffSniper,
@@ -656,6 +667,9 @@ impl BuffClass {
         BuffClass::BuffJasonResurrectionist,
         BuffClass::BuffJasonMonstrousSidestep,
         BuffClass::BuffJasonResurrectionistActivated,
+        BuffClass::MarcelineEmpress,
+        BuffClass::MarcelineBard,
+        BuffClass::MarcelineWindTunnels,
     ];
 
     /// The class of a Blueprint class name: a registered one by its name, else the data's (`None`: the name is not
@@ -774,6 +788,10 @@ impl BuffClass {
             BuffClass::BuffDamageBoostOnDebuffHit => "Buff_DamageBoostOnDebuffHit_C",
             BuffClass::BuffClearHeadspace => "Buff_ClearHeadspace_C",
             BuffClass::BuffInevitable => "Buff_Inevitable_C",
+            BuffClass::BuffPerkRegroup => "Buff_Perk_Regroup_C",
+            BuffClass::BuffRevenge => "Buff_Revenge_C",
+            BuffClass::BuffPerkAggro => "Buff_Perk_Aggro_C",
+            BuffClass::BuffCatch => "Buff_Catch_C",
             BuffClass::BuffCullTheWeak => "Buff_CullTheWeak_C",
             BuffClass::BuffPaintedTarget => "Buff_PaintedTarget_C",
             BuffClass::BuffSniper => "Buff_Sniper_C",
@@ -984,6 +1002,9 @@ impl BuffClass {
             BuffClass::BuffJasonResurrectionist => "Buff_Jason_Resurrectionist_C",
             BuffClass::BuffJasonMonstrousSidestep => "Buff_Jason_MonstrousSidestep_C",
             BuffClass::BuffJasonResurrectionistActivated => "Buff_Jason_ResurrectionistActivated_C",
+            BuffClass::MarcelineEmpress => "Perk_C031_Empress_C",
+            BuffClass::MarcelineBard => "Perk_C031_Bard_C",
+            BuffClass::MarcelineWindTunnels => "Perk_C031_WindTunnels_C",
         })
     }
 }

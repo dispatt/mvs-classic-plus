@@ -76,6 +76,9 @@ pub struct Player {
     /// The kind's systems outside the index by their package's short name: the build object path (a block of the
     /// scenery names its systems by short name; VfxPlayer.addSystems registers them from the entry's `systems`).
     by_short: IndexMap<String, String>,
+    /// (the fork's own) The systems the cosmetics added under another version's folder: the build object path -> the
+    /// entry's.
+    elsewhere: IndexMap<String, String>,
     /// The material kind: an emitter whose material it holds is kept.
     materials: std::sync::Arc<Pack>,
     templates: IndexMap<String, Option<Loaded>>,
@@ -134,6 +137,13 @@ impl Player {
                 .entry(package[package.rfind('/').map_or(0, |k| k + 1)..].to_string())
                 .or_insert_with(|| object.to_string());
         }
+        let mut elsewhere = IndexMap::new();
+        for p in particles.paths().filter(|p| !p.starts_with(dir.as_str())) {
+            let object = p.strip_prefix("/Particles/").and_then(|o| Some(&o[o.find('/')?..]));
+            if let Some(object) = object.filter(|o| !o.ends_with(INDEX_NAME)) {
+                elsewhere.insert(object.to_string(), p.to_string());
+            }
+        }
         Ok(Player {
             store: store.clone(),
             particles,
@@ -141,6 +151,7 @@ impl Player {
             dir,
             index,
             by_short,
+            elsewhere,
             materials,
             templates: IndexMap::new(),
             rng: Box::new(RandomStream::new(seed)),
@@ -233,9 +244,9 @@ impl Player {
             Some((name, r)) => Some((name.as_str(), format!("{}{}", self.dir, r.path))),
             None => {
                 let object = if system.starts_with('/') { system } else { self.by_short.get(system)? };
-                let path = format!("{}{object}", self.dir);
+                let mut path = format!("{}{object}", self.dir);
                 if !self.particles.has(&path) {
-                    return None;
+                    path = self.elsewhere.get(object)?.clone();
                 }
                 let system = object;
                 let package = system.split('.').next().unwrap_or(system);

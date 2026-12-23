@@ -1002,7 +1002,17 @@ fn check_version(store: &mvs_store::Store, kind: &'static str, want: u64) -> Res
 /// The InitBank from the store.
 pub fn load_init(store: &mvs_store::Store) -> Result<InitBank, SoundError> {
     check_version(store, BANK_KIND, BANK_VERSION)?;
-    decode_bank(&store.kind(BANK_KIND)?.bytes(INIT_BANK)?, INIT_BANK)
+    let mut init: InitBank = decode_bank(&store.kind(BANK_KIND)?.bytes(INIT_BANK)?, INIT_BANK)?;
+    // (the fork's own) the events of the cosmetics' announcers and ring-outs
+    for c in store.cosmetics() {
+        let events = c.announcers.iter().map(|a| &a.events).chain(c.ringouts.values().map(|r| &r.events));
+        for (name, e) in events.flatten() {
+            if let Some(e) = crate::added(&c.label, name, e) {
+                init.events.entry(name.clone()).or_insert(e);
+            }
+        }
+    }
+    Ok(init)
 }
 
 /// An event's bank from the kind's pack, by the index's path.

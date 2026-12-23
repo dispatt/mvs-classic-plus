@@ -931,6 +931,7 @@ impl MatchLoop {
             fx.set_local(me, playing_online);
             fx.team_skins = sh.settings.ui.world_use_team_colored_skins;
         }
+        fx.set_notify_palette(&prefs)?;
         fx.snowy = layout.as_ref().is_some_and(|l| l.snowy);
         laps.lap("fx");
         // The level's Emitter actors on the particle player, before the first step.
@@ -1217,7 +1218,7 @@ impl MatchLoop {
         // ticks, no custom stage's layout)
         let recorder = match crate::replay::record::kind_of(&kind, spectating) {
             Some(rk) if !own_layout && !o.swim_test && world.depth3d.is_none() => {
-                let content = sh.store().map(|s| crate::online::glue::replay_id(s.manifest())).unwrap_or_default();
+                let content = sh.store().map(crate::online::glue::store_replay_id).unwrap_or_default();
                 let begin = crate::replay::record::Begin {
                     kind: rk,
                     setup: setup.clone(),

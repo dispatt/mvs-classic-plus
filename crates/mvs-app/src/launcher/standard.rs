@@ -1,6 +1,6 @@
 //! (the fork's own) The launcher's choice between Classic (`Mode::Standard`: the game as it was released, the same
-//! program and store with the mods and added characters taken out) and Classic + (`Mode::Modded`), kept in its data
-//! folder.
+//! program and store with the added characters and feature packs taken out) and Classic + (`Mode::Modded`), kept in
+//! its data folder. Look and sound mods and added skins and taunts change no match, so both have them.
 
 use std::path::Path;
 #[cfg(test)]

@@ -433,6 +433,7 @@ pub const POSTED: &[(&str, &[&str])] = &[
     ("sfx_shared_combat_reflect", &["sim"]),
     ("sfx_shared_combat_runtrail", &["sim"]),
     ("sfx_shared_combat_smoketrail_start", &["sim"]),
+    ("sfx_shared_combat_speed_buff_start", &["sim"]),
     ("sfx_shared_foley_medium_bodyfall", &["sim"]),
     ("sfx_shared_foley_medium_gen_wall_slide", &["sim"]),
     ("sfx_shared_foley_medium_wallbounce", &["sim"]),

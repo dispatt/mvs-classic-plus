@@ -47,5 +47,5 @@ pub fn char_entry(cx: &Cx<'_>, key: &str) -> Result<CharData, KindError> {
     let (perks, skin_audio) = if own { (Some(char_perks(cx, key)?), Some(skin_audio(cx, key)?)) } else { (None, None) };
     let use_2d = use_2d_hitboxes(cx, key, &fighter)?;
     let (def, def_extra) = char_def(&mut fighter, key, use_2d)?;
-    Ok(CharData { key: key.to_owned(), fighter, boxes, box_data, def, def_extra, perks, skin_audio })
+    Ok(CharData { key: key.to_owned(), fighter, boxes, box_data, def, def_extra, perks, skin_audio, custom: None })
 }

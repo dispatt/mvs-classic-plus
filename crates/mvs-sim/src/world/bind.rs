@@ -10,25 +10,62 @@ use serde::ser;
 
 /// Interns every string of `data` into `names`, in the data's order (the stage's first, then the
 /// characters' by key, then the tables'): the ids follow the data, so two Worlds of the same data agree.
+///
+/// (the fork's own) What the cosmetics added is not among them ([`intern_cosmetics`]).
 pub fn intern_all(names: &mut Names, data: &GameData) {
-    let mut c = Collect { names };
+    let mut c = Collect { put: &mut |s| intern(names, s) };
+    let (chars, ring_outs) = data.plain.as_ref().map_or((&data.chars, &data.ring_outs), |p| (&p.chars, &p.ring_outs));
     walk(&mut c, &data.stage, "stage");
     walk(&mut c, &data.stage_key, "stage_key");
     walk(&mut c, &data.default_character, "default_character");
-    for (k, ch) in &data.chars {
-        intern(c.names, k);
+    for (k, ch) in chars {
+        (c.put)(k);
         walk(&mut c, &**ch, k);
     }
     walk(&mut c, &data.items, "items");
     walk(&mut c, &data.stage_manifest, "stage_manifest");
     walk(&mut c, &data.spawn_areas, "spawn_areas");
     walk(&mut c, &data.perks, "perks");
-    walk(&mut c, &data.ring_outs, "ring_outs");
+    walk(&mut c, ring_outs, "ring_outs");
     walk(&mut c, &data.announcer, "announcer");
     walk(&mut c, &data.arcade, "arcade");
     walk(&mut c, &data.mutators, "mutators");
     walk(&mut c, &data.bot_trees, "bot_trees");
     walk(&mut c, &data.tutorials, "tutorials");
+}
+
+/// (the fork's own) Interns the names the cosmetics brought into `data`, after all the others and in a range of their
+/// own: the ids go into the state hash, so two games of which one has cosmetics still agree on every other name. The
+/// taunts' and ring-outs' come first, each part in string order: two games with the same ones agree on them too,
+/// whatever skins each has. (A skin's names never reach the state.)
+pub fn intern_cosmetics(names: &mut Names, data: &GameData) {
+    if data.plain.is_none() {
+        return;
+    }
+    let mut part = |walks: &mut dyn FnMut(&mut Collect<'_>)| {
+        let mut all = std::collections::BTreeSet::new();
+        walks(&mut Collect {
+            put: &mut |s| {
+                all.insert(s.to_owned());
+                all.insert(s.to_lowercase());
+            },
+        });
+        for s in all {
+            names.intern_cosmetic(&s);
+        }
+    };
+    part(&mut |c| {
+        for (k, ch) in &data.chars {
+            walk(c, &ch.fighter.montages, k);
+            walk(c, &ch.fighter.taunt_table, k);
+        }
+        walk(c, &data.ring_outs, "ring_outs");
+    });
+    part(&mut |c| {
+        for (k, ch) in &data.chars {
+            walk(c, &ch.fighter.skins, k);
+        }
+    });
 }
 
 /// One part of the data through the collector. A part it cannot walk (a serde shape it does not take, or a type's
@@ -69,9 +106,9 @@ fn intern(names: &mut Names, s: &str) {
     }
 }
 
-/// A serializer that writes nothing and interns every string it meets (a struct's field names are not data).
+/// A serializer that writes nothing and gives `put` every string it meets (a struct's field names are not data).
 struct Collect<'a> {
-    names: &'a mut Names,
+    put: &'a mut dyn FnMut(&str),
 }
 
 /// What a part of the data the collector cannot walk reports (a type's own `ser::Error::custom`).
@@ -142,7 +179,7 @@ impl<'a, 'b> ser::Serializer for &'b mut Collect<'a> {
         Ok(())
     }
     fn serialize_str(self, v: &str) -> R {
-        intern(self.names, v);
+        (self.put)(v);
         Ok(())
     }
     fn serialize_bytes(self, _: &[u8]) -> R {
@@ -161,7 +198,7 @@ impl<'a, 'b> ser::Serializer for &'b mut Collect<'a> {
         Ok(())
     }
     fn serialize_unit_variant(self, _: &'static str, _: u32, v: &'static str) -> R {
-        intern(self.names, v);
+        (self.put)(v);
         Ok(())
     }
     fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _: &'static str, v: &T) -> R {
@@ -280,7 +317,7 @@ mod tests {
     #[test]
     fn a_data_string_is_interned_with_its_lower_case() {
         let mut names = Names::default();
-        let mut c = Collect { names: &mut names };
+        let mut c = Collect { put: &mut |s| intern(&mut names, s) };
         let _ = vec!["ZqRockMesh".to_string(), "zqjerrymesh".to_string()].serialize(&mut c);
         let a = names.get("ZqRockMesh").expect("the original");
         let b = names.get("zqrockmesh").expect("its lower case");

@@ -33,6 +33,9 @@ named_enum!(TazHealKind, "heal kind", [TazHealKind::Lick => "lick", TazHealKind:
 named_enum!(MoveFxKind, "move fx kind", [
     MoveFxKind::Jump => "jump", MoveFxKind::DoubleJump => "doubleJump", MoveFxKind::Land => "land",
     MoveFxKind::FastFall => "fastFall", MoveFxKind::WallOn => "wallOn", MoveFxKind::WallOff => "wallOff",
+    MoveFxKind::MarcelineWindRight => "marcelineWindRight", MoveFxKind::MarcelineWindLeft => "marcelineWindLeft",
+    MoveFxKind::MarcelineWindUp => "marcelineWindUp", MoveFxKind::MarcelineWindDown => "marcelineWindDown",
+        MoveFxKind::MarcelineSlam => "marcelineSlam",
     MoveFxKind::WallDisable => "wallDisable",
 ]);
 named_enum!(DisguiseFxKind, "disguise fx kind", [

@@ -407,10 +407,39 @@ fn charge_number(w: &World, f: FighterId, n: NotifyRef) -> i32 {
 
 fn hold_charge_set_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     let c = charge_number(w, f, n);
+    let clear = notify_of(w, f, n).and_then(|nt| nt.p.get("ClearCharge")).and_then(Value::as_bool).unwrap_or(false);
+    if clear {
+        // AtMaxCharge is a full pack whatever the pack holds (a full hold cut before its end banked it).
+        let mut v = get_charge_value(w, f, c);
+        if v.has && w.fighter(f).charge.hold_charge.as_ref().is_some_and(|h| h.at_max) {
+            v.pct = 1.0;
+        }
+        if v.has && v.pct > 0.0 {
+            let max_dmg = notify_of(w, f, n)
+                .and_then(|nt| nt.p.get("MaxDamageMultiplier"))
+                .and_then(Value::as_f64)
+                .map_or(1.0, crate::math::narrow);
+            let max_kb = notify_of(w, f, n)
+                .and_then(|nt| nt.p.get("MaxKnockBackMultiplier"))
+                .and_then(Value::as_f64)
+                .map_or(1.0, crate::math::narrow);
+            let fi = w.fighter_mut(f);
+            if v.pct > fi.charge.charge_pct {
+                fi.charge.charge_pct = v.pct;
+                fi.charge.charge_dmg_mult = 1.0 + (max_dmg - 1.0) * v.pct;
+                fi.charge.charge_mult = 1.0 + (max_kb - 1.0) * v.pct;
+            }
+        }
+        use_charge(w, f, c);
+        return;
+    }
     start_hold_charge(w, f, c);
 }
 
 fn hold_charge_set_end(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
+    if notify_of(w, f, n).and_then(|nt| nt.p.get("ClearCharge")).and_then(Value::as_bool).unwrap_or(false) {
+        return;
+    }
     let c = charge_number(w, f, n);
     end_hold_charge(w, f, c);
 }

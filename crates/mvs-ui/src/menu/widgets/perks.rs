@@ -39,6 +39,7 @@ use crate::menu::widgets::controls::interactor::{
 use crate::menu::widgets::controls::tooltip::{TIP_SET_DATA, TIP_SET_TEXT, TIP_SHOW, tooltip_params};
 use crate::menu::widgets::controls::{bind, find, ist, prop, prop_bool, prop_f64, set_tooltip, wd};
 use crate::slate::{HAlign, Margin, Vis, WidgetId, resolve};
+use mvs_data::modded::ModdedPerks;
 
 // ---------- what the classes share ----------
 
@@ -162,7 +163,61 @@ impl Perk {
 pub fn perk_data(view: &MenuView, id: Option<&str>) -> Option<Perk> {
     let id = id?;
     let info = view.bundle.menu.as_ref()?.perks.get(id)?;
-    Some(Perk { id: id.to_string(), info: info.clone() })
+    let mut info = info.clone();
+    // a perk in no list of the beta's is as the beta has it unless the package offers it
+    if info.hidden
+        && let Some(p) = offered(view).and_then(|m| m.perk(id))
+    {
+        info.name.push_str(&p.suffix);
+        if let Some(d) = &p.description {
+            info.description = d.clone();
+        }
+        if let Some(s) = &p.stacked {
+            info.stacked = s.clone();
+        }
+        for text in [&mut info.description, &mut info.stacked] {
+            for (from, to) in &p.typos {
+                *text = text.replace(from, to);
+            }
+        }
+        for (text, runs) in [(&mut info.description, &p.bold), (&mut info.stacked, &p.bold_stacked)] {
+            *text = callouts(text, runs);
+        }
+        if let Some(c) = p.category {
+            info.category = c;
+        }
+    }
+    Some(Perk { id: id.to_string(), info })
+}
+
+/// `text` with each run of characters marked as a callout; a run past the end is left plain.
+fn callouts(text: &str, runs: &[(usize, usize)]) -> String {
+    let byte = |n: usize| text.char_indices().map(|(i, _)| i).chain([text.len()]).nth(n);
+    let mut out = text.to_owned();
+    for &(at, len) in runs.iter().rev() {
+        if let (Some(a), Some(b)) = (byte(at), byte(at + len)) {
+            out.insert_str(b, "</>");
+            out.insert_str(a, "<callout>");
+        }
+    }
+    out
+}
+
+/// The ids of the character's list `cat`, with the Modded Perks package's after them.
+fn fighter_list(view: &MenuView, character: Option<&str>, cat: usize) -> Vec<String> {
+    let Some(f) = fighter_perks(view, character) else { return Vec::new() };
+    let hidden = offered(view).into_iter().flat_map(|m| {
+        let lists = f.hidden.iter().enumerate();
+        lists.flat_map(move |(k, l)| {
+            l.iter().filter(move |id| m.perk(id).is_some_and(|p| p.category.map_or(k, |c| c as usize) == cat))
+        })
+    });
+    f.lists.get(cat).into_iter().flatten().chain(hidden).cloned().collect()
+}
+
+/// The Modded Perks package's entry, when installed.
+fn offered(view: &MenuView) -> Option<&ModdedPerks> {
+    view.bundle.modded.as_ref()
 }
 
 fn perks_of(view: &MenuView, ids: &[Option<String>]) -> Vec<Option<Perk>> {
@@ -195,7 +250,15 @@ pub fn saved_perks(character: Option<&str>) -> Vec<Option<String>> {
 /// lobby's): its first four slots.
 pub fn remembered_perks(cx: &Cx<'_>, character: Option<&str>) -> Vec<Option<String>> {
     let Some(c) = character else { return Vec::new() };
-    cx.prefs.perks.get(c).map(|v| v.iter().take(SLOTS).cloned().collect()).unwrap_or_default()
+    let gone = |id: &str| {
+        cx.view.bundle.menu.as_ref().and_then(|m| m.perks.get(id)).is_some_and(|p| p.hidden)
+            && offered(cx.view).is_none_or(|m| m.perk(id).is_none())
+    };
+    cx.prefs
+        .perks
+        .get(c)
+        .map(|v| v.iter().take(SLOTS).map(|id| id.clone().filter(|id| !gone(id))).collect())
+        .unwrap_or_default()
 }
 
 fn loadout_ids(cx: &Cx<'_>, remember: bool, character: Option<&str>) -> Vec<Option<String>> {
@@ -205,13 +268,11 @@ fn loadout_ids(cx: &Cx<'_>, remember: bool, character: Option<&str>) -> Vec<Opti
 /// The pictures the page draws for a character: its lists' icons and the category backings (`MenuView::hold_pictures`).
 pub fn perk_pictures(view: &MenuView, character: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = CATEGORY_ICON.iter().map(|s| s.to_string()).collect();
-    if let Some(f) = fighter_perks(view, character) {
-        for id in f.lists.iter().flatten() {
-            if let Some(icon) = perk_data(view, Some(id)).and_then(|p| p.info.icon)
-                && !out.contains(&icon)
-            {
-                out.push(icon);
-            }
+    for id in (0..4).flat_map(|cat| fighter_list(view, character, cat)) {
+        if let Some(icon) = perk_data(view, Some(&id)).and_then(|p| p.info.icon)
+            && !out.contains(&icon)
+        {
+            out.push(icon);
         }
     }
     out
@@ -1185,7 +1246,7 @@ impl PerksSublist {
     pub fn set_character(&mut self, cx: &mut Cx<'_>, c: Option<&str>) {
         self.character = c.map(str::to_string);
         let cat = Self::category_of(cx, cx.w) as usize;
-        let ids = fighter_perks(cx.view, c).and_then(|f| f.lists.get(cat)).cloned().unwrap_or_default();
+        let ids = fighter_list(cx.view, c, cat);
         let perks: Vec<String> = ids.into_iter().filter(|id| perk_data(cx.view, Some(id)).is_some()).collect();
         self.set_perks(cx, perks);
     }
@@ -2074,7 +2135,7 @@ impl PerksEquipper {
         let lws = Self::list_widgets(cx);
         for (i, l) in lws.into_iter().enumerate() {
             let cat = PerksSublist::category_of(cx, l) as usize;
-            let ids = fighter_perks(cx.view, c).and_then(|f| f.lists.get(cat)).cloned().unwrap_or_default();
+            let ids = fighter_list(cx.view, c, cat);
             self.lists[i] = ids.into_iter().filter(|id| perk_data(cx.view, Some(id)).is_some()).collect();
             let cc = c.map(str::to_string);
             run_on::<PerksSublist>(cx, l, move |s, cx| {
@@ -2254,11 +2315,7 @@ impl PerksEquipper {
         if self.slots.iter().flatten().any(|x| x == p) {
             return false;
         }
-        if p.category() == SIGNATURE
-            && !fighter_perks(cx.view, self.character.as_deref())
-                .and_then(|f| f.lists.get(3))
-                .is_some_and(|l| l.contains(&p.id))
-        {
+        if p.category() == SIGNATURE && !fighter_list(cx.view, self.character.as_deref(), 3).contains(&p.id) {
             return false;
         }
         true
@@ -2782,6 +2839,45 @@ pub fn show_loadout(cx: &mut Cx<'_>, lo: WidgetId, character: Option<&str>, perk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callouts_mark_character_runs() {
+        assert_eq!(callouts("añ bc de", &[(1, 1), (3, 2)]), "a<callout>ñ</> <callout>bc</> de");
+        assert_eq!(callouts("abc", &[(2, 5)]), "abc");
+    }
+
+    /// The lists' runs over the store's texts give the bold of perks 1.0, known here by a hash of the marked texts.
+    #[test]
+    fn the_lists_bold_what_1_0_did() {
+        let Ok(dir) = std::env::var("CONTENT_STORE") else { return };
+        let store = mvs_store::Store::open(std::path::Path::new(&dir)).expect("store");
+        let menu = crate::bundle::Bundle::load(&store, "menu").expect("menu").menu.expect("menu data");
+        let lists = [
+            (include_str!("../../../../../packages/modded-perks.json"), 0x36e9_194f_6a08_d48eu64),
+            (include_str!("../../../../../packages/modded-perks-art.json"), 0x67f3_8d4c_acfa_fe7b),
+        ];
+        for (json, want) in lists {
+            let list: ModdedPerks = serde_json::from_str(json).unwrap();
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for p in &list.perks {
+                let info = &menu.perks[p.id.as_str()];
+                let mut texts = [
+                    p.description.clone().unwrap_or_else(|| info.description.clone()),
+                    p.stacked.clone().unwrap_or_else(|| info.stacked.clone()),
+                ];
+                for (text, runs) in texts.iter_mut().zip([&p.bold, &p.bold_stacked]) {
+                    for (from, to) in &p.typos {
+                        *text = text.replace(from, to);
+                    }
+                    *text = callouts(text, runs);
+                }
+                for byte in [p.id.as_str(), &texts[0], &texts[1]].iter().flat_map(|s| s.bytes().chain([0])) {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            assert_eq!(hash, want);
+        }
+    }
 
     fn perk(id: &str, category: u32) -> Option<Perk> {
         Some(Perk { id: id.into(), info: PerkInfo { category, ..PerkInfo::default() } })

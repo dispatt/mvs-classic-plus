@@ -1693,7 +1693,7 @@ pub(super) fn first_row(w: &mut World, f: FighterId, table: &[AttackEntry], btn:
             conditions: Some(t.conditions.iter().flatten().map(|c| data_name(w, c)).collect()),
             ability_slot: t.ability_slot,
         };
-        if row_ok(w, f, &r) {
+        if crate::fighter::anim::montages::attack_ready(w, f, &t.attack_montage) && row_ok(w, f, &r) {
             return Some(t.clone());
         }
     }

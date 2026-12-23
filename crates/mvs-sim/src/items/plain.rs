@@ -68,6 +68,10 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
             },
         )?;
     }
+    r.actors.enter(
+        ItemClass::MarcelineNote.name(),
+        ActorEntry::new(ActorClass::Item(ItemClass::MarcelineNote), ActorHooks::Item(ItemHooks::default())),
+    )?;
     let slow =
         BuffEntry::new(BuffClass::BuffSlowStackable, BuffHooks { status: Some(slow_status), ..BuffHooks::default() });
     r.buffs.enter(BuffClass::BuffSlowStackable.registered_name().expect("a registered class"), slow)

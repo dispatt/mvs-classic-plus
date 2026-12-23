@@ -1255,6 +1255,17 @@ fn perk_put(p: &PerkExt, x: &Wx) -> Value {
         }
         PerkExt::Detonate { latch } => obj(vec![("latch", v(latch))]),
         PerkExt::Grounded { left, charged } => obj(vec![("charged", v(charged)), ("left", v(left))]),
+        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => obj(vec![
+            ("victim", v(victim)),
+            ("throwAt", v(throw_at)),
+            ("lifestealUntil", v(lifesteal_until)),
+            ("readyAt", v(ready_at)),
+        ]),
+        PerkExt::WindCooldown { ready_at } => obj(vec![("readyAt", v(ready_at))]),
+        PerkExt::Bard { charged_at } => obj(vec![("chargedAt", v(charged_at))]),
+        PerkExt::Revenge { heal, at } => obj(vec![("at", v(at)), ("heal", v(heal))]),
+        PerkExt::Aggro { at } => obj(vec![("at", v(at))]),
+        PerkExt::Catch { touching } => obj(vec![("touching", v(touching))]),
     }
 }
 
@@ -1318,6 +1329,34 @@ fn perk_load(p: &mut PerkExt, o: &Obj, l: &mut Lx) {
             ext_key(o, "charged", charged, l);
             ext_key(o, "left", left, l);
             &["charged", "left"]
+        }
+        PerkExt::Empress { victim, throw_at, lifesteal_until, ready_at } => {
+            ext_key(o, "victim", victim, l);
+            ext_key(o, "throwAt", throw_at, l);
+            ext_key(o, "lifestealUntil", lifesteal_until, l);
+            ext_key(o, "readyAt", ready_at, l);
+            &["victim", "throwAt", "lifestealUntil", "readyAt"]
+        }
+        PerkExt::WindCooldown { ready_at } => {
+            ext_key(o, "readyAt", ready_at, l);
+            &["readyAt"]
+        }
+        PerkExt::Bard { charged_at } => {
+            ext_key(o, "chargedAt", charged_at, l);
+            &["chargedAt"]
+        }
+        PerkExt::Revenge { heal, at } => {
+            ext_key(o, "at", at, l);
+            ext_key(o, "heal", heal, l);
+            &["at", "heal"]
+        }
+        PerkExt::Aggro { at } => {
+            ext_key(o, "at", at, l);
+            &["at"]
+        }
+        PerkExt::Catch { touching } => {
+            ext_key(o, "touching", touching, l);
+            &["touching"]
         }
     };
     check_keys(o, keys, l);

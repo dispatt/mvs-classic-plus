@@ -457,7 +457,7 @@ pub fn apply_hit_behind_entry(
         knock_back_scaling: Some(p.knock_back_scaling.unwrap_or(0.0)),
         hit_stun_mult: Some(ar.hs),
     };
-    fh::register_hit_from(w, vic, att, &dh, true, att);
+    fh::register_hit_from(w, vic, att, &dh, true, att, true);
     // pfgDoDamage's direction (@10359-12649), in the hit ahead of DamageAndLaunch.
     let lvd = lv.as_ref().map(|l| (l.dx, l.dy));
     let d0 = fighter_hit_dir(w, att, vic, &p, p.knock_back_direction, at, hit_box, lvd, open);
@@ -479,7 +479,7 @@ pub fn apply_hit_behind_entry(
         total_charged_time: charged_time,
         weight: weight(w, w.fighter(vic)),
     };
-    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, true);
+    let pre = combo_decay_pre(w, Some(att), vic, &dh, bdmg, true, true);
     // Comp_Armor CalculateTempHealthDamage: the victim's temp health packs take their share first.
     let taken = crate::combat::defense::absorb_temp_health(w, vic, pre.dmg);
     let post = taken + w.fighter(vic).stats.damage; // CurrentDamage after ApplyDamage, a float32
@@ -587,6 +587,10 @@ pub fn apply_hit_behind_entry(
     }
     // The dealer's handler's HitEnemyPlayer(HitActor, owner) @22770: the attacker's Comp_Actor_VO, then the
     // attacker's buffs that answer it.
+    crate::combat::perks::marceline::lifesteal(w, att, taken);
+    if hit_box && !light && taken > 0.0 {
+        crate::combat::perks::marceline::side_special_grab(w, att, vic, attack_name, attack_id);
+    }
     crate::fighter::match_side::set_attack_vo_tags(w, att, vic);
     // Not ported: BlockHitEnemyDispatch of the victim's DamageManager (pfgDoDamage @21741): no class writes it.
     buff::buff_signal(w, att, BuffSignal::HitEnemy, BuffSignalArg { victim: Some(vic), ..Default::default() });

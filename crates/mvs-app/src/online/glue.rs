@@ -229,12 +229,14 @@ pub fn start(
 
 /// (dev) MVS_DEV_SESSION_ON of a dev config's run: the way the menus are told an open session is on, whatever the
 /// service says (the lobby's connection line and the ping line of each way, for their pictures): `relay`, `epic`,
-/// `lan:<address:port>`, `local:version` (the relay of another version) or `local:off` (the menus' line's reason).
+/// `lan:<address:port>`, `local:version` (the relay of another version),
+/// `local:added` (an added character is on) or `local:off` (the menus' line's reason).
 fn dev_session_on(text: &str) -> Option<mvs_net::service::api::SessionOn> {
     use mvs_net::service::api::{LocalWhy, SessionOn, StatusWhy};
     let on = match text {
         "relay" => SessionOn::Relay,
         "epic" => SessionOn::Epic,
+        "local:added" => SessionOn::Local { why: LocalWhy::Added },
         "local:version" => SessionOn::Local { why: LocalWhy::RelayVersion },
         "local:off" => SessionOn::Local { why: LocalWhy::Status { why: StatusWhy::Off { backends: Vec::new() } } },
         t => SessionOn::Lan { at: t.strip_prefix("lan:")?.to_owned() },
@@ -595,6 +597,28 @@ fn with_packages(characters: &str, packages: &[mvs_store::package::LayerPackage]
     format!("{characters}|p{}", on.join(","))
 }
 
+/// (the fork's own) The id of the taunts and ring-outs the cosmetics add ('' none), equal for two games that play them
+/// alike (`mvs_protocol::mods`): a hash of each one's name and what the match reads of it. The skins and announcers
+/// are no part of it, nor of the compatibility id: only the game that has them reads them.
+pub fn cosmetics_id(store: &mvs_store::Store) -> String {
+    let mut parts = std::collections::BTreeSet::new();
+    for c in store.cosmetics() {
+        for (key, t) in &c.taunts {
+            // (a file with none of the taunts is no part)
+            parts.extend(t.table.iter().map(|(n, v)| format!("{key}/{n}={v}")));
+            if !t.table.is_empty() {
+                parts.extend(t.montages.iter().map(|(n, v)| format!("{key}/montage/{n}={v}")));
+            }
+        }
+        parts.extend(c.ringouts.iter().map(|(n, r)| format!("{n}={}", r.asset)));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    let all: Vec<String> = parts.into_iter().collect();
+    format!("m{:016x}", fnv64(all.join("\n").as_bytes()))
+}
+
 /// The custom fighters the store holds, each its key and a hash of its character data, in roster order ('' for a
 /// store without one): what a match reads of them, so two games with other fighters or another balance do not meet.
 pub fn custom_characters(store: &mvs_store::Store) -> String {
@@ -610,10 +634,19 @@ pub fn custom_characters(store: &mvs_store::Store) -> String {
     held.join(",")
 }
 
-/// The keys of the custom fighters the store holds, in roster order.
-pub fn held_characters(store: &mvs_store::Store) -> Vec<&'static str> {
+/// The keys of the custom fighters the store holds: the fork's in roster order, then the added characters its
+/// packages give, in key order.
+pub fn held_characters(store: &mvs_store::Store) -> Vec<String> {
     let Ok(pack) = store.kind(mvs_data::KIND) else { return Vec::new() };
-    mvs_protocol::roster::CUSTOM_CHARACTERS.into_iter().filter(|k| pack.has(&mvs_data::path::char(k))).collect()
+    let custom = mvs_protocol::roster::CUSTOM_CHARACTERS;
+    let mut held: Vec<String> =
+        custom.into_iter().filter(|k| pack.has(&mvs_data::path::char(k))).map(str::to_owned).collect();
+    for p in store.packages_layer().map(|m| m.packages.as_slice()).unwrap_or_default() {
+        if !custom.contains(&p.key.as_str()) && pack.has(&mvs_data::path::char(&p.key)) {
+            held.push(p.key.clone());
+        }
+    }
+    held
 }
 
 /// FNV-1a, 64 bits.
@@ -641,6 +674,17 @@ pub fn replay_id(m: &mvs_store::Manifest) -> String {
     let data = m.kinds.get(mvs_data::KIND).map_or(0, |r| r.version);
     let parts = format!("{}|g{data}|n{}|s{}", m.build_id, mvs_sim::NUMERICS_VERSION, env!("MVS_SIM_SOURCE"));
     format!("r{}", hash53(&parts))
+}
+
+/// (the fork's own) [`replay_id`] of the game on `store`, with the Modded Perks package's file where it is on: it
+/// changes what the sim reads, so a replay plays only with the same one.
+pub fn store_replay_id(store: &mvs_store::Store) -> String {
+    let id = replay_id(store.manifest());
+    let packages = store.packages_layer().map(|m| m.packages.as_slice()).unwrap_or_default();
+    match packages.iter().find(|p| p.key == mvs_data::modded::PACKAGE_KEY) {
+        Some(p) => format!("{id}|{}", p.hash),
+        None => id,
+    }
 }
 
 /// The compatibility id a store this version imports from the beta build it reads gets: the build list's id and

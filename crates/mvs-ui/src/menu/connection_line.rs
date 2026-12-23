@@ -54,6 +54,7 @@ pub fn line(link: &SessionLink) -> LineText {
 fn local_reason(why: &LocalReason) -> (&'static str, String) {
     let (reason, how) = match why {
         LocalReason::RelayVersion => (t::LOBBY_LOCAL_RELAY_VERSION, t::LOBBY_LOCAL_RELAY_VERSION_DO),
+        LocalReason::Added => (t::LOBBY_LOCAL_ADDED, t::LOBBY_LOCAL_ADDED_DO),
         LocalReason::CannotHost => (t::LOBBY_LOCAL_CANNOT_HOST, t::LOBBY_LOCAL_CANNOT_HOST_DO),
         LocalReason::MadeOffline => (t::LOBBY_LOCAL_MADE_OFFLINE, t::LOBBY_LOCAL_MADE_OFFLINE_DO),
         // (online play's own reasons: the menus' line's words)
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn no_line_has_a_separator() {
         let mut links = vec![SessionLink::Relay, SessionLink::Epic, SessionLink::Steam];
-        for why in [LocalReason::RelayVersion, LocalReason::CannotHost, LocalReason::MadeOffline] {
+        for why in [LocalReason::RelayVersion, LocalReason::Added, LocalReason::CannotHost, LocalReason::MadeOffline] {
             links.push(SessionLink::Local(why));
         }
         for link in links {

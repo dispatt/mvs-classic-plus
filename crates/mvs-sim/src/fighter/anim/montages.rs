@@ -855,6 +855,15 @@ fn montage_ended_buffs(w: &mut World, f: FighterId, montage: Name, interrupted: 
     }
 }
 
+const MARCELINE_GROUND_SIDE: &str = "Shaggy_Charge_Montage";
+const MARCELINE_GROUND_SIDE_REUSE_TICKS: i32 = 132;
+
+pub fn attack_ready(w: &World, f: FighterId, montage: &str) -> bool {
+    montage != MARCELINE_GROUND_SIDE
+        || w.fighter(f).ch != crate::combat::perks::marceline::KEY
+        || w.flow.tick >= w.fighter(f).montages.marceline_ground_side_ready_at.0
+}
+
 /// `startMontage`. `owed`: the proxies of the instances the play stops, for a caller that
 /// runs their handlers itself (`proxy_clear`).
 pub fn start_montage(
@@ -870,6 +879,14 @@ pub fn start_montage(
         warn_text(w, &format!("missing montage {}", w.names.str(name)));
         return;
     };
+    let montage = w.names.str(name);
+    if !attack_ready(w, own, montage) {
+        return;
+    }
+    if montage == MARCELINE_GROUND_SIDE && w.fighter(own).ch == crate::combat::perks::marceline::KEY {
+        w.fighter_mut(own).montages.marceline_ground_side_ready_at =
+            super::ReadyAt(w.flow.tick.saturating_add(MARCELINE_GROUND_SIDE_REUSE_TICKS));
+    }
     let adv = w.fighter(own).montages.advancing.filter(|&u| state_ref(w, own, u).is_some_and(|s| s.in_advance));
     let mut after_local: Vec<MontageProxy> = Vec::new();
     let has_owed = owed.is_some();

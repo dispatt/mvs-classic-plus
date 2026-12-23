@@ -1164,7 +1164,7 @@ impl MenuHost {
                     // (the port's own) the Replays screen's Watch: the replay at `options` played back; the main
                     // menu, which opens the list again, when it cannot play
                     REPLAY_LEVEL => {
-                        let content = store.map(|s| crate::online::glue::replay_id(s.manifest())).unwrap_or_default();
+                        let content = store.map(crate::online::glue::store_replay_id).unwrap_or_default();
                         match crate::replay::play::start_of(std::path::Path::new(&options), &content) {
                             Ok(start) => Go::Load(Box::new(start)),
                             Err(e) => {
@@ -1584,6 +1584,7 @@ fn online_before(shell: &mut Shell, view: &mut MenuView) {
         let compat = crate::online::glue::store_compat_id(store);
         crate::self_check::begin(&mut h, store.dir(), &compat);
         h.set_compat(compat);
+        h.set_cosmetics(crate::online::glue::cosmetics_id(store));
     }
     crate::self_check::poll(&mut h);
     crate::online::link::poll(&mut h, &shell.data);

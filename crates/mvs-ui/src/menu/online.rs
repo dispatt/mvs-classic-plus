@@ -136,6 +136,8 @@ pub enum SessionLink {
 pub enum LocalReason {
     /// The relay runs another version of the game's protocol, and no other connection is on.
     RelayVersion,
+    /// (the fork's own) An added character is on, which the relay does not know, and Steam hosts nothing.
+    Added,
     /// The relay is signed in but cannot host a custom game here, and no other connection is on: a new lobby would be
     /// local again.
     CannotHost,
@@ -277,6 +279,8 @@ pub struct OnlineView {
     pub events: Vec<OnlineEvent>,
     /// The game data's compatibility id a lobby join carries ('' none).
     pub compat: String,
+    /// (the fork's own) The id of this game's added taunts and ring-outs (`mvs_protocol::mods`; '' none).
+    pub cosmetics: String,
     /// (the fork's own) The relay's leaderboard.
     pub board: BoardView,
 }

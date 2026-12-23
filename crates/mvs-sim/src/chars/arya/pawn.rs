@@ -20,7 +20,7 @@ use super::state::{BACKSTAB, EVADE_NEUTRAL, arya, arya_mut, arya_of, arya_w};
 use crate::Real;
 use crate::actors::ActorRef;
 use crate::actors::spawn_area::spawn_object;
-use crate::combat::buffs::{BuffExt, buff_mut, buff_of, spawn_buff};
+use crate::combat::buffs::{BuffExt, buff, buff_mut, buff_of, spawn_buff};
 use crate::combat::disguise::stop_copy_montage;
 use crate::combat::{BuffClass, BuffRef, HitPacket};
 use crate::events::{Event, NotifyRef};
@@ -396,7 +396,13 @@ fn backstab_dealt(
         return false;
     }
     let vy = -w.fighter(v).body.x;
-    let behind = if left { vy > (-w.fighter(dealer).body.x) } else { vy < actor_y(w, dealer) };
+    // (the port's own perk rule) with Modded Perks on the Backstab perk's buff reads the dealer's Y facing right too
+    let fixed = crate::combat::perks::modded::on(w) && buff(w, b).is_some_and(|x| x.class == BuffClass::BuffBackStab);
+    let behind = if left {
+        vy > (-w.fighter(dealer).body.x)
+    } else {
+        vy < if fixed { -w.fighter(dealer).body.x } else { actor_y(w, dealer) }
+    };
     if !(w.fighter(v).team.team != w.fighter(dealer).team.team && behind && v != owner) {
         return false;
     }

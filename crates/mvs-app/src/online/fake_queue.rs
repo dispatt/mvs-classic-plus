@@ -553,6 +553,7 @@ mod tests {
             character: "shaggy".into(),
             skin: String::new(),
             compat: "c1".into(),
+            cosmetics: String::new(),
             loadout: None,
             draw: None,
             party: None,

@@ -851,10 +851,8 @@ impl TrackCard for MasteryCard {
     fn get_tier_specific_data(&mut self, cx: &mut Cx<'_>, slug: &str) {
         let tier = self.g.card_tier;
         let reward = usize::try_from(tier - 1).ok().and_then(|i| mastery_rewards(cx.view, slug).into_iter().nth(i));
-        let Some(reward) = reward else {
-            panic!("WBP_CharMastery_Card: no mastery reward for {slug} level {tier}");
-        };
-        self.g.set_reward_data(cx, RewardData { reward, tier });
+        // Deviation: an added character (`.mvschar`) has no mastery track: the card's own empty reward.
+        self.g.set_reward_data(cx, RewardData { reward: reward.unwrap_or_default(), tier });
     }
 
     fn set_delta_tier_data(&mut self, cx: &mut Cx<'_>, d_t: f64, d_p: f64) {

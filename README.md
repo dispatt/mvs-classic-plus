@@ -21,6 +21,10 @@ For the base game itself, see [MVS Classic](https://github.com/Toxcious/mvs-clas
   settings and online players.
 - **Character packages.** New fighters come as `.mvs` files. Add one on the **Mods** page and turn it on or off.
   Players only meet online when they have the same characters on.
+- **Community characters.** A `.mvschar` file, such as Marceline's, is added the same way. See
+  [docs/mods.md](docs/mods.md).
+- **Added cosmetics.** Skins, taunts, ring-outs and announcers made by the community come as `.mvsskins` files. Add one
+  on the **Mods** page. See [docs/mods.md](docs/mods.md).
 - **New Online features:** You can now select and save multiple relays, change and save relays inside the game and   see a new leaderboard of players for each relay.
 - **Support for Steam P2P** Downloading the Steam package mod will let you starts custom games by your own with a    simple Steam invite!
 - **New Menu features:** Total and session time played, leaderboards, new backgrounds, Discord button and relay      selection.

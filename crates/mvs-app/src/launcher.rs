@@ -12,6 +12,8 @@
 //!
 //! Deviation: no Account tab in the settings (the Online tab: online.rs), no stats export.
 
+pub mod charmod;
+pub mod cosmetics;
 mod fort;
 pub mod game;
 pub mod host;
@@ -139,10 +141,10 @@ pub struct Launcher {
     /// The paks the last apply that ended well was built from, and the ones of the apply going on (file, size,
     /// time): Play starts the game on a layer built from the paks as they are now even when the state still calls it
     /// stale (a mod whose files all failed), so Play never applies in a loop; any change since applies again.
-    mods_built: Option<(Mode, mods::Stamp)>,
-    mods_applying: Option<(Mode, mods::Stamp)>,
+    mods_built: Option<mods::Stamp>,
+    mods_applying: Option<mods::Stamp>,
     /// (the fork's own) The official game as last looked for, and the custom fighters the fork's store holds.
-    characters: Vec<&'static str>,
+    characters: Vec<String>,
     /// (the port's own) The game running was started with mods on (a report the launcher writes says so).
     game_mods_on: bool,
 }
@@ -344,14 +346,11 @@ impl Launcher {
         }
     }
 
-    /// (the fork's own) The mod layer the mode plays: Classic + the mods and packages on, Classic none (the game as
-    /// it was released: the same program and store, its mods and added characters taken out).
+    /// (the fork's own) What the mode plays: the look and sound mods on, their names, and the packages on (Classic
+    /// none: `Mods::packages_for`).
     fn wanted(&self) -> (Vec<PathBuf>, Vec<String>, Vec<(PathBuf, String)>) {
-        if self.m.home.mode == Mode::Standard {
-            return (Vec::new(), Vec::new(), Vec::new());
-        }
         let (paks, names) = self.mods.paks();
-        (paks, names, self.mods.active_packages())
+        (paks, names, self.mods.packages_for(self.m.home.mode))
     }
 
     fn root(host: &Host) -> PathBuf {
@@ -785,6 +784,9 @@ impl Launcher {
         let rebuild = self.run.as_ref().is_some_and(|(_, v)| !v.setup);
         let applying = self.run.as_ref().and_then(|(_, v)| v.mods.clone());
         let mods_pending = self.mods_pending(host);
+        let packages_out = mods_pending
+            && self.m.home.mode == Mode::Standard
+            && !mvs_import::mods::packages_current(&Self::store(host), &[]);
         let available = self.update.available().map(str::to_owned);
         let running = self.game.is_some();
         let h = &mut self.m.home;
@@ -817,7 +819,7 @@ impl Launcher {
                 if s.new_build { w::REBUILT_FIRST.into() } else { w::parts_rebuilt_first(s.stale.len()) },
             ),
             // Deviation: no version after "Ready to play" (launcher.ts's status line).
-            HomeState::Ready if mods_pending && standard && self.update_note.is_empty() => {
+            HomeState::Ready if packages_out && self.update_note.is_empty() => {
                 (Tone::Plain, w::READY_TO_PLAY.into(), w::STANDARD_PENDING.into())
             }
             HomeState::Ready if mods_pending && self.update_note.is_empty() => {
@@ -990,8 +992,8 @@ impl Launcher {
             return false;
         }
         // (the port's own) the mods on are the layer's, else it is built first and Play goes on after it: the game
-        // never starts silently on a layer of other mods. (the fork's own) Classic's layer is none: its mods and
-        // packages are taken out first, and put back when Classic + plays
+        // never starts silently on a layer of other mods. (the fork's own) Classic has no packages: they are taken
+        // out first, and put back when Classic + plays
         if self.mods_pending(host) {
             self.start_mods(host, true);
             return false;
@@ -1002,6 +1004,10 @@ impl Launcher {
 
     /// The program of `args` started on `store`, Home showing it running. True when it started.
     fn start_game(&mut self, host: &mut Host, args: &game::GameArgs, store: &Path) -> bool {
+        // (the fork's own) the cosmetics the game loads, in Classic too: they change no match
+        if let Err(e) = mvs_store::cosmetics::set_listed(store, &self.mods.cosmetics_on()) {
+            self.log(&w::cosmetics_not_set(&e.to_string()), Tone::Warn, "");
+        }
         match Game::start(args, store) {
             Ok(g) => {
                 self.game = Some(g);
@@ -1019,26 +1025,10 @@ impl Launcher {
         }
     }
 
-    /// (the port's own) The mods on differ from the layer's: the list changed since the state was asked, or the
-    /// state says so; not when the last apply was built from the paks on as they are now, nor with no mods on and no
-    /// layer to take out.
+    /// (the port's own) The mods on differ from the layer's: Play applies them first (`Mods::pending`).
     fn mods_pending(&self, host: &Host) -> bool {
-        let (paks, _, packages) = self.wanted();
-        let store = Self::store(host);
-        if paks.is_empty()
-            && !mvs_import::mods::layer_dir(&store).exists()
-            && mvs_import::mods::packages_current(&store, &packages)
-        {
-            return false;
-        }
-        if self.mods_built.as_ref().is_some_and(|b| *b == (self.m.home.mode, self.mods.stamp())) {
-            return false;
-        }
-        if self.m.home.mode == Mode::Standard {
-            // (a layer or a package in the store, none wanted)
-            return true;
-        }
-        self.mods.dirty() || self.state.as_ref().is_some_and(|s| s.mods_stale)
+        let stale = self.state.as_ref().is_some_and(|s| s.mods_stale);
+        self.mods.pending(self.m.home.mode, &Self::store(host), self.mods_built.as_ref(), stale)
     }
 
     /// (the port's own) The mod layer built by the worker's `mods` op, of the mods on (none takes the layer out);
@@ -1055,8 +1045,8 @@ impl Launcher {
         let (paks, names, packages) = self.wanted();
         let root = Self::root(host);
         self.mods.failed = None;
-        self.mods_applying = Some((self.m.home.mode, self.mods.stamp()));
-        if self.m.home.mode == Mode::Standard {
+        self.mods_applying = Some(self.mods.stamp(self.m.home.mode));
+        if self.m.home.mode == Mode::Standard && names.is_empty() {
             self.log(w::TAKING_MODS_OUT, Tone::Plain, w::MODS);
         } else {
             self.log(&w::applying(&names), Tone::Plain, w::MODS);
@@ -1088,6 +1078,16 @@ impl Launcher {
     fn mods_changed(&mut self, host: &mut Host) {
         if self.m.screen == Screen::Home {
             self.home(host);
+        }
+    }
+
+    /// (the fork's own) A package was switched or removed. Classic plays without them, so the state is asked again
+    /// there: nothing it plays changed, and Play builds nothing.
+    fn package_changed(&mut self, host: &mut Host) {
+        if self.m.home.mode == Mode::Standard {
+            self.ask_state(host, Then::Home);
+        } else {
+            self.mods_changed(host);
         }
     }
 
@@ -1627,9 +1627,12 @@ impl Launcher {
                 }
             }
             Action::AddMod => {
-                if let Some(file) = setup_os::pick_file(hwnd, w::PICK_MOD, &[(w::PICK_MOD_TYPES, "*.pak;*.zip;*.mvs")])
-                {
-                    self.mods.add(&[file]);
+                if let Some(file) = setup_os::pick_file(
+                    hwnd,
+                    w::PICK_MOD,
+                    &[(w::PICK_MOD_TYPES, "*.pak;*.zip;*.mvs;*.mvschar;*.mvsskins")],
+                ) {
+                    self.mods.add(&[file], &Self::store(host));
                 }
             }
             Action::ApplyMods => self.start_mods(host, false),
@@ -1647,12 +1650,15 @@ impl Launcher {
             }
             Action::TogglePackage(key) => {
                 self.mods.toggle_package(&key);
-                self.mods_changed(host);
+                self.package_changed(host);
             }
             Action::RemovePackage(key) => {
                 self.mods.remove_package(&key);
-                self.mods_changed(host);
+                self.package_changed(host);
             }
+            // (nothing is built from the cosmetics: the next Play names them to the game)
+            Action::ToggleCosmetics(key) => self.mods.toggle_cosmetics(&key),
+            Action::RemoveCosmetics(key) => self.mods.remove_cosmetics(&key),
             // (the page's Use mods switch turned off, saved and seen, then Play: the apply of no mods takes the layer
             // out first when there is one)
             Action::PlayWithoutMods => {
@@ -1792,7 +1798,7 @@ impl Launcher {
         // (the port's own) files dropped on the window: added to the mods folder, the Mods page opened on Home
         let dropped = host.window.take_dropped();
         if !dropped.is_empty() {
-            self.mods.add(&dropped);
+            self.mods.add(&dropped, &Self::store(host));
             if self.m.screen == Screen::Home {
                 self.ui.open_mods(Some(None));
             }
@@ -1809,6 +1815,7 @@ impl Launcher {
             name: w::character_name(k),
             ..GameplayMod::default()
         }));
+        gameplay.extend(self.mods.cosmetics_rows());
         self.m.mods.gameplay = gameplay;
         let show_fort = self.showcase && self.m.screen == Screen::Home;
         if show_fort {

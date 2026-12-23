@@ -67,20 +67,30 @@ pub enum ModKind {
     #[default]
     Character,
     Feature,
+    /// A perks package: listed with the feature packs.
+    Perks,
     Look,
+    /// Added skins, taunts, ring-outs and announcers (a `.mvsskins` file).
+    Cosmetic,
 }
 
-/// (the fork's own) A gameplay mod the modded game holds.
+/// (the fork's own) A gameplay mod the modded game holds, or a cosmetics file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GameplayMod {
     pub kind: ModKind,
     pub name: String,
-    /// An installed package's key (it has a switch and can be removed); none: built into the game.
+    /// An installed package's key, or a cosmetics file's name in the mods folder (it has a switch and can be removed);
+    /// none: built into the game.
     pub key: Option<String>,
     /// A package's switch.
     pub on: bool,
     /// A package's version.
     pub version: String,
+    /// What a cosmetics file adds ("12 skins, 3 taunts"), and its size, worded.
+    pub adds: String,
+    pub size: String,
+    /// Why a cosmetics file cannot be used.
+    pub refused: Option<String>,
 }
 
 /// The Mods page.

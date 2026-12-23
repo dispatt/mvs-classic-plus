@@ -25,7 +25,7 @@
 //! (@5522: no reader), AnimNotify_C015TornadoConsumeEat (legacy montage only; TornadoConsumingEat has no reader).
 
 use super::perks_reflect::{ALLY_BUFF, TORNADO_BUFF, activate_ally_reflect, has_tornado_reflect};
-use super::perks_reflect::{tornado_reflect_begin, tornado_reflect_end};
+use super::perks_reflect::{reflect_tick, tornado_reflect_begin, tornado_reflect_end};
 use super::state::{TazState, taz, taz_mut, taz_of, taz_w};
 use crate::Real;
 use crate::actors::ActorRef;
@@ -413,7 +413,12 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
         "Buff_C015Tornado_C",
         BuffEntry::new(
             BuffClass::BuffC015Tornado,
-            BuffHooks { begin: Some(tornado_begin), end: Some(tornado_end), ..BuffHooks::default() },
+            BuffHooks {
+                begin: Some(tornado_begin),
+                end: Some(tornado_end),
+                tick: Some(reflect_tick),
+                ..BuffHooks::default()
+            },
         ),
     )?;
     Ok(())

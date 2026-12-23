@@ -241,9 +241,10 @@ pub fn wall_create(w: &mut World, a: WallActor, damage_audio_rel: [Real; 3]) -> 
     let (s, l) = (&d.scale, &d.loc);
     let audio = ref_name(d.p.get("Ak_Damage_Environment"));
     let damage_audio = (!audio.is_empty()).then(|| match w.names.get(audio) {
-        Some(n) => n,
+        // (the fork's own) a name only this game's cosmetics hold takes the table's id, as in a game without them
+        Some(n) if !n.is_cosmetic() => n,
         // A path's object name the data walk did not hold whole: interned at the load (a step never interns).
-        None => Arc::make_mut(&mut w.names).intern(audio),
+        _ => Arc::make_mut(&mut w.names).intern(audio),
     });
     let geo = WallGeo {
         stages,

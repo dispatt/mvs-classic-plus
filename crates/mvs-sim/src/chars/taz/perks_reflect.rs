@@ -23,14 +23,16 @@
 //!   nothing more happens. A buff actor's own hit (its handler's owner, no SpawnedActorParent) fails the cast.
 
 use crate::Real;
-use crate::actors::ActorRef;
+use crate::actors::{ActorRef, ProjectileId};
 use crate::combat::buffs::{buff_of, inst_view, set_buff_values, update_states};
+use crate::combat::hits::{dealer, dealer_is_projectile};
 use crate::combat::reflect::{reflect_projectile, reflect_world_actor};
 use crate::combat::{BuffClass, BuffRef};
 use crate::events::{Event, PopKind};
-use crate::fighter::FighterId;
 use crate::fighter::common::actor_is_a;
 use crate::fighter::moves::V2;
+use crate::fighter::{FighterId, actor_y, cap_radius, capsule_half, facing};
+use crate::math::{max, min};
 use crate::name;
 use crate::names::Name;
 use crate::registry::entries::{BuffEntry, BuffHooks};
@@ -47,6 +49,51 @@ pub const ALLY_BUFF: Name = name!("Buff_AllyTornadoed_C");
 /// BPI_CheckIfHasBuff(Buff_C015_TornadoReflect) on Taz.
 pub fn has_tornado_reflect(w: &World, f: FighterId) -> bool {
     buff_of(w, f, REFLECT_PERK_BUFF).is_some()
+}
+
+/// (the port's own) The Modded Perks reach: while his tornado or an ally's buff reflects, an enemy projectile whose
+/// path comes within the package's `Reach` of the capsule is reflected, whether or not a Hitframe meets it.
+pub(super) fn reflect_tick(w: &mut World, f: FighterId, b: BuffRef) -> bool {
+    let reach = w.data.modded.as_ref().and_then(|m| m.perk("Perk_C015_TornadoReflect")?.values.get("Reach"));
+    let Some(reach) = reach.map(|&v| crate::real(v)) else { return false };
+    if !inst_view(w, b).flag("Reflecting") || w.fighter(f).life.dead != 0.0 {
+        return false;
+    }
+    let (cx, cy) = (w.fighter(f).body.x, actor_y(w, f));
+    let near = cap_radius(w, f) + reach;
+    let axis = capsule_half(w, f) - cap_radius(w, f);
+    let team = w.fighter(f).team.team;
+    let met: Vec<ProjectileId> = w
+        .actors
+        .projectiles
+        .iter()
+        .filter(|(_, p)| !p.dead && p.owner.is_some_and(|o| w.fighter(o).team.team != team))
+        .filter(|(_, p)| {
+            // the nearest point of this tick's path, so a fast one does not skip past
+            let (dx, dy) = (p.x - p.prev_x, p.y - p.prev_y);
+            let len = dx * dx + dy * dy;
+            let t =
+                if len > 0.0 { min(max(((cx - p.prev_x) * dx + (cy - p.prev_y) * dy) / len, 0.0), 1.0) } else { 0.0 };
+            let (x, y) = (p.prev_x + dx * t - cx, p.prev_y + dy * t - cy);
+            let y = max(y.abs() - axis, 0.0);
+            let r = near + p.hit_radius;
+            x * x + y * y <= r * r
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in met {
+        let t = ActorRef::Projectile(id);
+        if !dealer_is_projectile(w, &dealer(w, t)) {
+            continue; // a field or a trap, not a shot
+        }
+        let kb = V2 { x: facing(w, f), y: 0.0 };
+        if reflect_projectile(w, f, t, kb, None)
+            && let Some(h) = w.fighter(f).hooks.char.reflected_projectile
+        {
+            h(w, f, t); // his own: level in his facing
+        }
+    }
+    false
 }
 
 /// Buff_C015Tornado SetReflecting(Active) @1523-1827.
@@ -88,7 +135,7 @@ pub fn tornado_reflect_end(w: &mut World, f: FighterId, b: BuffRef) {
 }
 
 /// Buff_AllyTornadoed MulticastActivateReflect @2764 on the ally `f` (tornado.rs ally_hit_body, with the perk on Taz).
-pub fn activate_ally_reflect(w: &mut World, f: FighterId, b: BuffRef) {
+pub(crate) fn activate_ally_reflect(w: &mut World, f: FighterId, b: BuffRef) {
     if inst_view(w, b).flag("Reflecting") {
         return; // @2764-2803
     }
@@ -153,7 +200,7 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
         "Buff_AllyTornadoed_C",
         BuffEntry::new(
             BuffClass::BuffAllyTornadoed,
-            BuffHooks { on: Some(ally_on), end: Some(ally_end), ..BuffHooks::default() },
+            BuffHooks { on: Some(ally_on), end: Some(ally_end), tick: Some(reflect_tick), ..BuffHooks::default() },
         ),
     )?;
     Ok(())

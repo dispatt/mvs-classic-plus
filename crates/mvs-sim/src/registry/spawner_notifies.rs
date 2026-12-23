@@ -226,7 +226,8 @@ fn aim_throw_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
 /// Received_NotifyEnd (also when the montage is interrupted): with a ProjectileAimer, ThrowItemMulticast(the arrow
 /// mirrored for the facing, true, ThrowStartOffset x the size scale (1)), then the aimer is destroyed. ThrowItem
 /// mirrors the direction back: the throw goes along the arrow.
-fn aim_throw_end(w: &mut World, f: FighterId, _n: NotifyRef, _idx: i32) {
+fn aim_throw_end(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
+    let from_hand = flag(&notify_data(w, &w.data, f, n).p, "ReleaseFromHoldSocket");
     let it = &w.fighter(f).items;
     let throw = it.aimer.as_ref().and_then(|a| Some((a.ay, a.az, a.throw_offset?)));
     if it.aimer.is_some() || it.aimer_under.is_some() {
@@ -237,7 +238,7 @@ fn aim_throw_end(w: &mut World, f: FighterId, _n: NotifyRef, _idx: i32) {
     it.aimer_under = None;
     if let Some((ay, az, o)) = throw {
         let off = V2 { x: o.x.unwrap_or(Real::NAN), y: o.y.unwrap_or(Real::NAN) };
-        throw_item(w, f, -ay, az, Some(off));
+        throw_item(w, f, -ay, az, (!from_hand).then_some(off));
     }
     // DestroySpawnedActors(ProjectileAimer_C) @1829 refilters SpawnedActors_ClassChecked (Comp_Spawner @5301 -> @15)
     if let Some(h) = w.fighter(f).hooks.char.spawner_filtered {

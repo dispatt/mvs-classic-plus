@@ -113,18 +113,18 @@ impl State {
             let x = t.find_in(w, n);
             t.widget_mut(x).vis = v;
         };
-        // Labels by DisplayType, then hidden when the values are negative.
-        let d = p.display_type.clamp(0, 3) as usize;
+        // DisplayType 4 shows the icon fill alone. Negative values hide the corresponding labels.
+        let d = p.display_type.clamp(0, 4) as usize;
         use Vis::{Collapsed as C, Visible as V};
-        set(t, "multiplierLabel", [C, V, V, C][d]);
-        set(t, "valueLabel", [V, V, C, C][d]);
-        set(t, "denominatorLabel", [V, C, C, C][d]);
-        set(t, "subicon", [C, C, C, V][d]);
+        set(t, "multiplierLabel", [C, V, V, C, C][d]);
+        set(t, "valueLabel", [V, V, C, C, C][d]);
+        set(t, "denominatorLabel", [V, C, C, C, C][d]);
+        set(t, "subicon", [C, C, C, V, C][d]);
         let vl = t.find_in(w, "valueLabel");
         t.widget_mut(vl).text = js_num(p.current_value);
         let dl = t.find_in(w, "denominatorLabel");
         t.widget_mut(dl).text = format!("/{}", js_num(p.max_value));
-        self.pulse_start = real;
+        self.pulse_start = if d == 4 { -1.0 } else { real };
         if p.current_value < 0.0 {
             for n in ["valueLabel", "multiplierLabel", "denominatorLabel"] {
                 set(t, n, C);
@@ -140,14 +140,26 @@ impl State {
         // SetBrushFromMaterial + GetDynamicMaterial: a fresh instance of the icon material.
         // (the port's own) A material the hud bundle lacks: the state is shown without its icon.
         t.widget_mut(self.icon).mid = None;
-        if let Some(path) = res.brush(&p.icon_material) {
+        // (the port's own) a Modded Perks icon is its mask on the Weakened state's material, so it is coloured,
+        // faded and filled as the game's own; an older package's picture is drawn as it is
+        let mask = res.brush(&format!("{}_Mask", p.icon_material));
+        let base = if mask.is_some() { "MI_State_Weak" } else { p.icon_material.as_str() };
+        if let Some(path) = res.brush(base) {
             let i = t.widget_mut(self.icon);
             i.tex = Some(path);
             i.vis = self.icon_vis;
+        }
+        let picture = mask.is_none()
+            && (p.icon_material == mvs_data::modded::PLUS_ICON || p.icon_material == mvs_data::modded::REVENGE_ICON);
+        if !picture && t.widget(self.icon).tex.is_some() && res.brush(base).is_some() {
             self.mat = true;
             let m = t.dynamic_material(self.icon);
+            if let Some(mask) = &mask {
+                m.set_texture("Texture", mask);
+            }
             m.set_vector("FillColor", c4(self.color));
-            m.set_vector("BackgroundColor", [1.0, 1.0, 1.0, 0.6]);
+            let background = if d == 4 { [0.045, 0.07, 0.11, 0.9] } else { [1.0, 1.0, 1.0, 0.6] };
+            m.set_vector("BackgroundColor", background);
             if !p.active {
                 m.set_vector("FillColor", c4(STATE_INACTIVE));
             }
@@ -155,14 +167,17 @@ impl State {
             m.set_scalar("Percentage", pct as f32);
         } else {
             self.mat = false;
-            t.widget_mut(self.icon).vis = Vis::Hidden;
+            if !picture || t.widget(self.icon).tex.is_none() {
+                t.widget_mut(self.icon).vis = Vis::Hidden;
+            }
         }
         let size = if p.id == "SlowDown" { 90.0 } else { 70.0 };
         let i = t.widget_mut(self.icon);
         i.brush_w = size;
         i.brush_h = size;
-        // The fade loop (F3FCF0 -> state colour over 0.2 s game time) restarts.
-        self.alpha_start = now;
+        // The fade loop restarts for status icons. A live charge meter keeps its fill color so every
+        // progress update can show the difference between the filled and empty parts.
+        self.alpha_start = if d == 4 { -1.0 } else { now };
         // AutoRemoveTime > 0: a timer -> OnAutoRemove -> Broker.RemoveStateForPlayer(id).
         self.auto_remove_at = if p.auto_remove_time > 0.0 { now + p.auto_remove_time } else { f64::INFINITY };
         // Start Time = game time, End Time = game time + Timer.
