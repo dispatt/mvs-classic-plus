@@ -16,7 +16,7 @@ use mvs_render::scenery::{SceneryMatch, level_emitters};
 use mvs_render::warm::WarmLists;
 use mvs_sim::ai::bt::{BtBot, LAB_BOTS};
 use mvs_sim::ai::expert::{EXPERT_LEVEL, Workers};
-use mvs_sim::events::EndPhase;
+use mvs_sim::events::{EndPhase, Tiebreak};
 use mvs_sim::input::NO_INPUT;
 use mvs_sim::setup::{MatchPlayer, Rules, TeamStyle};
 use mvs_sim::world::flow::podium_data;
@@ -202,6 +202,8 @@ struct MatchUi {
 /// What `MatchLoop::load_world` gives: the World, the replay when the match is one, the seed, the parts a loader
 /// thread built.
 struct Loaded {
+    #[cfg(feature = "custom-fighters")]
+    packages: crate::packages::Plan,
     world: World,
     replay: Option<Replay>,
     seed: i32,
@@ -308,6 +310,8 @@ pub struct MatchLoop {
     ticks: Ticks,
     /// What the match is (its end's way back).
     kind: MatchKind,
+    /// The original setup for Play Again on offline results, never a live match or an online vote.
+    offline_rematch: Option<Box<MatchStart>>,
     usernames: Vec<String>,
     real_pace: bool,
     /// A scripted run plays the match: one tick a frame, as the script's stepped clock (script.rs).
@@ -361,10 +365,19 @@ pub struct MatchLoop {
     /// The match is a spectator's, and its GameEnd came (the leave label goes).
     spectating: bool,
     spectator_over: bool,
-    duel_tiebreak: Option<DuelTiebreak>,
     player_stats: Option<match_stats::Counters>,
     /// The Lab's menu and control (a Lab match).
     lab: Option<LabHost>,
+    #[cfg(feature = "custom-fighters")]
+    samples: crate::packages::Samples,
+    #[cfg(feature = "custom-fighters")]
+    pulses: crate::packages::time::Pulses,
+    #[cfg(feature = "custom-fighters")]
+    inspector: Option<Box<crate::packages::inspector::Inspector>>,
+    #[cfg(feature = "custom-fighters")]
+    packages: crate::packages::Plan,
+    #[cfg(feature = "custom-fighters")]
+    reload_error: Option<String>,
     attempts: Option<Box<lab_review::Attempts>>,
     /// (the port's own) The stage select's live backdrop over the Lab's paused menu (made at its first frame).
     lab_backdrop: Option<crate::lab_backdrop::LabBackdrop>,
@@ -598,7 +611,12 @@ fn release_keyboard(devices: &mut Devices) {
 }
 
 /// "Attached UI v3 Bottom" / "Top"_GEN_VARIABLE's RelativeLocation.Z: the pawn's own component, else BaseFighter's.
-fn widget_z(data: &GameData, key: &str, which: &str) -> f64 {
+pub(crate) fn widget_z(data: &GameData, key: &str, which: &str) -> f64 {
+    #[cfg(feature = "custom-fighters")]
+    if mvs_data::is_package_key(key) {
+        // Procedural HUD anchors are relative to the capsule half-height.
+        return if which == "Top" { 1.15 } else { -1.15 };
+    }
     let name = format!("Attached UI v3 {which}_GEN_VARIABLE");
     let Some(c) = data.chars.get(key) else { return 0.0 };
     let comps = &c.fighter.components;
@@ -640,7 +658,7 @@ fn label_input(devices: &Devices, bindings: &Bindings, p: usize, me: usize, loca
 
 /// The match's EndOfGameData (Init New EOG UI's, from AddPlayerPodiumData per player); `peers`
 /// each slot's online id (match.go's, for the podium's toasts; '' past its end).
-fn end_of_game(w: &World, me: usize, usernames: &[String], peers: &[String]) -> EndOfGame {
+fn end_of_game(w: &World, me: usize, usernames: &[String], peers: &[String], modded: bool) -> EndOfGame {
     let players = podium_data(w);
     let info = (0..players.len())
         .map(|i| {
@@ -662,6 +680,7 @@ fn end_of_game(w: &World, me: usize, usernames: &[String], peers: &[String]) -> 
         player_stats: Vec::new(),
         scores: w.flow.team_knockouts.iter().map(|n| format!("{n:.0}")).collect(),
         team_style: w.setup.team_style as u8,
+        modded,
         local_play: w.setup.local_play,
         stocks: w.setup.rules.is_some_and(|r| r.stocks),
         me,
@@ -676,6 +695,8 @@ fn end_of_game(w: &World, me: usize, usernames: &[String], peers: &[String]) -> 
             .collect(),
         info,
         arcade: None,
+        // (the results screen sets it from the settings)
+        cards_off: false,
         players,
         teams: if mvs_sim::setup::many_teams(&w.setup) { mvs_sim::setup::team_count(&w.setup) } else { 2 },
         // (the sim's own record, the same on every machine and in a replay)
@@ -750,6 +771,7 @@ fn load_world(
     level_kept: bool,
     prepared: Option<Box<Prepared>>,
     layout: Option<&mvs_stage::Layout>,
+    #[cfg(feature = "custom-fighters")] held: Option<&crate::packages::online::Held>,
     laps: &mut crate::perf::LoadLaps,
 ) -> Result<Loaded> {
     let store = sh.store().ok_or_else(|| Error::Match(NO_STORE.into()))?;
@@ -764,6 +786,8 @@ fn load_world(
             #[allow(clippy::cast_possible_truncation)]
             let seed = trace.header.world_seed as i32;
             Ok(Loaded {
+                #[cfg(feature = "custom-fighters")]
+                packages: Default::default(),
                 world: w,
                 replay: Some(Replay {
                     trace,
@@ -781,6 +805,16 @@ fn load_world(
             }
             // The parts a loader thread built for this match (`crate::prepare`), when they are this start's.
             let key = PrepKey {
+                #[cfg(feature = "custom-fighters")]
+                packages: match (&prepared, kind) {
+                    // The initial offline Lab opens with the catalog the loader already inspected.
+                    (Some(p), MatchKind::Lab { carry: None })
+                        if crate::packages::offline(sh) && p.key.setup == *setup && !p.key.online =>
+                    {
+                        p.key.packages.clone()
+                    }
+                    _ => crate::packages::Plan::for_start(sh, kind, setup, held).map_err(Error::Match)?,
+                },
                 setup: setup.clone(),
                 seed,
                 stage: stage.clone(),
@@ -791,18 +825,31 @@ fn load_world(
             };
             match prepared {
                 Some(p) if p.key == key => {
-                    let Prepared { world, poser, parts, laps: steps, .. } = *p;
+                    let Prepared {
+                        #[cfg(feature = "custom-fighters")]
+                        key,
+                        world,
+                        poser,
+                        parts,
+                        laps: steps,
+                        ..
+                    } = *p;
                     let steps: Vec<String> = steps.iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
                     laps.notes.push(format!("off the frame: {}", steps.join(", ")));
-                    Ok(Loaded { world, replay: None, seed, ready: Some((poser, Box::new(parts))) })
+                    Ok(Loaded {
+                        #[cfg(feature = "custom-fighters")]
+                        packages: key.packages,
+                        world,
+                        replay: None,
+                        seed,
+                        ready: Some((poser, Box::new(parts))),
+                    })
                 }
                 other => {
                     if other.is_some() {
                         eprintln!("mvs: the match prepared off the frame was for another start: loaded here");
                     }
-                    let keys = mvs_sim_trace::keys_of(setup);
-                    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-                    let mut data = GameData::load(store, &refs, stage)?;
+                    let mut data = key.data(store)?;
                     if let Some(l) = layout {
                         // (the port's own) a custom stage's play shapes over its base's, from the beta's own meshes:
                         // a mod's mesh draws but never moves a floor (the store's base, with no mod layer)
@@ -811,9 +858,15 @@ fn load_world(
                         mvs_stage::apply(&mut data, l, &|p| b.get(l, p)).map_err(|e| what(e.to_string()))?;
                     }
                     laps.lap("data");
-                    let w = World::new(Arc::new(data), seed, setup)
-                        .map_err(|e| Error::Match(format!("the bind: {e:?}")))?;
-                    Ok(Loaded { world: w, replay: None, seed, ready: None })
+                    let w = key.bind(data, store).map_err(Error::Match)?;
+                    Ok(Loaded {
+                        #[cfg(feature = "custom-fighters")]
+                        packages: key.packages,
+                        world: w,
+                        replay: None,
+                        seed,
+                        ready: None,
+                    })
                 }
             }
         }
@@ -833,6 +886,7 @@ impl MatchLoop {
         sh.map_pictures.pause();
         let load_start = Instant::now();
         let mut laps = crate::perf::LoadLaps::new();
+        let offline_rematch = start.offline_rematch();
         let MatchStart {
             mut setup,
             mut kind,
@@ -847,6 +901,8 @@ impl MatchLoop {
             layout,
             weather,
             highlights,
+            #[cfg(feature = "custom-fighters")]
+            fighters,
         } = start;
         // (the port's own) a shipped custom map plays its layout; a custom stage's match is loaded here, its parts
         // with the layout (`--stage-layout`'s, which no replay holds)
@@ -879,7 +935,14 @@ impl MatchLoop {
         let playing_online = matches!(kind, MatchKind::Online { .. });
         let prefs = view_prefs(&sh.settings.ui);
         let store = sh.store().ok_or_else(|| Error::Match(NO_STORE.into()))?;
-        let Loaded { mut world, replay, seed, ready } = load_world(
+        let Loaded {
+            #[cfg(feature = "custom-fighters")]
+            packages,
+            mut world,
+            replay,
+            seed,
+            ready,
+        } = load_world(
             sh,
             &kind,
             o,
@@ -893,6 +956,8 @@ impl MatchLoop {
             level_kept,
             prepared,
             layout.as_deref(),
+            #[cfg(feature = "custom-fighters")]
+            fighters.as_ref(),
             &mut laps,
         )?;
         laps.lap("world");
@@ -914,6 +979,12 @@ impl MatchLoop {
         }
         let (poser, mut parts) = match ready {
             Some((poser, parts)) => (poser, Some(parts)),
+            #[cfg(feature = "custom-fighters")]
+            None => (
+                ViewPoser::new_local_with_packages(store, &world, me, playing_online, &prefs, &packages.views())?,
+                None,
+            ),
+            #[cfg(not(feature = "custom-fighters"))]
             None => (ViewPoser::new_local(store, &world, me, playing_online, &prefs)?, None),
         };
         laps.lap("poser");
@@ -921,12 +992,18 @@ impl MatchLoop {
         // (a prepared match's effects are made, their level begun: `PrepareJob::run`)
         let made_fx = parts.as_mut().and_then(|p| p.fx.take());
         let fx_made = made_fx.is_some();
+        #[cfg(feature = "custom-fighters")]
+        let mount_effects = kept.is_some() || !fx_made;
         #[allow(clippy::cast_sign_loss)]
         let mut fx = match (kept, made_fx) {
             (Some(k), _) => Fx::resume_level(store, seed as u32, k)?,
             (None, Some(f)) => f,
             (None, None) => Fx::new(store, seed as u32)?,
         };
+        #[cfg(feature = "custom-fighters")]
+        if mount_effects {
+            packages.configure_fx(&world, &mut fx).map_err(Error::Match)?;
+        }
         if !fx_made {
             fx.set_local(me, playing_online);
             fx.team_skins = sh.settings.ui.world_use_team_colored_skins;
@@ -993,6 +1070,12 @@ impl MatchLoop {
             let name = usernames.first().cloned().unwrap_or_else(|| "Player".to_owned());
             let same = world.flow.same_attack_penalty;
             let (h, t) = LabHost::new(sh, &world.setup, &name, carry, lab_ahead, same)?;
+            #[cfg(feature = "custom-fighters")]
+            let h = {
+                let mut host = h;
+                host.set_packages(packages.roster());
+                host
+            };
             // A restart's new World starts with the penalty on and no instant cooldowns: the kept config's flags
             // are put back (the config the switches show).
             crate::match_lab::config_to_world(&mut world, h.config());
@@ -1008,7 +1091,18 @@ impl MatchLoop {
         cam.free = sh.free_cam.map(|[y, p, z]| mvs_view::free_cam::FreeCam::new(y, p, z));
         let hud_bundle = parts.as_mut().and_then(|p| p.hud.take());
         let ui_parts = match &sh.ui {
-            Some(s) => Some(Self::ui_parts(sh, s, &world, me, playing_online, &usernames, &kind, hud_bundle)?),
+            Some(s) => Some(Self::ui_parts(
+                sh,
+                s,
+                &world,
+                me,
+                playing_online,
+                &usernames,
+                &kind,
+                hud_bundle,
+                #[cfg(feature = "custom-fighters")]
+                &packages,
+            )?),
             None => None,
         };
         laps.lap("hud");
@@ -1141,6 +1235,11 @@ impl MatchLoop {
             }
             (None, _) => None,
         };
+        #[cfg(feature = "custom-fighters")]
+        let match_audio = match_audio.map(|mut m| {
+            packages.bind_costume_audio(&world, &mut m);
+            m
+        });
         // The first input (the first input, after the audio's resume): the music clock starts (the begin's)
         // and PandaGameInstance StartMusic, which a match opened without the title screen has not had yet.
         if match_audio.is_some() && taken.music.is_none() {
@@ -1151,6 +1250,10 @@ impl MatchLoop {
         // (the scopes a loader thread prepared: the begin's scope calls install them)
         if let (Some(a), Some(p)) = (&mut sh.audio, parts.as_mut()) {
             a.offer_scopes(std::mem::take(&mut p.scopes), std::mem::take(&mut p.music));
+        }
+        #[cfg(feature = "custom-fighters")]
+        if let Some(a) = &mut sh.audio {
+            packages.bind_audio(&world, a);
         }
         play(&mut sh.audio, &mut calls);
         laps.lap("scopes");
@@ -1185,6 +1288,9 @@ impl MatchLoop {
         // replay's labels stay the keyboard form with the default keys, as the recorded tapes have them.
         if let (Some(u), Some(s), false) = (&mut ui_parts, &sh.ui, driven) {
             let lp = world.setup.local_play;
+            if let Some(seats) = &seated_pairs {
+                u.hud.set_local_controllers(seats);
+            }
             let players = (0..world.players.len()).map(|p| label_input(&sh.devices, &bindings, p, me, lp)).collect();
             u.hud.set_label_input(&s.menu, players);
         }
@@ -1203,6 +1309,14 @@ impl MatchLoop {
             p.pause.tutorial = matches!(kind, MatchKind::Tutorial);
         }
         let spectator = if spectating && !driven && sh.ui.is_some() { Some(SpectatorHost::new(sh)?) } else { None };
+        // A match menu installs the picker's pictures on the shared list.
+        // Bind the selected revisions last. They also carry HUD-only icons.
+        #[cfg(feature = "custom-fighters")]
+        if (lab.is_some() || packages.active())
+            && let Some(ui) = sh.ui.as_mut()
+        {
+            ui.list.lab_portraits = packages.portraits();
+        }
         let waves_end = matches!(kind, MatchKind::Waves { .. }) && replay.is_none();
         let gauntlet = matches!(kind, MatchKind::Gauntlet) && replay.is_none() && !driven;
         let rumble = MatchRumble::new(&sh.devices);
@@ -1211,12 +1325,20 @@ impl MatchLoop {
             .iter()
             .map(|&f| {
                 let key = world.names.str(world.fighter(f).ch);
+                #[cfg(feature = "custom-fighters")]
+                if let Some([bottom, top]) = packages.hud_anchors(key) {
+                    return (bottom, top);
+                }
                 (widget_z(&world.data, key, "Bottom"), widget_z(&world.data, key, "Top"))
             })
             .collect();
         // (the port's own) the match recorded: one the replay holds whole (no dev rule that writes the World between
         // ticks, no custom stage's layout)
-        let recorder = match crate::replay::record::kind_of(&kind, spectating) {
+        #[cfg(feature = "custom-fighters")]
+        let modded = fighters.is_some() || packages.has_enabled();
+        #[cfg(not(feature = "custom-fighters"))]
+        let modded = false;
+        let recorder = match crate::replay::record::kind_of(&kind, spectating, modded) {
             Some(rk) if !own_layout && !o.swim_test && world.depth3d.is_none() => {
                 let content = sh.store().map(crate::online::glue::store_replay_id).unwrap_or_default();
                 let begin = crate::replay::record::Begin {
@@ -1273,6 +1395,21 @@ impl MatchLoop {
             _ => None,
         };
         Ok(MatchLoop {
+            #[cfg(feature = "custom-fighters")]
+            samples: crate::packages::Samples::new(
+                packages.active() && TapeWriter::open_now(),
+                matches!(kind, MatchKind::Online { .. }).then(|| crate::packages::time::redo(setup.players.len())),
+            ),
+            #[cfg(feature = "custom-fighters")]
+            pulses: crate::packages::time::Pulses::new(
+                matches!(kind, MatchKind::Online { .. }).then(|| setup.players.len()),
+            ),
+            #[cfg(feature = "custom-fighters")]
+            inspector: lab.as_ref().and_then(|_| crate::packages::inspector::Inspector::open(&world, &packages)),
+            #[cfg(feature = "custom-fighters")]
+            packages,
+            #[cfg(feature = "custom-fighters")]
+            reload_error: None,
             player_stats,
             stage_key: mvs_render::stage::stage_key(&stage),
             world,
@@ -1308,6 +1445,7 @@ impl MatchLoop {
                 (None, None, None) => Ticks::Local,
             },
             kind,
+            offline_rematch,
             usernames,
             real_pace: o.real_pace,
             scripted: sh.script.is_some(),
@@ -1342,7 +1480,6 @@ impl MatchLoop {
             spectator,
             spectating,
             spectator_over: false,
-            duel_tiebreak: None,
             lab,
             attempts: None,
             lab_backdrop: None,
@@ -1486,6 +1623,7 @@ impl MatchLoop {
         usernames: &[String],
         kind: &MatchKind,
         made: Option<HudMade>,
+        #[cfg(feature = "custom-fighters")] packages: &crate::packages::Plan,
     ) -> Result<Box<MatchUi>> {
         let store = sh.store().ok_or_else(|| Error::Match(NO_STORE.into()))?;
         let hud_setup = hud_setup(&hud_inputs(sh, kind), world, me, online, usernames);
@@ -1498,6 +1636,8 @@ impl MatchLoop {
                     Some(m) => m.bundle,
                     None => mvs_ui::bundle::Bundle::load(store, "hud")?,
                 };
+                #[cfg(feature = "custom-fighters")]
+                let bundle = packages.hud_bundle(bundle);
                 let hud = Hud::new(&bundle, &s.text, world, &hud_setup)?;
                 (bundle, hud)
             }
@@ -1538,6 +1678,12 @@ impl MatchLoop {
         matches!(self.ticks, Ticks::Replay(_) | Ticks::File(_))
     }
 
+    /// How fast an offline match's clock runs: the Lab Tools' and a replay's speed (1 the match's own).
+    fn time_scale(&self, settings: &mvs_settings::Settings) -> f64 {
+        self.lab_tools().map_or(1.0, |t| t.time_scale(settings.lab.tools_on))
+            * self.controls.as_ref().map_or(1.0, crate::replay::controls::Controls::speed)
+    }
+
     /// The Lab Tools of a Lab match.
     fn lab_tools(&self) -> Option<&LabTools> {
         self.lab.as_ref().and_then(|l| l.menu.tools.as_ref())
@@ -1553,6 +1699,14 @@ impl MatchLoop {
         let t0 = Instant::now();
         let held = self.world.holding();
         let Some(recorded) = self.step(sh)? else { return Ok(()) };
+        #[cfg(feature = "custom-fighters")]
+        if self.world.script_failed() {
+            sh.session.main_menu.note = mvs_ui::menu::custom_text::FIGHTER_FAILED.to_owned();
+            eprintln!("mvs: {}", sh.session.main_menu.note);
+            self.phase = Phase::Over;
+            self.to_results = false;
+            return Ok(());
+        }
         let t1 = Instant::now();
         sh.perf.section("sim:step", ms(t0, t1));
         if let (Ticks::Replay(r), Some(rec)) = (&mut self.ticks, recorded)
@@ -1677,6 +1831,13 @@ impl MatchLoop {
                 self.inputs[slot] = s.input(&self.world, slot);
             }
         }
+        #[cfg(feature = "custom-fighters")]
+        if let Some(log) = &mut self.inspector {
+            log.step(&mut self.world, &self.inputs);
+        } else {
+            self.world.step(&self.inputs);
+        }
+        #[cfg(not(feature = "custom-fighters"))]
         self.world.step(&self.inputs);
         if let Some(stats) = &mut self.player_stats {
             stats.note(&self.world.events);
@@ -1768,9 +1929,25 @@ impl MatchLoop {
             }
         }
         self.cam.step(&self.world);
+
+        #[cfg(feature = "custom-fighters")]
+        let pulse = self.packages.active()
+            && !self.attempts.as_ref().is_some_and(|a| a.reviewing())
+            && self.pulses.live(&self.world);
         if let Some(m) = &mut self.match_audio {
+            #[cfg(feature = "custom-fighters")]
+            if pulse {
+                m.hud_sounds(self.world.flow.tick, vec!["ui_ability_armorbreak".into()], &mut self.calls);
+            }
             m.tick_with(&self.world, &self.world.events, &intro_sounds, &mut self.fx, &mut self.calls);
             play(&mut sh.audio, &mut self.calls);
+        }
+        #[cfg(feature = "custom-fighters")]
+        if self.packages.active()
+            && !self.attempts.as_ref().is_some_and(|a| a.reviewing())
+            && let Some(audio) = &mut sh.audio
+        {
+            self.samples.live(&self.packages, &self.world, audio, &sh.settings.audio);
         }
         self.fx.ko_picks.clear();
         let events = std::mem::take(&mut self.world.events);
@@ -1989,29 +2166,9 @@ impl MatchLoop {
     /// The app's part of a step's events: the end's phases and the rumble.
     fn event(&mut self, e: &Event, devices: &mut Devices) {
         match *e {
-            // Read the same meters as TimeUp before any post-match animation or healing.
-            Event::TimeUp => {
-                let w = &self.world;
-                self.duel_tiebreak = match w.flow.team_knockouts.as_slice() {
-                    [a, b] if w.setup.team_style == TeamStyle::OneVsOne && a == b => {
-                        Some(if mvs_sim::world::flow::winners(w).len() == 1 {
-                            DuelTiebreak::LowerDamage
-                        } else {
-                            DuelTiebreak::TeamOrder
-                        })
-                    }
-                    _ => None,
-                };
-            }
             // GameEnd: UI_Game's MatchEnded (the victory card) comes through the HUD's observe.
             Event::MatchEnd { phase: EndPhase::GameEnd, .. } => self.spectator_over = self.spectating,
-            Event::MatchEnd { phase: EndPhase::PreTravel, .. } => {
-                // Highlights and replays still cut through black.
-                let direct = !self.shown.ko_cam && !self.shown.play && !self.driven();
-                if !(direct && self.ui.as_mut().is_some_and(|u| u.hud.begin_podium_sweep(self.hud_time))) {
-                    self.fade_start = Some(self.real);
-                }
-            }
+            Event::MatchEnd { phase: EndPhase::PreTravel, .. } => self.fade_start = Some(self.real),
             // (the port's own) a replay with its controls holds at its match's end, to be seeked back or left
             Event::MatchEnd { phase: EndPhase::Travel, .. } if self.controls.is_some() => {
                 if let Some(c) = &mut self.controls {
@@ -2132,6 +2289,13 @@ impl MatchLoop {
             || self.lab.as_ref().is_some_and(|l| l.control.paused)
             || self.controls.as_ref().is_some_and(|c| c.paused || c.ended)
             || self.seeking().is_some();
+        #[cfg(feature = "custom-fighters")]
+        if paused
+            && self.packages.active()
+            && let Some(audio) = &mut sh.audio
+        {
+            self.samples.pause(audio, self.world.flow.tick.unsigned_abs());
+        }
         if self.phase == Phase::Playing && self.started && !paused && matches!(self.ticks, Ticks::Online(_)) {
             self.online_ticks(sh, dt)?;
         } else if let Some((time, _)) = filmed {
@@ -2143,9 +2307,7 @@ impl MatchLoop {
             }
             self.film_back = (time - to) * STEP;
         } else if self.phase == Phase::Playing && self.started && !paused {
-            // (the Lab Tools' clock, slower or faster)
-            let scale = self.lab_tools().map_or(1.0, |t| t.time_scale(sh.settings.lab.tools_on))
-                * self.controls.as_ref().map_or(1.0, crate::replay::controls::Controls::speed);
+            let scale = self.time_scale(&sh.settings);
             let one_a_frame = self.fixed() && scale == 1.0;
             if one_a_frame {
                 // (exactly one step a frame)
@@ -2467,7 +2629,13 @@ impl MatchLoop {
             let device = sh.devices.device(self.me).map_or(NO_INPUT, |d| d.read());
             let Ticks::Online(o) = &mut self.ticks else { unreachable!("an online match") };
             let before = self.world.flow.tick;
-            let r = o.tick(&mut self.world, &mut self.bots, device);
+            let r = o.tick(
+                &mut self.world,
+                &mut self.bots,
+                device,
+                #[cfg(feature = "custom-fighters")]
+                self.packages.active().then_some(&mut self.pulses),
+            );
             let t1 = Instant::now();
             sh.perf.section("sim:step", ms(t0, t1));
             // (the port's own) a watcher catching up: its ticks long past go to the HUD's state alone, under the
@@ -2623,6 +2791,12 @@ impl MatchLoop {
         {
             s.player.release();
         }
+        // The online plan retains the admitted set, including when both players picked beta fighters.
+        // An online lobby with one peer can play a Default match.
+        #[cfg(feature = "custom-fighters")]
+        let modded = matches!(self.kind, MatchKind::Online { .. } | MatchKind::Default) && self.packages.has_enabled();
+        #[cfg(not(feature = "custom-fighters"))]
+        let modded = false;
         let arcade = matches!(self.kind, MatchKind::Arcade);
         let again = self.gauntlet_next.take();
         let then = match std::mem::take(&mut self.kind) {
@@ -2648,9 +2822,14 @@ impl MatchLoop {
             return Ok(Some(then));
         }
         // (the results screen follows, and the end after it)
-        let mut eog = end_of_game(&self.world, self.me, &self.usernames, &peers);
-        eog.duel_tiebreak = self.duel_tiebreak;
-        eog.player_stats = self.player_stats.take().map(|s| s.rows).unwrap_or_default();
+        let mut eog = end_of_game(&self.world, self.me, &self.usernames, &peers, modded);
+        if let Some(s) = self.player_stats.take() {
+            eog.duel_tiebreak = s.tiebreak.map(|t| match t {
+                Tiebreak::LowerDamage => DuelTiebreak::LowerDamage,
+                Tiebreak::TeamOrder => DuelTiebreak::TeamOrder,
+            });
+            eog.player_stats = s.rows;
+        }
         // An arcade round's end advances the run; the end of game reads the
         // round as it was played.
         if arcade {
@@ -2663,6 +2842,7 @@ impl MatchLoop {
             eog,
             then,
             preview_rematch: false,
+            offline_rematch: self.offline_rematch.take(),
             shot: self.results_shot,
             out: self.out.clone(),
             toast: Vec::new(),
@@ -2713,6 +2893,12 @@ impl MatchLoop {
 
     /// The match left: the pads' motors off, a replay's trace written (to `--trace-out` only).
     fn finish(&mut self, sh: &mut Shell) -> Result<()> {
+        #[cfg(feature = "custom-fighters")]
+        if self.lab.is_some()
+            && let Some(ui) = sh.ui.as_mut()
+        {
+            ui.list.lab_portraits = Default::default();
+        }
         self.rumble.stop_all(&mut sh.devices);
         // (the Lab's stage select backdrop ends before the next match sets its stage)
         if let (Some(b), Some(r)) = (&mut self.lab_backdrop, &mut sh.renderer) {
@@ -2789,6 +2975,31 @@ mod tests {
         assert_eq!(highlights_shown(&MatchKind::LocalPlay, lobby, none), ko);
         assert_eq!(highlights_shown(&MatchKind::LocalPlay, none, lobby), lobby);
         assert_eq!(highlights_shown(&MatchKind::Arcade, lobby, ko), none);
+    }
+
+    #[test]
+    fn local_play_results_keep_the_names_of_the_remaining_players() {
+        use mvs_ui::menu::local_play_match::{Device, begin_local_lineup};
+        let Ok(store) = mvs_store::Store::open(mvs_store::dev_store_dir()) else { return };
+        let menu = mvs_ui::Bundle::load(&store, "menu").expect("the menu bundle");
+        let text = mvs_ui::text::GameText::load(&store).expect("the game text");
+        let view = mvs_ui::menu::MenuView::new(Arc::new(menu), Arc::new(text), [1920, 1080]);
+        let mut settings = mvs_settings::Settings::default();
+        let p = &mut settings.local_play;
+        p.maps = view.offline_maps_local().iter().filter_map(|m| view.map(m).map(|map| map.data.slug)).collect();
+        let fighter = view.roster().iter().find(|r| r.fighter.as_deref() == Some("shaggy")).unwrap();
+        p.players[0].character_slug.clone_from(&fighter.slug);
+        p.players[2].character_slug.clone_from(&fighter.slug);
+        p.players[2].team_index = 1;
+        p.players[0].username = "SAM  ".into();
+        p.players[1].username = "GONE ".into();
+        let devices = [Some(Device::Kbm), None, Some(Device::Pad(0))];
+        let start = begin_local_lineup(&view, &settings, &devices, &[0, 2], &mut || 0.0).unwrap();
+        let Some(h) = mvs_sim_trace::harness::fresh(&start.lobby.setup, 1) else { return };
+        let results = end_of_game(&h.w, 0, &start.lobby.usernames, &[], false);
+        assert!(results.local_play);
+        assert_eq!(results.player(0).username, "SAM");
+        assert!(results.player(1).username.ends_with('3'), "P3 kept their original number");
     }
 
     /// A mode's World (Waves: the player and the enemies spawn later) has no fighter at the start, and its player is

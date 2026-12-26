@@ -1,268 +1,207 @@
-//! (the fork's own) Community cosmetics: `.mvsskins` files (skins, taunts, ring-outs and announcers), as sycaustik's
-//! MVS Classic mod installer writes them. The reader is ported from it
-//! (<https://github.com/sycaustik/classic-mod-installer>, MIT).
-//!
-//! A file is "MVSKINS1", a u32 length, that much JSON (`{"manifest": ..., "packs": {name: [offset, length]}}`) and the
-//! packs, read where they lie. It only adds: an entry the store has already stays the store's, and no kind the match
-//! simulation reads is taken from one.
-//!
-//! The launcher keeps the files in the mods folder and names the ones to load in the store's list ([`LIST`]) before it
-//! starts Classic +; it removes the list for Classic. A store with no list loads none.
+//! A package may name an imported look or sound under its own key. The index and its scan order stay
+//! untouched. Only the package owns the bindings, so a failed load or the last match dropping it releases them.
 
-use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock, Weak};
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Serialize;
 
-use crate::{Manifest, Pack, StoreError};
+use crate::{Pack, Result, Store, StoreError};
 
-/// The store's list of the cosmetic files on.
-pub const LIST: &str = "cosmetics.json";
-/// The files' extension.
-pub const EXT: &str = "mvsskins";
-/// Every added taunt's and ring-out's asset name starts so: online it plays only when every game of the match has the
-/// same ones (`mvs_protocol::mods`).
-pub const MOD_NAME: &str = "Mod_";
-/// The format of the files read.
-const FORMAT: u32 = 1;
-const MAGIC: &[u8; 8] = b"MVSKINS1";
-/// A file's JSON is at most this long (this port's bound: the largest one known is under 40 MB).
-const JSON_MOST: u32 = 256 << 20;
-/// The kinds a file may add entries to: none the simulation reads.
-const KINDS: [&str; 9] =
-    ["texture", "material", "skeleton", "mesh", "animation", "menuscene", "sound", "soundbank", "particles"];
+mod glb;
+#[cfg(test)]
+mod tests;
 
-/// An added skin's records: its look (the gamedata's), its meshes and slots (the fighter kind's) and its row of the
-/// skin picker. All four are of one SkinData asset name.
-#[derive(Clone, Debug, Deserialize)]
-pub struct SkinVariant {
-    pub name: String,
-    pub look: Value,
-    pub meshes: Value,
-    pub slots: Value,
-    pub menu: Value,
+pub(super) const PREFIX: &str = "/UserModel/mod.";
+pub(super) type Registry = RwLock<IndexMap<String, Weak<Asset>>>;
+
+#[derive(PartialEq)]
+pub(super) enum Asset {
+    Reference(String),
+    Generated(Arc<Vec<u8>>),
 }
 
-/// A fighter's added taunts: montages and taunt table entries for the gamedata, rows for the menu's catalogue.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct TauntPack {
-    pub montages: IndexMap<String, Value>,
-    pub table: IndexMap<String, Value>,
-    pub menu: Vec<Value>,
+#[derive(Clone)]
+struct Binding {
+    kind: String,
+    path: String,
+    asset: Arc<Asset>,
 }
 
-/// An added announcer: its pack for the gamedata, its row for the menu's catalogue, its events for the InitBank.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Announcer {
-    pub pack: Value,
-    pub menu: Value,
-    pub events: IndexMap<String, Value>,
-}
-
-/// An added ring-out: its asset for the gamedata's table, its row for the menu's catalogue, its events for the
-/// InitBank.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct RingOut {
-    pub asset: Value,
-    pub menu: Value,
-    #[serde(default)]
-    pub events: IndexMap<String, Value>,
-}
-
-/// One file's contents: the records, and where its packs lie.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Keep this with the validated package for as long as the view may ask the store for its assets.
+#[derive(Clone)]
 pub struct Cosmetics {
-    format: u32,
-    build_id: String,
-    pub label: String,
-    /// The pack's name of each kind.
-    packs: IndexMap<String, String>,
-    pub fighters: IndexMap<String, Vec<SkinVariant>>,
-    #[serde(default)]
-    pub materials: IndexMap<String, String>,
-    #[serde(default)]
-    pub textures: IndexMap<String, Value>,
-    /// By character key.
-    #[serde(default)]
-    pub taunts: IndexMap<String, TauntPack>,
-    #[serde(default)]
-    pub announcers: Vec<Announcer>,
-    /// By asset name.
-    #[serde(default)]
-    pub ringouts: IndexMap<String, RingOut>,
-    /// Each pack's place in the file: its first byte and its length.
-    #[serde(skip)]
-    parts: IndexMap<String, (u64, u64)>,
+    prefix: String,
+    id: String,
+    names: IndexMap<String, Binding>,
+    draws: Option<Arc<Asset>>,
 }
 
-#[derive(Deserialize)]
-struct Head {
-    manifest: Cosmetics,
-    packs: IndexMap<String, (u64, u64)>,
+impl std::fmt::Debug for Cosmetics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cosmetics").field("prefix", &self.prefix).field("assets", &self.names.len()).finish()
+    }
 }
 
-/// What a file adds, counted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub skins: usize,
-    pub taunts: usize,
-    pub ring_outs: usize,
-    pub announcers: usize,
+fn invalid(why: impl Into<String>) -> StoreError {
+    StoreError::Format("presentation.json".into(), why.into())
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.strip_prefix("mod.").is_some_and(|s| {
+            s.contains('.')
+                && s.split('.').all(|part| {
+                    part.starts_with(|c: char| c.is_ascii_lowercase())
+                        && part.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                })
+        })
+}
+
+fn valid_name(local: &str) -> bool {
+    local.len() <= 128
+        && local
+            .split('/')
+            .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+}
+
+fn draws_key(prefix: &str, id: &str) -> String {
+    format!("{prefix}{id}.{id}")
 }
 
 impl Cosmetics {
-    /// The file `path` read and checked (its packs are only located); why it cannot be used otherwise.
-    pub fn read(path: &Path) -> Result<Cosmetics, String> {
-        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut start = [0u8; 12];
-        file.read_exact(&mut start).map_err(|_| "it is not a cosmetics file".to_string())?;
-        if &start[..8] != MAGIC {
-            return Err("it is not a cosmetics file".into());
+    /// Use the package's complete content digest, including its presentation, to separate cached revisions.
+    pub fn new(id: &str, digest: &[u8; 32]) -> Result<Self> {
+        if !valid_id(id) {
+            return Err(invalid("invalid cosmetic package id"));
         }
-        let length = u32::from_le_bytes([start[8], start[9], start[10], start[11]]);
-        if length > JSON_MOST {
-            return Err(format!("its list is {length} bytes, more than one can be"));
-        }
-        let mut json = Vec::new();
-        file.take(u64::from(length)).read_to_end(&mut json).map_err(|e| e.to_string())?;
-        let head: Head = serde_json::from_slice(&json).map_err(|e| format!("its list does not read ({e})"))?;
-        let mut c = Cosmetics { parts: head.packs, ..head.manifest };
-        c.check()?;
-        c.keep_named();
-        Ok(c)
+        let hex = digest.map(|x| format!("{x:02x}")).join("");
+        let prefix = format!("/UserModel/{id}/{hex}/");
+        Ok(Self { prefix, id: id.into(), names: IndexMap::new(), draws: None })
     }
 
-    /// Whether the file was made for the store of `build_id`: its entries fit that build's alone.
-    pub fn fits(&self, build_id: &str) -> bool {
-        self.build_id == build_id
+    /// The catalog can check references before it opens a store.
+    pub fn valid_alias(kind: &str, local: &str) -> bool {
+        valid_name(local)
+            && matches!(
+                kind,
+                "mesh"
+                    | "material"
+                    | "texture"
+                    | "animation"
+                    | "skeleton"
+                    | "image"
+                    | "picture"
+                    | "particles"
+                    | "soundset"
+            )
     }
 
-    pub fn counts(&self) -> Counts {
-        Counts {
-            skins: self.fighters.values().map(Vec::len).sum(),
-            taunts: self.taunts.values().map(|t| t.table.len()).sum(),
-            ring_outs: self.ringouts.len(),
-            announcers: self.announcers.len(),
+    /// A reference can point only to an indexed entry of the same kind, never another package or generated data.
+    pub fn alias(&mut self, store: &Store, kind: &str, local: &str, source: &str) -> Result<String> {
+        if !Self::valid_alias(kind, local) {
+            return Err(invalid(format!("invalid cosmetic kind or name {kind} {local}")));
+        }
+        let pack = store.kind(kind)?;
+        if source.starts_with("/UserModel/") || !pack.index.contains_key(source) {
+            return Err(StoreError::NoEntry { kind: kind.into(), path: source.into() });
+        }
+        self.add(&pack, local, Asset::Reference(source.into()))
+    }
+
+    /// Resolve a local name before encoding links in a generated mesh or clip.
+    pub fn generated_path(&self, local: &str) -> Result<String> {
+        if !valid_name(local) {
+            return Err(invalid(format!("invalid asset name {local}")));
+        }
+        Ok(format!("{}{local}", self.prefix))
+    }
+
+    fn add(&mut self, pack: &Pack, local: &str, data: Asset) -> Result<String> {
+        if self.names.contains_key(local) {
+            return Err(invalid(format!("repeated asset name {local}")));
+        }
+        let path = self.generated_path(local)?;
+        let asset = pack.publish(&path, data)?;
+        self.names.insert(local.into(), Binding { kind: pack.kind.clone(), path: path.clone(), asset });
+        Ok(path)
+    }
+
+    /// Resolve a manifest placeholder only in this package and only for the expected reader.
+    pub fn expand(&self, kind: &str, path: &str) -> Result<String> {
+        path.strip_prefix("$asset/")
+            .and_then(|local| self.names.get(local))
+            .filter(|binding| binding.kind == kind)
+            .map(|binding| binding.path.clone())
+            .ok_or_else(|| invalid(format!("unknown {kind} reference {path}")))
+    }
+
+    /// The original entry for a fully qualified path, for comparisons against the local import.
+    pub fn source(&self, kind: &str, path: &str) -> Option<&str> {
+        let binding = self.names.get(path.strip_prefix(&self.prefix)?)?;
+        match binding.asset.as_ref() {
+            Asset::Reference(source) if binding.kind == kind => Some(source),
+            _ => None,
         }
     }
 
-    fn check(&self) -> Result<(), String> {
-        if self.format != FORMAT {
-            return Err(format!("its format is {}, this game reads {FORMAT}", self.format));
+    /// Validate a revision-qualified asset path, returning the package and its local name.
+    pub fn split_path(path: &str) -> Option<(&str, &str)> {
+        let (owner, rest) = path.strip_prefix("/UserModel/")?.split_once('/')?;
+        let (digest, local) = rest.split_once('/')?;
+        if !valid_id(owner)
+            || digest.len() != 64
+            || !digest.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || !valid_name(local)
+        {
+            return None;
         }
-        for (kind, name) in &self.packs {
-            if !KINDS.contains(&kind.as_str()) {
-                return Err(format!("it changes the game's {kind}, which cosmetics cannot"));
+        Some((owner, local))
+    }
+
+    /// Find a fighter's draw key from one of its qualified mesh paths, retaining that exact package revision.
+    pub fn draws_path(id: &str, path: &str) -> Option<String> {
+        let (owner, local) = Self::split_path(path)?;
+        (id == owner).then(|| draws_key(&path[..path.len() - local.len()], id))
+    }
+
+    /// Publish the view's checked fighter draw description once all its asset names have been resolved.
+    pub fn set_draws(&mut self, store: &Store, draws: &impl Serialize) -> Result<String> {
+        if self.draws.is_some() {
+            return Err(invalid("duplicate fighter draws"));
+        }
+        let path = draws_key(&self.prefix, &self.id);
+        let data = serde_json::to_vec(draws).map_err(|why| invalid(why.to_string()))?;
+        self.draws = Some(store.kind("fighter")?.publish(&path, Asset::Generated(Arc::new(data)))?);
+        Ok(path)
+    }
+}
+
+impl Pack {
+    fn publish(&self, path: &str, asset: Asset) -> Result<Arc<Asset>> {
+        if self.index.contains_key(path) {
+            return Err(invalid(format!("asset would shadow {} {path}", self.kind)));
+        }
+        let mut map = self.cosmetics.write().unwrap_or_else(|e| e.into_inner());
+        // Two previews or matches preparing the same package keep one binding alive between them.
+        if let Some(old) = map.get(path).and_then(Weak::upgrade) {
+            if old.as_ref() != &asset {
+                return Err(invalid(format!("conflicting {} {path}", self.kind)));
             }
-            let plain = matches!(Path::new(name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]);
-            if !plain || !self.parts.contains_key(name) {
-                return Err(format!("its {kind} pack is missing"));
-            }
+            return Ok(old);
         }
-        for v in self.fighters.values().flatten() {
-            let named = |r: &Value| r.get("name").and_then(Value::as_str) == Some(v.name.as_str());
-            let extra = v.menu.get("isDefault").and_then(Value::as_bool) == Some(false);
-            if v.name.is_empty() || !named(&v.look) || !named(&v.menu) || !extra {
-                return Err(format!("its skin {:?} is not whole", v.name));
-            }
+        if map.len() == map.capacity() {
+            map.retain(|_, entry| entry.strong_count() != 0);
         }
-        Ok(())
+        let asset = Arc::new(asset);
+        map.insert(path.into(), Arc::downgrade(&asset));
+        Ok(asset)
     }
 
-    /// The taunts and ring-outs whose names lack [`MOD_NAME`] left out: online, a game without the file could not tell
-    /// them from its own.
-    fn keep_named(&mut self) {
-        let mut left = Vec::new();
-        let mut keep = |n: &str| {
-            let named = n.starts_with(MOD_NAME);
-            if !named {
-                left.push(n.to_owned());
-            }
-            named
-        };
-        self.ringouts.retain(|n, _| keep(n));
-        for t in self.taunts.values_mut() {
-            t.table.retain(|n, _| keep(n));
-            t.menu.retain(|row| {
-                let path = row.get("path").and_then(Value::as_str).unwrap_or_default();
-                path.rsplit(['.', '/']).next().is_some_and(|n| n.starts_with(MOD_NAME))
-            });
+    pub(super) fn cosmetic(&self, path: &str) -> Option<Arc<Asset>> {
+        if !path.starts_with(PREFIX) {
+            return None;
         }
-        if !left.is_empty() {
-            eprintln!("cosmetics {}: left out, not named {MOD_NAME}: {}", self.label, left.join(", "));
-        }
+        self.cosmetics.read().unwrap_or_else(|e| e.into_inner()).get(path)?.upgrade()
     }
-
-    /// The file's pack of `kind`, `at` the file; None: it has none.
-    fn pack(&self, at: &Path, kind: &str) -> Option<crate::Result<Pack>> {
-        let &(start, length) = self.parts.get(self.packs.get(kind)?)?;
-        Some(Pack::open_part(kind, at, start, length))
-    }
-}
-
-/// The store's list.
-#[derive(Debug, Default, Deserialize, Serialize)]
-struct List {
-    files: Vec<PathBuf>,
-}
-
-/// The files the store in `dir` loads; none without a list.
-pub fn listed(dir: &Path) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read(dir.join(LIST)) else { return Vec::new() };
-    match serde_json::from_slice::<List>(&text) {
-        Ok(l) => l.files,
-        Err(e) => {
-            eprintln!("store: {LIST} does not read ({e}): no cosmetics");
-            Vec::new()
-        }
-    }
-}
-
-/// Makes `files` the ones the store in `dir` loads; the list is removed for none.
-pub fn set_listed(dir: &Path, files: &[PathBuf]) -> crate::Result<()> {
-    let to = dir.join(LIST);
-    let io = |e| StoreError::Io(to.clone(), e);
-    if files.is_empty() {
-        return match std::fs::remove_file(&to) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
-            _ => Ok(()),
-        };
-    }
-    if listed(dir) == files {
-        return Ok(());
-    }
-    let text = serde_json::to_vec_pretty(&List { files: files.to_vec() })
-        .map_err(|e| StoreError::Format(to.clone(), e.to_string()))?;
-    let tmp = dir.join(format!("{LIST}.tmp"));
-    crate::manage::write_synced(&tmp, &text)?;
-    crate::manage::rename_retry(&tmp, &to)
-}
-
-/// The listed files of the store in `dir`, `base` its manifest; one that cannot be used is left out with a line on
-/// stderr.
-pub(crate) fn open(dir: &Path, base: &Manifest) -> Vec<(PathBuf, Cosmetics)> {
-    let mut out = Vec::new();
-    for path in listed(dir) {
-        match Cosmetics::read(&path) {
-            Ok(c) if c.fits(&base.build_id) => out.push((path, c)),
-            Ok(c) => eprintln!("cosmetics {}: made for build {}, not {}", path.display(), c.build_id, base.build_id),
-            Err(e) => eprintln!("cosmetics {}: {e}", path.display()),
-        }
-    }
-    out
-}
-
-/// `pack` with the entries of `kind` the `files` add, those it lacks alone.
-pub(crate) fn over(mut pack: Pack, files: &[(PathBuf, Cosmetics)], kind: &str) -> Pack {
-    for (path, c) in files {
-        match c.pack(path, kind) {
-            Some(Ok(added)) => pack = pack.with_missing(added),
-            Some(Err(e)) => eprintln!("cosmetics {}: {e}", c.label),
-            None => {}
-        }
-    }
-    pack
 }

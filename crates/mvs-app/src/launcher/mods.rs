@@ -181,7 +181,7 @@ impl Mods {
         // (no change of the layer's: nothing is built from them)
         self.cosmetics.rescan();
         let mut changed = false;
-        if scan(&self.dir, &mut self.list) {
+        if scan(&self.dir, &mut self.list, |_| false) {
             changed = true;
             self.save();
         }
@@ -433,6 +433,10 @@ impl Mods {
         self.adding = Some(rx);
     }
 
+    pub fn adding(&self) -> bool {
+        self.adding.is_some()
+    }
+
     /// Waits for the add going on and takes it in (tests).
     #[cfg(test)]
     fn finish_add(&mut self) {
@@ -497,7 +501,7 @@ fn add_files(dir: &Path, paths: &[PathBuf], store: &Path) -> Vec<Note> {
     for p in paths {
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         notes.extend(match ext.as_str() {
-            "pak" | mvs_store::cosmetics::EXT => add_pak(dir, p),
+            "pak" | mvs_store::community::EXT => add_pak(dir, p),
             "zip" => add_zip(dir, p, store),
             charmod::EXT => vec![add_char(dir, p, store, &file_name(p))],
             "mvs" => add_package(&dir.with_file_name(packages::DIR), p),
@@ -580,7 +584,7 @@ fn add_zip(dir: &Path, z: &Path, store: &Path) -> Vec<Note> {
         let ext = Path::new(&last).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
         // (a name the zip could not unpack safely is left: zip::parts refuses `..`, drives and the like)
         let safe = zip::parts(&e.name).is_ok() && !last.is_empty();
-        if !safe || !["pak", "sig", mvs_store::cosmetics::EXT, charmod::EXT].contains(&ext.as_str()) {
+        if !safe || !["pak", "sig", mvs_store::community::EXT, charmod::EXT].contains(&ext.as_str()) {
             left.push(e.name);
         } else if take.iter().any(|(_, l, _)| l.eq_ignore_ascii_case(&last)) {
             // (two entries that would land on one file: which one is the mod is not known)

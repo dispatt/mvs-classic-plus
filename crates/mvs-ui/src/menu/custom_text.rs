@@ -2,6 +2,8 @@
 //! lobby's experimental settings and the rules they turn on. English only; the beta's own text comes from the
 //! player's Game.locres. The HUD's lines are `hud::custom_text`.
 
+pub mod local;
+
 /// The custom lobby's start blocker of a match whose enabled maps hold none of it (a big match's, or teams on 1 vs 1
 /// maps), in the words of the build's "Too many players for selected game mode".
 pub const BLOCKER_NO_BIG_MAP: &str = "Too many players for selected maps";
@@ -50,6 +52,9 @@ pub fn custom_map_name(key: &str) -> &str {
 }
 
 pub const ANALYSIS_MODE: &str = "Analysis Mode";
+/// The switch's label where the mode cannot run: in the queue, or without exactly two fighters.
+pub const ANALYSIS_QUEUE: &str = "Analysis Mode\nOff in the queue";
+pub const ANALYSIS_TWO: &str = "Analysis Mode\n2 fighters only";
 pub const LAB_TOOLS_LABEL: &str = "Lab Tools";
 pub const EXPERIMENTAL_BUTTON: &str = "EXPERIMENTAL";
 pub const EXPERIMENTAL_TITLE: &str = "Experimental";
@@ -221,7 +226,7 @@ pub fn wheel_names() -> Vec<&'static str> {
 /// The lobby's ring-out drop under the stock rule.
 pub const STOCKS: &str = "Stocks";
 /// The custom game browser's tag on a row: the backend the lobby was found on.
-pub const BACKEND_RELAY: &str = "Relay";
+pub const BACKEND_RELAY: &str = "Server";
 pub const BACKEND_EPIC: &str = "Epic";
 pub const BACKEND_LAN: &str = "LAN";
 pub const INVITED_ONLY: &str = "Invited Players Only";
@@ -242,6 +247,13 @@ pub const WEATHER_EFFECTS_TOOLTIP: &str = "Draw the weather picked for a stage o
 /// The Graphics page's Christmas Decorations row (the port's own presents, garland and lights on the stages).
 pub const DECORATIONS_LABEL: &str = "Christmas Decorations";
 pub const DECORATIONS_TOOLTIP: &str = "Show presents, garland and lights on the stages. Only you see them.";
+/// The Classic page's row of the frames drawn between two ticks of the match.
+pub const MOTION_SMOOTHING_LABEL: &str = "Motion Smoothing";
+pub const MOTION_SMOOTHING_TOOLTIP: &str = "Make movement smoother on displays above 60 Hz. Off: matches are drawn \
+     at 60 frames per second like the beta, with slightly less delay.";
+/// The Classic page's row of the results screen's fighter cards.
+pub const RESULTS_CARDS_LABEL: &str = "New Results Screen";
+pub const RESULTS_CARDS_TOOLTIP: &str = "Show the fighter cards and More Stats after a match. Off: the beta's podium.";
 
 /// The name of your own record in a match without usernames (the command-line match; the oracle's harness names it
 /// so).
@@ -335,6 +347,10 @@ pub const VERSUS: &str = "Versus";
 /// The pre-match header of an Expert Arcade run (the build's lines read "Arcade - Easy" .. "Arcade - Hard").
 pub const ARCADE_EXPERT: &str = "Arcade - Expert";
 
+/// The menus and results screens show this until the stats file has been saved.
+pub const PROGRESS_RETRY: &str = "Progress not saved. Check disk space and folder permissions. Retrying automatically.";
+pub const PROGRESS_READ_ONLY: &str = "Can't read your stats file. New progress won't be saved this session.";
+
 // ---------- Waves (menu/waves.rs): the mode's tab, its cards and its result page ----------
 
 /// Match Options' tab of the mode (the port's own modes' tab: Waves for now).
@@ -399,37 +415,41 @@ pub const MENU_BACKGROUND_SPLASH: &str = "Multiverse";
 /// (the fork's own) The friends panel's list of the players on the player's other saved relays (they can be seen, not
 /// invited: an invite goes over the relay in use).
 pub const OTHER_RELAYS_HEADER: &str = "On Other Relays";
-pub const ONLINE_LIST_NO_APP: &str = "The online list needs the app.";
-pub const ONLINE_LIST_NO_ANSWER: &str = "The online list could not be fetched. Try again in a moment.";
+pub const ONLINE_LIST_NO_APP: &str = "The player list needs the app.";
+pub const ONLINE_LIST_NO_ANSWER: &str = "The player list did not load. Try again in a moment.";
 /// The custom game browser's answers with no net service and with no answer in time.
 pub const BROWSE_NO_APP: &str = "online play needs the app";
 pub const BROWSE_NO_ANSWER: &str = "the online process did not answer";
 /// The custom game browser's line when a search found no lobby and has no reason to give (the port's own line, in place of the build's plain "None").
 pub const BROWSE_EMPTY: &str = "No custom games found.";
 /// The line under it.
-pub const BROWSE_EMPTY_HINT: &str = "Make one with CREATE LOBBY, or join a friend's with ENTER ROOM CODE";
+pub const BROWSE_EMPTY_HINT: &str = "Make one with CREATE LOBBY, or join one with ENTER ROOM CODE";
 /// A party's queue: the main menu's note when the other member's page left the search, Match Options' Confirm on a
 /// member's page, and the notes of a party's join or search that failed.
 pub const PARTY_LEFT: &str = "{username} left the queue.";
 pub const PARTY_LEADER_QUEUES: &str = "The Party Leader Picks the Mode";
 pub const PARTY_REFUSED: &str = "Your party could not join this queue. Please matchmake again.";
+/// The party's players, or a player alone, have no way of playing a match on.
+pub const PARTY_NO_SERVER: &str = "Your party has no match server in common. In the launcher, turn on the same match server or Epic Online Services for both players.";
+pub const QUEUE_NO_SERVER: &str =
+    "No match server is available. In the launcher, turn on a match server or Epic Online Services.";
 pub const PARTY_SEARCH_ENDED: &str = "Your party's search ended. Please matchmake again.";
 /// A party's failed search while the relay server runs another game version ({theirs}, this game {ours}).
-pub const PARTY_RELAY_VERSION: &str = "Your party could not queue: your relay server runs another game version ({theirs}, this game {ours}). Use the default server, or wait for its update.";
+pub const PARTY_RELAY_VERSION: &str = "Your party could not queue: the MVS Classic server runs a different game version ({theirs}, this game {ours}). Update the game, or wait for the server's update.";
 /// The match chat's channel on the input and the log's tags.
 pub const CHAT_TO_TEAM: &str = "To (TEAM):";
 pub const CHAT_TO_ALL: &str = "To (ALL):";
 pub const CHAT_TAG_TEAM: &str = "[TEAM]";
 pub const CHAT_TAG_ALL: &str = "[ALL]";
 /// The names of the backends in a reason.
-pub const BACKEND_NAME_RELAY: &str = "the relay";
+pub const BACKEND_NAME_RELAY: &str = "the MVS Classic server";
 pub const BACKEND_NAME_EPIC: &str = "Epic";
 pub const BACKEND_NAME_LAN: &str = "LAN";
 /// A backend's reasons for being off (sessions.ts whyOff, signin.ts).
 pub const OFF_WHY_OFF: &str = "off";
 pub const OFF_WHY_NOT_ON: &str = "{backend} is not turned on in the launcher";
 pub const OFF_WHY_SIGNING_IN: &str = "signing in to Epic Online Services";
-pub const OFF_WHY_CONNECTING: &str = "connecting to the relay at {address}";
+pub const OFF_WHY_CONNECTING: &str = "connecting to the MVS Classic server at {address}";
 pub const OFF_WHY_SIGN_IN_CHANGED: &str = "the sign-in to {backend} changed";
 pub const OFF_WHY_LAN_FAILED: &str = "LAN did not start";
 pub const OFF_WHY_NOT_INSTALLED: &str = "the online files are missing from this install";
@@ -441,8 +461,9 @@ pub const OFF_WHY_LAN_PORT: &str = "the LAN port changed";
 pub const OFF_WHY_LAN_SETTING: &str = "the LAN setting changed";
 /// The relay proved another key than the one expected (OffWhy::RelayKey): the release's own relay, a relay the
 /// player chose.
-pub const OFF_WHY_RELAY_KEY_RELEASE: &str = "the relay did not prove the key this version of the game expects, so it may not be the game's server (trying again in {in})";
-pub const OFF_WHY_RELAY_KEY_KNOWN: &str = "the relay proved another key than when you last played on it, so it may not be the same server; if its owner changed it, click Trust new key in the launcher's Online settings (trying again in {in})";
+pub const OFF_WHY_RELAY_KEY_RELEASE: &str = "the MVS Classic server could not be verified (trying again in {in})";
+pub const OFF_WHY_RELAY_KEY_KNOWN: &str =
+    "the MVS Classic server's key has changed since you last played on it (trying again in {in})";
 /// Why a text is not a lobby code (codes.ts, direct-code.ts).
 pub const CODE_EMPTY: &str = "there is no lobby code";
 pub const CODE_UNKNOWN_KIND: &str =
@@ -470,11 +491,12 @@ pub const CLOSED_QUEUE_UNMATCHED: &str = "the queue found a match without you";
 pub const STATUS_SIGNING_IN: &str = "signing in to online play";
 /// A session or browse refused for online play being off: the prefix of the status's reason.
 pub const ONLINE_OFF: &str = "online play is off: ";
-pub const NO_QUEUE: &str = "the queue needs the relay or Epic, and neither is signed in (LAN has no queue): host a custom lobby, or turn on the relay or Epic in the launcher";
-pub const LIST_RELAY_OFF: &str =
-    "the online list is the relay's, and the relay is not connected ({why}): Epic and LAN have none";
-pub const LIST_NO_LIST: &str = "this relay has no online list (an older relay)";
-pub const LIST_FAILED: &str = "the relay did not give the online list: ";
+pub const NO_QUEUE: &str = "matchmaking needs the MVS Classic server or Epic Online Services, and neither is connected";
+/// The online list could not be asked (it is the main server's, and play over Epic or LAN has none), or was not
+/// given; and offline.
+pub const LIST_UNAVAILABLE: &str =
+    "Player list unavailable. You can still create and join custom games with a room code.";
+pub const LIST_OFFLINE: &str = "The player list is unavailable while you are offline.";
 /// A backend's failed search of the public lobbies ({name} the backend's, {why} its own words); LAN's is
 /// '<Name>: <why>' (the port it could not listen on).
 pub const SEARCH_FAILED: &str = "the search on {name} failed: {why}";
@@ -483,9 +505,9 @@ pub const CLOSED_LEFT: &str = "left";
 pub const CLOSED_REPLACED: &str = "replaced";
 pub const CLOSED_STOPPED: &str = "the net process stopped";
 pub const CLOSED_NO_SESSION: &str = "no such session";
-pub const CLOSED_NOT_RELAYED: &str = "Epic could not keep this match relayed: ";
+pub const CLOSED_NOT_RELAYED: &str = "Epic's relays could not carry this match: ";
 pub const CLOSED_BACKEND_OFF: &str = "{backend} is off: {why}";
-pub const CLOSED_RELAY_LOST: &str = "the link to the relay was lost: ";
+pub const CLOSED_RELAY_LOST: &str = "the connection to the MVS Classic server was lost: ";
 pub const CLOSED_MAKE_FAILED: &str = "the lobby could not be made: ";
 pub const CLOSED_JOIN_FAILED: &str = "the lobby could not be joined: ";
 pub const CLOSED_NO_HOST: &str = "the lobby has no host";
@@ -511,29 +533,30 @@ pub const JOIN_NO_DIRECT: &str = "direct play is not set up in this app";
 pub const JOIN_GONE: &str = "the lobby is gone (its host closed it, or the code is old)";
 pub const JOIN_FULL: &str = "the lobby is full";
 pub const JOIN_EPIC_OFF: &str = "the lobby is on Epic Online Services, and this app is not signed in to Epic ({why})";
-pub const JOIN_NO_DEFAULT_RELAY: &str = "its code names the release's relay, and this app has none";
-pub const JOIN_SHORT_OTHER_RELAY: &str = "a short code names a lobby on the release's relay, and this app uses another";
-pub const JOIN_RELAY_OFF: &str = "its relay ({address}) is not connected: {why}";
-pub const JOIN_NO_RELAY_LINK: &str = "a link to another relay is not set up in this app";
-pub const JOIN_RELAY_NOT_TAKEN: &str = "the relay at {address} was not taken";
-pub const JOIN_RELAY_REFUSED: &str = "the relay at {address} did not take the link: ";
+pub const JOIN_NO_DEFAULT_RELAY: &str = "its code is for the MVS Classic server, which this app does not have";
+pub const JOIN_SHORT_OTHER_RELAY: &str =
+    "this code is for a lobby on another server than yours; check that both games are up to date";
+pub const JOIN_RELAY_OFF: &str = "its server ({address}) is not connected: {why}";
+pub const JOIN_NO_RELAY_LINK: &str = "this app cannot connect to another server";
+pub const JOIN_RELAY_NOT_TAKEN: &str = "you chose not to connect to the server at {address}";
+pub const JOIN_RELAY_REFUSED: &str = "the server at {address} refused the connection: ";
 /// Why a party join failed (PartyJoinWhy).
 pub const PARTY_JOIN_NO_INVITE: &str = "no party invite had that code";
-pub const PARTY_JOIN_NOT_RELAY: &str = "its code names no relay lobby";
-pub const PARTY_JOIN_OTHER_RELAY: &str = "its relay ({address}) is not this app's";
+pub const PARTY_JOIN_NOT_RELAY: &str = "its code is not for a lobby on the MVS Classic server";
+pub const PARTY_JOIN_OTHER_RELAY: &str = "it is on another server ({address})";
 pub const PARTY_JOIN_THE_DEFAULT: &str = "the default";
-pub const PARTY_JOIN_RELAY_OFF: &str = "the relay is not connected: {why}";
+pub const PARTY_JOIN_RELAY_OFF: &str = "the MVS Classic server is not connected: {why}";
 pub const PARTY_JOIN_NOT_INVITER: &str = "its leader is not who invited this player";
 /// The session's question about a relay not played on before, and its two buttons.
 pub const ASK_NEW_RELAY: &str =
-    "This lobby is on the relay at {address}, which you have not played on before. Join it through that relay?";
+    "This lobby is on the server at {address}, which you have not used before. Connect to it and join?";
 /// The session's question about a relay played on before that now proves another key.
-pub const ASK_RELAY_KEY_CHANGED: &str = "The relay at {address} proved another key than when you last played on it: its owner may have changed it, or it may not be the same server. Join it through that relay and trust its new key?";
+pub const ASK_RELAY_KEY_CHANGED: &str = "The key of the server at {address} has changed since you last played on it, so it may not be the same server. Trust the new key and join?";
 pub const ASK_YES: &str = "Join";
 pub const ASK_NO: &str = "Cancel";
 /// The notes of the game: another protocol on the server, and an invite that was not sent.
 pub const PROTOCOL_DIFFERS: &str =
-    "This server runs another version of the game's online protocol. Update the game, or pick another server";
+    "This server runs another version of the game's online protocol. Update the game, or wait for the server's update";
 /// A join of a lobby a player's game hosts (Epic, a direct code) that plays another version of the game.
 pub const HOST_PROTOCOL_DIFFERS: &str =
     "The host plays another version of the game. Update your game, or ask the host to update theirs";
@@ -554,6 +577,22 @@ pub const PM_LEFT_NAMED: &str = "{username} has disconnected";
 pub const CHAT_LOBBY_HINT: &str = "Press Enter to chat";
 pub const CHAT_JOINED: &str = "joined the lobby";
 pub const CHAT_LEFT: &str = "left the lobby";
+/// The chat's notes of a player who went to the spectators or back to a team.
+pub const CHAT_SPECTATING: &str = "is now spectating";
+pub const CHAT_PLAYING: &str = "is now playing";
+/// The spectator block's heading beside the chat.
+pub fn spectators_heading(n: usize, most: usize) -> String {
+    format!("Spectators {n}/{most}")
+}
+/// The leader's line over the Start button while players are not ready: the first two by name, the rest counted.
+pub fn waiting_for(names: &[&str]) -> String {
+    match names {
+        [a] => format!("Waiting for {a}"),
+        [a, b] => format!("Waiting for {a} and {b}"),
+        [a, rest @ ..] => format!("Waiting for {a} and {} others", rest.len()),
+        [] => String::new(),
+    }
+}
 /// The lobby page's top buttons: the code's and the settings' labels.
 pub const COPY_ROOM_CODE: &str = "COPY ROOM CODE";
 /// (the port's own) The note shown when COPY ROOM CODE put the code on the clipboard.
@@ -569,6 +608,48 @@ pub const NO_PLAYERS_ONLINE: &str = "No players are currently online";
 pub const NO_PLAYERS_AVAILABLE: &str = "NO PLAYERS AVAILABLE";
 pub const INVITE_HINT: &str = "Players can only be invited if they are online and not already in a party.";
 pub const ROOM_SETTINGS: &str = "ROOM SETTINGS";
+/// Online admission compares gameplay only. Cosmetic mods stay local.
+pub const CUSTOM_FIGHTERS: &str = "Custom Fighters";
+pub const MODDED_MODE: &str = "Modded";
+pub const FIGHTER_FAILED: &str = "The match stopped because a custom fighter could not run.";
+pub const FIGHTER_QUEUE_ERROR: &str =
+    "To play together, enable the same custom fighters with matching gameplay files. Check Mods in the launcher.";
+pub const FIGHTER_JOIN_ERROR: &str = "To join, enable the same custom fighters with matching gameplay files.";
+pub const FIGHTERS_CHECKING: &str = "Checking fighters...";
+pub const FIGHTERS_INVALID: &str = "Check fighter files";
+pub const ORIGINAL_POOL: &str = "Original roster";
+pub const ORIGINAL_SEARCH: &str = "You can match with players who have no custom fighters enabled.";
+pub const CUSTOM_SEARCH: &str = "You can match only with players who have this same set and matching gameplay files.";
+pub const RESTORE_ORIGINAL: &str = "To use the original roster, turn off Use custom fighters in Mods and restart.";
+pub fn fighter_problem(why: &str) -> String {
+    format!("Check Mods in the launcher. {why}")
+}
+pub fn fighter_missing(id: &str) -> String {
+    format!("Missing fighter {id}. Reinstall it or turn it off.")
+}
+pub fn fighter_limit(limit: usize) -> String {
+    format!("Turn on at most {limit} fighters to play online.")
+}
+pub fn fighter_pool(count: usize) -> String {
+    match count {
+        0 => ORIGINAL_POOL.into(),
+        1 => "1 custom fighter".into(),
+        _ => format!("{count} custom fighters"),
+    }
+}
+pub const FIGHTER_CHANGES: &str = "To join, change these fighters in the launcher";
+pub const FIGHTER_ENABLE: &str = "Install or turn on";
+pub const FIGHTER_DISABLE: &str = "Turn off";
+pub const FIGHTER_UPDATE: &str = "Match the lobby's gameplay files";
+pub fn fighters_button(count: usize) -> String {
+    format!("FIGHTERS {count}")
+}
+pub fn fighters_ready(count: usize) -> String {
+    if count == 1 { "1 fighter enabled".into() } else { format!("{count} fighters enabled") }
+}
+pub fn fighter_version(name: &str, version: u32) -> String {
+    format!("{name} v{version}")
+}
 /// (the port's own) The tooltip of the leader's pencil for the game's name, and the title of the box it opens.
 pub const GAME_NAME: &str = "GAME NAME";
 pub const GAME_NAME_TITLE: &str = "Name your game";
@@ -662,7 +743,7 @@ pub const LINE_OTHER_DO: &str = "Test the connection in the launcher's Settings,
 pub const LOBBY_HEAD_ONLINE: &str = "ONLINE";
 pub const LOBBY_HEAD_LAN: &str = "LAN";
 pub const LOBBY_HEAD_OFFLINE: &str = "OFFLINE";
-pub const LOBBY_ON_RELAY: &str = "via Relay";
+pub const LOBBY_ON_RELAY: &str = "via MVS Classic";
 pub const LOBBY_ON_EPIC: &str = "via Epic";
 /// (the fork's own) A lobby hosted over Steam's peer-to-peer links.
 pub const LOBBY_ON_STEAM: &str = "via Steam";
@@ -693,6 +774,7 @@ pub const OPEN_FOLDER: &str = "OPEN FOLDER";
 
 /// A started online match whose set-up this game could not read: back at the main menu.
 pub const MATCH_NOT_STARTED: &str = "The match could not start on your PC.";
+pub const MATCH_START_CANCELLED: &str = "the host cancelled the start";
 
 /// A match or a Lab whose load failed on the loader (a panic, reported): back at the menus.
 pub const MATCH_NOT_LOADED: &str = "The match could not load.";
@@ -729,7 +811,7 @@ pub const STATUS_SPECTATING: &str = "Watching a Custom Game";
 /// The social panel's Activity fold (above the online list): matchmaking's players searching and matches, counted
 /// from the online list. Its header; the folded line ("1 searching, 2 matches", a zero part left out, NO_ONE when
 /// both are); each queue's row ("2v2", "1 searching", "0 matches").
-pub const ACTIVITY_HEADER: &str = "Activity";
+pub const ACTIVITY_HEADER: &str = "Global activity";
 pub const ACTIVITY_SEARCHING: &str = "searching";
 pub const ACTIVITY_MATCH: &str = "match";
 pub const ACTIVITY_MATCHES: &str = "matches";
@@ -788,6 +870,26 @@ pub const LAYOUT_TWO_PLATFORMS: &str = "2 Platforms";
 pub const LAYOUT_NO_ROOF: &str = "No Roof";
 pub const LAYOUT_THREE_PLATFORMS: &str = "3 Platforms";
 pub const LAYOUT_THREE_PLATFORMS_1V1: &str = "3 Platforms 1 vs 1";
+pub const LAYOUT_LARGE: &str = "Large";
+
+/// The word of a variant's kind.
+pub fn variant_word(v: mvs_stage::Variant) -> &'static str {
+    match v {
+        mvs_stage::Variant::Large => LAYOUT_LARGE,
+    }
+}
+
+/// The tab of a variant of the layout `of`: the kind alone for the stage's standard layout ("Large"), else after the
+/// layout's own word ("Platforms Large").
+pub fn variant_layout(of: &str, v: mvs_stage::Variant) -> String {
+    let word = variant_word(v);
+    if of == LAYOUT_STANDARD { word.to_string() } else { format!("{of} {word}") }
+}
+
+/// The name of a map that is a variant of the map `base` (its name in the player's text): "Sky Arena Large".
+pub fn variant_map_name(base: &str, v: mvs_stage::Variant) -> String {
+    format!("{base} {}", variant_word(v))
+}
 
 /// The card's number in the strip: "Stage 04" and its " / 10".
 pub fn stage_number(at: usize, of: usize) -> (String, String) {
@@ -798,30 +900,42 @@ pub fn stage_number(at: usize, of: usize) -> (String, String) {
 pub fn rules_line(parts: &[String]) -> String {
     parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" \u{00B7} ")
 }
-/// (the fork's own) Local Play's warning when every player that joined is locked in and the match needs more, by style.
-pub const LOCAL_PLAY_NEEDS_1V1: &str = "Add a bot, or have a second player join.";
-pub const LOCAL_PLAY_NEEDS_TEAMS: &str = "Add at least one bot, or have four players join.";
-pub const LOCAL_PLAY_NEEDS_MANY_TEAMS: &str = "Every team needs at least one player or bot.";
-pub const LOCAL_PLAY_NEEDS_FFA: &str = "Add bots to make three or more, or have four players join.";
-pub const RULES_1V1: &str = "1 vs 1";
-pub const RULES_2V2: &str = "2 vs 2";
 pub const RULES_FFA: &str = "Free for all";
 pub const RULES_LAB: &str = "The Lab";
-/// A rules line's ring-outs and minutes.
-pub fn ringouts(n: i32) -> String {
+pub const HIGHEST_SCORE_WINS: &str = "Highest Score Wins";
+
+/// The win condition and clock on the stage select screen.
+pub fn ringouts(n: u32) -> String {
     if n == 1 { "1 ringout".into() } else { format!("{n} ringouts") }
 }
-pub fn minutes(n: i32) -> String {
-    format!("{n} min")
+
+pub fn stocks(n: u32) -> String {
+    if n == 1 { "1 stock".into() } else { format!("{n} stocks") }
+}
+
+pub fn team_lives(n: u32) -> String {
+    if n == 1 { "1 team life".into() } else { format!("{n} team lives") }
+}
+
+pub fn match_time(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, 0) => "Unlimited".into(),
+        (min, 0) => format!("{min} min"),
+        (min, sec) => format!("{min}:{sec:02}"),
+    }
 }
 
 /// The Replays screen (replays.rs): the home screen's button, the page's title, the list's line with no replay, its
 /// buttons and the delete confirm.
 pub const REPLAYS_BUTTON: &str = "REPLAYS";
 pub const REPLAYS_TITLE: &str = "REPLAYS";
-pub const REPLAYS_EMPTY: &str = "No replays yet: play a match and it will appear here";
-/// The line under it.
-pub const REPLAYS_EMPTY_HINT: &str = "Every match is saved here; open the folder to clear old ones";
+pub const REPLAYS_EMPTY: &str = "No replays yet";
+/// The modes recorded and the effect of enabling custom fighters.
+pub const REPLAYS_EMPTY_HINT: &str = if cfg!(feature = "custom-fighters") {
+    "Versus, Local Play, Custom Games and online play are recorded.\nReplays are off while custom fighters are enabled."
+} else {
+    "Versus, Local Play, Custom Games and online play are recorded."
+};
 /// The header's count beside the title.
 pub fn replays_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "REPLAY" } else { "REPLAYS" })
@@ -860,9 +974,14 @@ pub const REPLAY_DELETE: &str = "DELETE";
 pub const REPLAY_SHOW_IN_FOLDER: &str = "SHOW IN FOLDER";
 pub const REPLAY_CANCEL: &str = "CANCEL";
 pub const REPLAY_DELETE_TITLE: &str = "DELETE REPLAY?";
+#[cfg(windows)]
 pub const REPLAY_DELETE_BODY: &str = "The replay goes to the Recycle Bin.";
+#[cfg(not(windows))]
+pub const REPLAY_DELETE_BODY: &str = "This permanently deletes the replay.";
 /// A row's tag: a file this version does not read (not watchable).
 pub const REPLAY_OTHER_VERSION: &str = "Made on another version";
+/// The tag of a replay whose map the game no longer has.
+pub const REPLAY_MAP_GONE: &str = "Map no longer in the game";
 /// A row's modes.
 pub const REPLAY_VERSUS: &str = "Versus";
 pub const REPLAY_CUSTOM: &str = "Custom Game";
@@ -1415,4 +1534,53 @@ mod gauntlet_words_tests {
         // (a level past the run's end takes its last value)
         assert_eq!(at("Run speed x1.05 / 1.1 / 1.15.", 9), "Run speed x1.15.");
     }
+}
+
+/// Local Play lobby prompts.
+pub mod local_lobby {
+    pub const PICK_BOT: &str = "Choose a fighter for the CPU";
+    pub const TOO_MANY: &str = "Remove fighters or change the match settings";
+    pub const ADD: &str = "Join or add a CPU";
+    pub const PICK: &str = "Choose your fighters";
+    pub const TEAMS: &str = "Check your teams";
+}
+
+#[cfg(feature = "custom-fighters")]
+pub mod inspector {
+    pub const SCRIPT: &str = "SCRIPT";
+    pub const WORDS: &str = "WORDS  /  FIRST INDEX ON LEFT";
+    pub const CALLS: &str = "calls";
+    pub const FUEL: &str = "fuel";
+    pub const STRIKES: &str = "overruns";
+    pub const DISABLED: &str = "Script off";
+    pub const RETRY: &str = "Script active";
+    pub const RELOAD: &str = "F9 reload";
+    pub const FAILED: &str = "Reload failed";
+    pub const KEPT: &str = "Reload failed. Still playing this revision";
+    pub const RESTORED: &str = "Fighter load failed. Restored the previous setup.";
+    pub const SKIPPED: &str = "Skipped custom fighters. Fix the files and reopen the Lab.";
+    pub const MORE_ERRORS: &str = "See the log for all errors.";
+    pub const STATE: &str = "STATE        TYPE       VALUE     RANGE         RESET";
+    pub const GUARDS: &str = "GUARD        PASS   EXPRESSION";
+    pub const SECTION: &str = "SECTION";
+    pub const CHARGE: &str = "CHARGE";
+    pub const RELEASED: &str = "RELEASED";
+    pub const SPENT: &str = "AIR USES";
+    pub const AIM: &str = "AIM";
+    pub const DROPPED: &str = "drop / cap";
+    pub const MOVE: &str = "move";
+    pub const EXPIRED: &str = "expired";
+    pub const SPAWN: &str = "spawn";
+    pub const PAGE: &str = "PAGE";
+    pub const HISTORY: &str = "EVENTS   /   NEWEST FIRST";
+    pub const GROUND: &str = "GROUND";
+    pub const AIR: &str = "AIR";
+    pub const OUT: &str = "OUT";
+    pub const PAUSED: &str = "HIT PAUSE";
+    pub const IDLE: &str = "IDLE";
+    pub const WINDOW: &str = "WINDOW";
+    pub const CANCEL: &str = "CANCEL";
+    pub const PASS: &str = "YES";
+    pub const FAIL: &str = "NO";
+    pub const REVIEW: &str = "REVIEW";
 }

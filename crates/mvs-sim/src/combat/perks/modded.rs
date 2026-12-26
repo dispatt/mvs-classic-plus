@@ -25,13 +25,22 @@ pub(crate) fn on(w: &World) -> bool {
     w.data.modded.is_some()
 }
 
+/// Whether `f` has the perk `id` equipped, with the package.
+pub(crate) fn equipped(w: &World, f: FighterId, id: &str) -> bool {
+    let player = usize::try_from(w.fighter(f).id).ok();
+    on(w) && player.and_then(|i| w.fixed.perks.get(i)).is_some_and(|l| l.iter().any(|&n| w.names.str(n) == id))
+}
+
+/// Whether the package makes the perk `id` itself: it is in no perk table, its rule is all code.
+pub(crate) fn made(w: &World, id: &str) -> bool {
+    w.data.modded.as_ref().and_then(|m| m.perk(id)).is_some_and(|p| p.name.is_some())
+}
+
 /// The package's number `key` of the perk `id`, where `f` has it equipped with the package.
 pub(crate) fn value(w: &World, f: FighterId, id: &str, key: &str) -> Option<Real> {
-    if !on(w) {
+    if !equipped(w, f, id) {
         return None;
     }
-    let player = usize::try_from(w.fighter(f).id).ok()?;
-    w.fixed.perks.get(player)?.iter().find(|&&n| w.names.str(n) == id)?;
     w.data.modded.as_ref()?.perk(id)?.values.get(key).map(|&v| crate::real(v))
 }
 

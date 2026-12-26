@@ -264,6 +264,16 @@ fn tick_of(w: &World) -> Real {
     crate::real(w.flow.tick)
 }
 
+/// (the port's own) The Modded Perks' Nerd Portals on the portal's owner: no limit of fighters.
+fn endless(w: &World, id: ActorId) -> bool {
+    crate::combat::perks::modded::equipped(w, owner_of(w, id), "Perk_C020_NerdPortals")
+}
+
+/// Whether the portal still takes a fighter (MaxFightersToTeleport).
+fn has_uses(w: &World, id: ActorId) -> bool {
+    endless(w, id) || crate::real(pa(w, id).fighters_teleported) < pnum(w, id, "MaxFightersToTeleport")
+}
+
 /// A number of the class data (unserialized: the class default, 0).
 fn pnum(w: &World, id: ActorId, k: &str) -> Real {
     num(actor_p(w, ActorRef::Actor(id)), k).unwrap_or(0.0)
@@ -383,7 +393,7 @@ fn begin_play(w: &mut World, id: ActorId) {
     delay(w, id, L_MESH, 0.5); // @5575
     delay(w, id, L_BEGIN0, 0.0); // @12781
     delay(w, id, L_COLLISION, 0.21); // @13462
-    if w.actors.actors.get(id).is_some_and(|a| a.cls == VISUAL_ONLY) {
+    if w.actors.actors.get(id).is_some_and(|a| a.cls == VISUAL_ONLY) && !endless(w, id) {
         projectile_only_visuals(w, id); // VisualOnlyPortal ReceiveBeginPlay @68
     }
 }
@@ -487,7 +497,7 @@ fn teleporting(w: &mut World, id: ActorId, a: ActorRef) -> bool {
 pub fn increment_fighters_teleported(w: &mut World, p: ActorRef) {
     let Some(id) = portal_id(w, p) else { return };
     pa_mut(w, id).fighters_teleported += 1;
-    if crate::real(pa(w, id).fighters_teleported) >= pnum(w, id, "MaxFightersToTeleport") {
+    if !has_uses(w, id) {
         clear_queued_fighters(w, id); // @17724
         if pflag(w, id, "EndAfterMaxFightersTeleported") {
             transition_out_id(w, id);
@@ -620,7 +630,7 @@ fn teleport_actor(w: &mut World, id: ActorId, a: ActorRef) {
     pa_mut(w, id).being_teleported = Some(a); // @7829
     if let ActorRef::Fighter(g) = a {
         // @1353
-        if !(crate::real(pa(w, id).fighters_teleported) < pnum(w, id, "MaxFightersToTeleport")) {
+        if !has_uses(w, id) {
             return;
         }
         if has_group(w, g, HELD_GROUP) {
@@ -672,7 +682,7 @@ fn overlap_actor(w: &mut World, id: ActorId, a: ActorRef) {
         if pa(w, id).queued.contains_key(&g) {
             return;
         }
-        if !(crate::real(pa(w, id).fighters_teleported) < pnum(w, id, "MaxFightersToTeleport")) {
+        if !has_uses(w, id) {
             return;
         }
         if w.fighter(g).life.dead > 0.0 || is_attacking(w, g) || has_group(w, g, MOVE_GROUP) {

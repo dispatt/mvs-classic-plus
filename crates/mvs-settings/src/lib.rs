@@ -72,6 +72,8 @@ pub struct LauncherSettings {
     /// (the port's own) When the newest crash report Home has shown was last written, ms since 1970; 0: none. A
     /// newer one is shown once at the launcher's start.
     pub crash_shown: u64,
+    /// Reopen the Mod Library on cosmetics instead of custom fighters.
+    pub cosmetic_tab: bool,
 }
 
 /// The window's modes (the build's EWindowMode less its exclusive full screen).
@@ -115,6 +117,8 @@ pub struct GraphicsSettings {
     pub skip_character_occlusion_sorting: bool,
     /// (the port's own) The Christmas decorations on the stages (presents, garland, lights): this game's alone.
     pub decorations: bool,
+    /// (the port's own) Frames are drawn between the match's last two ticks; off, at the latest tick, as the beta.
+    pub motion_smoothing: bool,
 }
 
 /// `GraphicsSettings::frame_rate_limit`'s value of no limit: frames drawn as fast as they can be, not waiting on the
@@ -140,6 +144,7 @@ impl Default for GraphicsSettings {
             show_fps: false,
             skip_character_occlusion_sorting: false,
             decorations: true,
+            motion_smoothing: true,
         }
     }
 }
@@ -191,7 +196,7 @@ impl Default for AudioSettings {
 
 /// Struct_Preferences_UI's fields (less showFPS: `GraphicsSettings::show_fps`).
 /// world_* show on the fighter (the attached HUD, the fighter itself), hud_* on the scoreboard. The colour_* fields
-/// hold the CentralPalette row's name.
+/// hold the CentralPalette row's name, or a colour of the player's own as "#RRGGBB" (sRGB).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UiSettings {
     pub world_show_percentage: bool,
@@ -223,6 +228,8 @@ pub struct UiSettings {
     /// (the port's own) The chat of online matches is shown: the bubbles at the portraits and
     /// the chat box on Enter.
     pub chat_in_match: bool,
+    /// (the port's own) The results screen shows its fighter cards and More Stats; off, the beta's podium.
+    pub results_cards: bool,
     /// (the port's own) The main menu's background: a slug of MainMenuBackground's Event Lookup Table (its material
     /// drawn), `MENU_BACKGROUND_OWN` for the background's own picture (the Trophy Room), `MENU_BACKGROUND_MAP` and a
     /// stage's picture name (the fork's own: the pre-match screen's MapBG_* picture), or `MENU_BACKGROUND_RANDOM`
@@ -295,6 +302,7 @@ impl Default for UiSettings {
             show_in_online_list: true,
             invites: true,
             chat_in_match: true,
+            results_cards: true,
             menu_background: MENU_BACKGROUND_DEFAULT.into(),
             menu_background_offered: String::new(),
             menu_background_pick: String::new(),
@@ -342,6 +350,7 @@ impl Settings {
             data_root: take(s, "data_root", d.launcher.data_root, any),
             beta_dir: take(s, "beta_dir", d.launcher.beta_dir, any),
             crash_shown: take(s, "crash_shown", d.launcher.crash_shown, any),
+            cosmetic_tab: take(s, "cosmetic_tab", d.launcher.cosmetic_tab, any),
         };
         let s = section(root, "window", &empty);
         let window = WindowSettings {
@@ -367,6 +376,7 @@ impl Settings {
                 any,
             ),
             decorations: take(s, "decorations", g.decorations, any),
+            motion_smoothing: take(s, "motion_smoothing", g.motion_smoothing, any),
         };
         let s = section(root, "audio", &empty);
         let a = d.audio;
@@ -406,6 +416,7 @@ impl Settings {
             show_in_online_list: take(s, "show_in_online_list", u.show_in_online_list, any),
             invites: take(s, "invites", u.invites, any),
             chat_in_match: take(s, "chat_in_match", u.chat_in_match, any),
+            results_cards: take(s, "results_cards", u.results_cards, any),
             menu_background: take(s, "menu_background", u.menu_background, any),
             menu_background_offered: take(s, "menu_background_offered", u.menu_background_offered, any),
             menu_background_pick: String::new(),
@@ -670,6 +681,7 @@ mod tests {
         s.launcher.data_root = Some(PathBuf::from("D:/MVS Classic"));
         s.launcher.beta_dir = Some(PathBuf::from("E:/beta"));
         s.launcher.crash_shown = 1_766_149_402_123;
+        s.launcher.cosmetic_tab = true;
         s.window = WindowSettings {
             mode: WindowMode::WindowedFullscreen,
             width: 1600,
@@ -707,8 +719,9 @@ mod tests {
         // both start on the file
         let (mut game, mut launcher) = (Settings::load(&d), Settings::load(&d));
         let (mut game_base, mut launcher_base) = (game.clone(), launcher.clone());
-        // the launcher: the relay off, Epic back to the file's
-        launcher.online.relay = Some(None);
+        // the launcher: a match server added, Epic back to the file's
+        let added = vec![online::MatchServer { address: "mine.example".into(), on: true }];
+        launcher.online.match_servers.clone_from(&added);
         launcher.online.eos = None;
         launcher.save_changes(&mut launcher_base, &d).unwrap();
         assert_eq!(launcher_base, launcher);
@@ -718,11 +731,11 @@ mod tests {
         game.input.bindings = Some(indexmap::IndexMap::from([("Attack-P0".to_string(), vec!["J".to_string()])]));
         game.save_changes(&mut game_base, &d).unwrap();
         let on_disk = Settings::load(&d);
-        assert_eq!((on_disk.online.relay.clone(), on_disk.online.eos), (Some(None), None));
+        assert_eq!((&on_disk.online.match_servers, on_disk.online.eos), (&added, None));
         assert_eq!((on_disk.audio.music, on_disk.profile.last_character.as_str()), (0.25, "c003"));
         assert_eq!(on_disk.input.bindings, game.input.bindings);
         // (the game's own copy is not the file's: it read its online switches at its start)
-        assert_eq!(game.online.relay, None);
+        assert!(game.online.match_servers.is_empty());
         // the launcher again: LAN on; the game's values stay
         launcher.online.lan = Some(Some(7777));
         launcher.save_changes(&mut launcher_base, &d).unwrap();

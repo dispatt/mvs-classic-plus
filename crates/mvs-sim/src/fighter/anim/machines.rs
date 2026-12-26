@@ -188,9 +188,10 @@ fn edge_blend(w: &mut World, f: FighterId) {
 /// Deviation: both states are BlendSpacePlayers on X = HoverFallLean (ubergraph @2267-2972 / @2999-3755); a
 /// BlendSpace1D of several samples has no decoded rule, so the pose is the sample at 0 (what the target is at rest)
 /// and he does not lean while he flies sideways.
-/// Deviation: leaving the hover in the air goes to Fall with the 0.2 s of Hover -> Movement (the base layer's
+/// Deviation: leaving the hover while he falls goes to Fall with the 0.2 s of Hover -> Movement (the base layer's
 /// machines start again at their entry states and reach Fall a frame later, their own crossfade under that one); on
-/// the ground to the Ground machine's entry state. In hitstun the hit machine takes over from here.
+/// the ground, or in the air while he does not fall (the shoulder bash's Flying), to the Ground machine's entry state.
+/// In hitstun the hit machine takes over from here.
 pub fn hover_machine(w: &mut World, f: FighterId) -> bool {
     let d = w.data.clone();
     let p = parts_of(&d, w, f);
@@ -208,7 +209,7 @@ pub fn hover_machine(w: &mut World, f: FighterId) -> bool {
     if !on || in_hitstun(w, f) {
         return false;
     }
-    if grounded(w.fighter(f)) {
+    if grounded(w.fighter(f)) || !anim_falling(w, f) {
         set_gs(w, f, GroundState::Entry, nmo(&w.names, &p.an.idle), 0.2, NO_OPT);
     } else {
         let (a, r) = (fall_anim(w, f), fall_rate(w, f));
@@ -404,7 +405,7 @@ pub fn a2g_pose(w: &World, f: FighterId) -> Name {
 /// passes are never shown, and the state it ends in is at full weight inside Ground: the one crossfade is that of the
 /// transition that entered Ground (Air to Ground -> Ground 0.3 / 0 s, a hit state -> Movement).
 /// Deviation: the other machines with the flag (AirState, Wall, IdleSubState, HitBackIntro / HitForwardIntro, C017's
-/// HoverState) and Movement entered in the air still wait a frame in their entry state.
+/// HoverState) and Movement entered by a fighter that falls still wait a frame in their entry state.
 pub fn ground_machine(w: &mut World, f: FighterId) {
     let mut first = None;
     ground_states(w, f, &mut first);
@@ -431,7 +432,8 @@ impl Ground<'_> {
         anim_len(&self.p, w.names.str(a.loco_anim)) - a.loco_time
     }
 
-    /// Entering IdleSubState (reinitialised): CrouchCheck -> Crouch if crouched, still and no base montage, with
+    /// Entering IdleSubState (reinitialised): CrouchCheck -> Crouch if crouched and still (the rules' !BaseMontageIsPlaying
+    /// always holds: `air_machine`), with
     /// UseCrouchInFromRun -> Crouch In (0.05) instead; else Idle (0.2). T22 first (TR_118 @5809-6166): CrouchCheck ->
     /// CrouchRunIntoCrouch (0) on the T19 expression, whose last term (!UseCrouchInFromRun || (UseCrouchRun &&
     /// GetCurrentStateName(RunSubState) == CrouchRun)) reads the run machine's state as it was left (run_sub;
@@ -443,7 +445,7 @@ impl Ground<'_> {
     fn idle_sub(&self, w: &mut World, f: FighterId) {
         let an = self.p.an;
         let cr = self.p.ex.crouch_run.as_ref();
-        let still = self.crouch && self.speed == 0.0 && !self.mont;
+        let still = self.crouch && self.speed == 0.0;
         let run_sub = w.fighter(f).sm.run_sub;
         if still && (!an.crouch_in_from_run || (cr.is_some() && run_sub == Some(RunSubState::CrouchRun))) {
             match cr.and_then(|c| c.out_of.as_ref()) {
@@ -793,6 +795,14 @@ pub fn anim_bouncing(w: &World, f: FighterId) -> bool {
     }
 }
 
+/// Base_AnimBP's IsFalling (SetHorizontalAndVerticalSpeed @0-318; Creature_AnimBP's own @43-361 the same): the
+/// movement mode Falling or the knockback mode (Custom 2), so not a fighter that flies or is held in the air by a stun
+/// (Flying) nor one with its movement off (None).
+pub fn anim_falling(w: &World, f: FighterId) -> bool {
+    let fi = w.fighter(f);
+    fi.hit.kb_mode || (!grounded(fi) && !crate::fighter::moves::is_flying(w, f) && !fi.moves.move_none)
+}
+
 /// `hitMachine`: Base_AnimBP MovementAndHitReact machine (no skip on the first update):
 /// Movement -> HitStunned (0) on Is Hit Stunned, -> Bounce (0) on HitPauseTime > 0 && IsBouncing; HitStunned ->
 /// Movement (0) on !stunned && !IsFalling, -> Bounce, -> Recovery (0) on !stunned && IsFalling; Recovery
@@ -811,7 +821,7 @@ pub fn hit_machine(w: &mut World, f: FighterId) -> HitMachine {
     let fi = w.fighter(f);
     let stunned = in_hitstun(w, f);
     let pause = fi.react.hit_pause_time > 0.0;
-    let falling = !grounded(fi);
+    let falling = anim_falling(w, f);
     let bouncing = anim_bouncing(w, f);
     let bounce = pause && bouncing;
     let to_movement = |w: &mut World, blend: Real| {
@@ -841,7 +851,11 @@ pub fn hit_machine(w: &mut World, f: FighterId) -> HitMachine {
                 if bounce {
                     enter_bounce(w, f);
                 } else if left <= 0.05 || !falling || fi.wall.wall_sliding {
-                    return to_movement(w, 0.05);
+                    let entered = to_movement(w, 0.05);
+                    if !stunned {
+                        return entered;
+                    }
+                    // Movement -> HitStunned in the same update.
                 } else {
                     return HitMachine::Hit;
                 }
@@ -1072,8 +1086,11 @@ pub fn hit_pose(w: &mut World, f: FighterId) {
 /// `airMachine`: Movement machine into Air and the AirState machine (Fall = Anim_Fall_01 at
 /// PlayRate 1.5, looped, with UseFallBlendspace false, else FallBlendSpace: fall_anim; Jump1 / Jump2 =
 /// BlendSpace_Jump_01 / 02, not looped; FastFall = Anim_FastFall, not looped). JumpingAndJumpN = Jumping &&
-/// CurrentJumpNumber == N. CanFastFall = IsFastFalling && !BaseAnyMontagePlaying && !BaseMontageIsPlaying &&
-/// !IsMontagePlaying && !IsAttacking. The transition loop has no guard against going back: FastFall -> Fall
+/// CurrentJumpNumber == N. CanFastFall = IsFastFalling && !IsMontagePlaying && !IsAttacking.
+/// BaseAnyMontagePlaying (IsAnyMontagePlaying @7238) and BaseMontageIsPlaying (Montage_IsPlaying(null) @6828) are false
+/// for good, so no rule here reads them: Base_AnimBP asks itself, a linked instance, both functions count that object's
+/// own montages (exe 14283fce0, 142840760), and a fighter's montages play on the main instance. IsMontagePlaying
+/// follows the main instance's (its montage delegates). The transition loop has no guard against going back: FastFall -> Fall
 /// (remaining < 0.05) -> FastFall (CanFastFall) in one update, both at 0 s: FastFall is not initialised (it has weight 1
 /// through the entry that left it), both entries finish in this update and the pose is FastFall's alone, on from where
 /// it was. So nothing a reader of the tick's end sees has changed: the switch key and the crossfade that was running
@@ -1109,13 +1126,6 @@ fn air_rules(w: &mut World, f: FighterId) {
     let an = p.an;
     let fi = w.fighter(f);
     let s = fi.sm.gs;
-    // IsAnyMontagePlaying (exe FUN_14283fce0): the AnimInstance has an instance, of any group, stopped ones that
-    // still blend out included.
-    let ms = &fi.montages;
-    let any_montage = ms.montage.is_some()
-        || ms.dash_montage.is_some()
-        || !ms.fading.is_empty()
-        || ms.grouped.as_ref().is_some_and(|g| !g.0.is_empty());
     let moving_up = fi.body.vy > 0.0;
     if !is_air(s) {
         // Into Movement's Air: from Air to Ground on MovingUp || IsFalling (0.1 s); from Ground (!IsMovingOnGround,
@@ -1134,8 +1144,7 @@ fn air_rules(w: &mut World, f: FighterId) {
         fall(w, f, blend);
         return;
     }
-    let can_fast_fall =
-        anim_fast_falling(w, f) && !any_montage && !is_montage_playing(w, f) && !anim_is_attacking(w, f);
+    let can_fast_fall = anim_fast_falling(w, f) && !is_montage_playing(w, f) && !anim_is_attacking(w, f);
     let jumping = fi.moves.cmd_jumped;
     // GetRelevantAnimTimeRemaining (exe 142856260): FLT_MAX while the state's player has no cached blend weight above
     // 0. SetState clears it (set_gs: gs_rel 0), so a state's remaining rule cannot fire in the update that entered it;
@@ -1170,7 +1179,7 @@ fn air_rules(w: &mut World, f: FighterId) {
                     fall(w, f, 0.3);
                 } else if can_fast_fall {
                     set_gs(w, f, GroundState::FastFall, clip(w, &an.fast_fall), 0.0, NO_OPT);
-                } else if any_montage || w.fighter(f).wall.wall_sliding {
+                } else if w.fighter(f).wall.wall_sliding {
                     fall(w, f, 0.2);
                 } else if jumping && jumps == 2 {
                     set_gs(w, f, GroundState::Jump2, clip(w, &an.jump2), 0.04, NO_OPT);
@@ -1188,14 +1197,13 @@ fn air_rules(w: &mut World, f: FighterId) {
                 }
             }
             // TR_107 @10098-10465 (TR_10 @9365-9732 the same): remaining < 0.05 || IsJumping || MovingUp || IsAttacking ||
-            // BaseAnyMontagePlaying || BaseMontageIsPlaying || IsMontagePlaying || !IsFastFalling. BaseMontageIsPlaying
-            // (Montage_IsPlaying(null) @6828: an instance not stopped) implies BaseAnyMontagePlaying.
+            // BaseAnyMontagePlaying || BaseMontageIsPlaying (both never: air_machine) || IsMontagePlaying ||
+            // !IsFastFalling.
             GroundState::FastFall
                 if remaining(w) < 0.05
                     || jumping
                     || moving_up
                     || attacking
-                    || any_montage
                     || is_montage_playing(w, f)
                     || !anim_fast_falling(w, f) =>
             {

@@ -39,6 +39,12 @@ pub struct LabRoll {
 // controllers start anew.
 #[derive(Debug)]
 pub struct LabCarry {
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) packages: crate::packages::Plan,
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) selection_error: Option<String>,
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) catalog_reloaded: bool,
     pub config: LabConfig,
     pub toggles: LabToggles,
     pub camera: MatchCamera,
@@ -150,6 +156,10 @@ pub fn picked_skin(f: Option<&FighterInfo>, name: &str) -> String {
 pub fn lab_owner_skin(i: &LabInputs<'_>, character: &str, mine: Option<&NetPick>) -> String {
     let f = i.fighter(Some(character));
     if let Some(m) = mine.filter(|m| m.character == character) {
+        #[cfg(feature = "custom-fighters")]
+        if mvs_data::is_package_key(character) && m.skin != "default" {
+            return m.skin.clone();
+        }
         return picked_skin(f, &m.skin);
     }
     picked_skin(f, selected_skin(f, i.settings).map_or("", |s| s.name.as_str()))
@@ -161,6 +171,11 @@ pub fn lab_skin(i: &LabInputs<'_>, c: &LabConfig, rolled: &LabRoll, slot: usize)
     let p = &c.players[slot];
     match &p.character {
         None => rolled.skins.get(slot).cloned().unwrap_or_default(),
+        // The Lab's fighter list is also the Random pool and only has the
+        // built-in roster. Keep the picker's exact costume ID for the
+        // package catalog to resolve when selecting the match assets.
+        #[cfg(feature = "custom-fighters")]
+        Some(ch) if mvs_data::is_package_key(ch) && p.skin != "default" => p.skin.clone(),
         Some(ch) => picked_skin(i.fighter(Some(ch)), &p.skin),
     }
 }
@@ -289,7 +304,7 @@ pub fn lab_first_setup(i: &mut LabInputs<'_>, roll_bots: bool, mine: Option<&Net
         }
         with_cosmetics(p, taunts, &ring_out, "");
     }
-    MatchSetup { team_style: TeamStyle::OneVsOne, players, ..MatchSetup::default() }
+    MatchSetup { team_style: TeamStyle::OneVsOne, players, allow_hazards: true, ..MatchSetup::default() }
 }
 
 /// The config's slots as the match's players: TrainGameMode.GetTeamStyleFromTrainingConfiguration
@@ -350,6 +365,7 @@ pub fn lab_setup(i: &mut LabInputs<'_>, c: &LabConfig, rolled: &LabRoll) -> Matc
     MatchSetup {
         team_style,
         players,
+        allow_hazards: c.allow_hazards,
         mutators: c.mutators.names(),
         wheel,
         parry: c.parry,
@@ -590,6 +606,7 @@ pub fn first_config(
         ],
         leader_account_id: "local".into(),
         selected_map: "map_training".into(),
+        allow_hazards: setup.allow_hazards,
         instant_cooldowns: false,
         same_attack_penalty: same_attack,
         mutators: setup_mutators(setup),
@@ -632,6 +649,8 @@ mod tests {
         assert_eq!(lab_slots(&c), vec![0, 1]);
         assert!(c.same_attack_penalty && !c.instant_cooldowns);
         assert_eq!(c.selected_map, "map_training");
+        assert!(setup.allow_hazards && c.allow_hazards);
+        assert!(lab_setup(&mut i, &c, &LabRoll::default()).allow_hazards);
     }
 
     #[test]
@@ -648,6 +667,18 @@ mod tests {
         assert_eq!(first_usernames(&settings, &fighters, &setup), ["Me", "Shaggy (Bot)"]);
         let c = first_config(&fighters, &settings, &setup, "Me", true);
         assert_eq!(c.players[1].player_name, "Shaggy (Bot)");
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn waiting_in_the_lab_keeps_a_locked_package_costume() {
+        let mut pick = NetPick { character: "mod.test.cape".into(), skin: "blue".into() };
+        let open = |pick: &NetPick| first_setup(&Settings::default(), &Fighters::new(), &[], Some(pick));
+        let setup = open(&pick);
+        assert_eq!(setup.players[0].character.as_deref(), Some("mod.test.cape"));
+        assert_eq!(setup.players[0].skin.as_deref(), Some("blue"));
+        pick.skin = "default".into();
+        assert_eq!(open(&pick).players[0].skin, None);
     }
 
     /// A Lab opened from the menus takes the last pick (the "PreviewCharacter" save) as its owner's fighter, the

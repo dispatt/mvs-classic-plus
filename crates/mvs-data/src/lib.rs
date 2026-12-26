@@ -19,6 +19,19 @@
 //! Every value keeps the bits the bind gave it (value.rs); the canonical dump (dump.rs) of a record equal to the
 //! dump of its entry's own value is the check that the types lose nothing.
 
+/// Reserved namespace for offline package fighters. An ID alone never authorizes binding.
+pub fn is_package_key(id: &str) -> bool {
+    cfg!(feature = "custom-fighters")
+        && id.len() <= 64
+        && id.strip_prefix("mod.").is_some_and(|s| {
+            s.split('.').count() >= 2
+                && s.split('.').all(|part| {
+                    part.starts_with(|c: char| c.is_ascii_lowercase())
+                        && part.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                })
+        })
+}
+
 pub mod boxes;
 pub mod def;
 pub mod dump;
@@ -48,6 +61,14 @@ pub use tables::{
 pub use tutorial::{TutorialActorData, Tutorials};
 pub use value::{F32s, Props, Value};
 
+/// Buff class default objects keyed by Blueprint class name, independent of the roster.
+pub type BuffDefaults = fighter::Map<Props>;
+
+#[cfg(feature = "custom-fighters")]
+mod contact_sources;
+#[cfg(feature = "custom-fighters")]
+pub use contact_sources::ContactSources;
+
 /// The store kind.
 pub const KIND: &str = "gamedata";
 /// The kind's format this reader reads: the low three digits of the
@@ -75,6 +96,7 @@ pub mod path {
     pub const INPUT: &str = "/GameData/Input.Input";
     pub const RUMBLE: &str = "/GameData/Rumble.Rumble";
     pub const TUTORIALS: &str = "/GameData/Tutorials.Tutorials";
+    pub const BUFF_DEFAULTS: &str = "/GameData/BuffDefaults.BuffDefaults";
     pub const BUFF_SUPERS: &str = "/GameData/BuffSupers.BuffSupers";
     /// (the port's own) Only a package gives it.
     pub const MODDED_PERKS: &str = "/GameData/ModdedPerks.ModdedPerks";
@@ -169,9 +191,12 @@ pub struct GameData {
     /// Every buff class's Blueprint parents; empty where the store has none (a buff is then of its own
     /// class alone).
     pub buff_supers: BuffSupers,
+    /// Loaded once for Lab package matches only, before binding the name table.
+    #[cfg(feature = "custom-fighters")]
+    pub buff_defaults: Option<Arc<BuffDefaults>>,
     /// (the port's own) The Modded Perks package's entry, where it is installed.
     pub modded: Option<modded::ModdedPerks>,
-    /// (the fork's own) What the cosmetics (`mvs_store::cosmetics`) were added to, None with none.
+    /// (the fork's own) What the cosmetics (`mvs_store::community`) were added to, None with none.
     pub plain: Option<Plain>,
 }
 
@@ -269,6 +294,8 @@ impl GameData {
             input_defaults: copy(store, path::INPUT)?,
             rumble: copy(store, path::RUMBLE)?,
             tutorials: if pack.has(path::TUTORIALS) { copy(store, path::TUTORIALS)? } else { Tutorials::new() },
+            #[cfg(feature = "custom-fighters")]
+            buff_defaults: None,
             buff_supers: if pack.has(path::BUFF_SUPERS) { copy(store, path::BUFF_SUPERS)? } else { BuffSupers::new() },
             plain,
             modded: modded::ModdedPerks::load(store)?,
@@ -471,6 +498,7 @@ fn by_path<F: Typed>(path: &str, bytes: &[u8], f: F) -> Result<F::Out, String> {
         path::INPUT => f.go::<InputDefaults>(bytes),
         path::RUMBLE => f.go::<RumbleTable>(bytes),
         path::TUTORIALS => f.go::<Tutorials>(bytes),
+        path::BUFF_DEFAULTS => f.go::<BuffDefaults>(bytes),
         path::BUFF_SUPERS => f.go::<BuffSupers>(bytes),
         p if p.starts_with("/GameData/Char/") => f.go::<CharData>(bytes),
         p if p.starts_with("/GameData/Stage/") => f.go::<StageEntry>(bytes),

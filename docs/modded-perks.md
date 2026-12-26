@@ -1,6 +1,6 @@
 # Modded Perks
 
-Installing `perks-all.mvs` (14) or `perks.mvs` (the 6 with art) (launcher, Mods) adds perks the beta ships hidden, with
+Installing `perks-all.mvs` (14) or `perks.mvs` (the 6 with art) (launcher, Mods) adds perks the beta ships hidden (and Rick's own Nerd Portals), with
 the community mod's numbers, in every mode of the modded game. Without it nothing changes.
 
 - Online and replays need the same package file: its hash is part of the compatibility and replay ids.

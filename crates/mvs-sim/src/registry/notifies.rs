@@ -895,6 +895,10 @@ fn ak_vo(w: &mut World, f: FighterId, n: NotifyRef) {
 
 // ---- equip, invisibility, crouch
 
+fn drives_hold(w: &World, f: FighterId, tag: &str) -> bool {
+    crate::fighter::held_tag(w, f).is_some_and(|t| crate::fighter::common::with_lower(tag, |s| s == w.names.str(t)))
+}
+
 fn holding_item(w: &mut World, f: FighterId, on: bool) {
     if let Some(h) = w.fighter(f).hooks.char.holding_item {
         h(w, f, on);
@@ -915,6 +919,11 @@ fn sub_mesh_anim(w: &mut World, f: FighterId, tag: Name, anim: Option<Name>, loo
 fn equip_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     let data = w.data.clone();
     let p = &notify_data(w, &data, f, n).p;
+    equip_start(w, f, p);
+    equip_hook(w, f, n, true);
+}
+
+fn equip_start(w: &mut World, f: FighterId, p: &Props) {
     if num(p, "RandomWeight") != Some(1.0) || !arr(p, "RandomMeshTags").is_empty() {
         warn_once(w, name!("AnimNotify_Equip: random weight / tags not handled"));
     }
@@ -925,7 +934,9 @@ fn equip_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     let tag = name(w, tag_s);
     let on = flag(p, "EquipAtStart");
     set_sub_mesh(w, f, tag, on);
-    holding_item(w, f, on && tag_s.eq_ignore_ascii_case("rockmesh"));
+    // The notify announces its intended pose before changing the equipment list.
+    let holding = on && drives_hold(w, f, tag_s);
+    holding_item(w, f, holding);
     if !on {
         sub_mesh_anim(w, f, tag, None, false);
     } else if let Some(a) = asset_name(p.get("Animation")) {
@@ -938,12 +949,16 @@ fn equip_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
         equip_remove(w, f, tag);
     }
     tutorial_event_of(w, f, if on { TutorialEvent::Equip } else { TutorialEvent::Unequip }); // @1507 / @1838
-    equip_hook(w, f, n, true);
 }
 
 fn equip_end(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     let data = w.data.clone();
     let p = &notify_data(w, &data, f, n).p;
+    equip_finish(w, f, p);
+    equip_hook(w, f, n, false);
+}
+
+fn equip_finish(w: &mut World, f: FighterId, p: &Props) {
     let tag_s = match p.get("MeshTag") {
         None | Some(Value::Null) => "None",
         Some(v) => v.as_str().unwrap_or(""),
@@ -952,7 +967,7 @@ fn equip_end(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     if flag(p, "UnequipAtEnd") {
         set_sub_mesh(w, f, tag, false);
         equip_remove(w, f, tag);
-        if tag_s.eq_ignore_ascii_case("rockmesh") {
+        if drives_hold(w, f, tag_s) {
             holding_item(w, f, false);
         }
         sub_mesh_anim(w, f, tag, None, false);
@@ -967,7 +982,6 @@ fn equip_end(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
             sub_mesh_anim(w, f, tag, Some(a), flag(p, "EndLoopAnimation"));
         }
     }
-    equip_hook(w, f, n, false);
 }
 
 fn invisibility_begin(w: &mut World, f: FighterId, _n: NotifyRef, _idx: i32) {
@@ -1006,6 +1020,13 @@ pub(crate) fn move_command_begin(w: &mut World, f: FighterId, n: NotifyRef, idx:
         adjust_stick_influence(w, f, &q)
     } else {
         adjust_stick_influence(w, f, p)
+    };
+    #[cfg(feature = "custom-fighters")]
+    let mv = if p.contains_key("@aim.low") && mvs_data::is_package_key(w.names.str(w.fighter(f).ch)) {
+        let [x, y] = crate::package::moves::aim::sample(w, f, p, [mv.x, mv.y]);
+        V2 { x, y }
+    } else {
+        mv
     };
     let er = if is_evade { evade_play_rate(w, f) } else { 1.0 };
     let total = if er == 1.0 { nt.dur } else { f64::from(crate::math::narrow(nt.dur / f64::from(er))) };
@@ -1052,6 +1073,10 @@ fn cond_move_command_end(w: &mut World, f: FighterId, n: NotifyRef, idx: i32) {
 }
 
 fn retain_velocity_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
+    retain_velocity(w, f, n, -1);
+}
+
+fn retain_velocity(w: &mut World, f: FighterId, n: NotifyRef, idx: i32) {
     let fi = w.fighter(f);
     let (evading, vx) = (fi.evade.evading, fi.body.vx);
     if !(grounded(w, f) && !is_dashing(w, f) && !evading && vx.abs() >= max_walk(w, f) - 400.0) {
@@ -1066,7 +1091,7 @@ fn retain_velocity_begin(w: &mut World, f: FighterId, n: NotifyRef, _idx: i32) {
     add_move_cmd(
         w,
         f,
-        -1,
+        idx,
         crate::math::narrow(nt.dur),
         v2(p, "MoveVector"),
         xy,
@@ -1192,6 +1217,11 @@ fn charging_begin(w: &mut World, f: FighterId, n: NotifyRef, idx: i32) {
     let data = w.data.clone();
     let nt = notify_data(w, &data, f, n);
     let p = &nt.p;
+    #[cfg(feature = "custom-fighters")]
+    if p.contains_key("@hold") {
+        crate::package::moves::sections::charge::begin(w, f, n, idx, p);
+        return;
+    }
     let local = if flag(p, "ModifyMontageWithChargeMultiplier") {
         w.fighter(f).charge.charge_attack_multiplier.unwrap_or(1.0)
     } else {
@@ -1242,6 +1272,11 @@ fn charging_begin(w: &mut World, f: FighterId, n: NotifyRef, idx: i32) {
 fn charging_end(w: &mut World, f: FighterId, n: NotifyRef, idx: i32) {
     let data = w.data.clone();
     let nt = notify_data(w, &data, f, n);
+    // A package can loop through this end mark without releasing its hold.
+    #[cfg(feature = "custom-fighters")]
+    if nt.p.contains_key("@hold") {
+        return;
+    }
     let late = w.fighter(f).montages.fade_ends.is_some() && nt.tick == NotifyTick::BranchingPoint;
     if !late {
         if let Some(h) = w.fighter(f).hooks.char.charge_end {
@@ -1527,6 +1562,20 @@ fn projectile_gravity_begin(w: &mut World, a: ActorRef, n: NotifyRef, _idx: u32)
     }
 }
 
+// A package can listen for the same marker on the fighter's own montage.
+// Only its local row can raise a callback, even while playing a copied move.
+#[cfg(feature = "custom-fighters")]
+fn fighter_marker(w: &mut World, f: FighterId, n: NotifyRef, kind: i32) {
+    let d = w.char_data(f);
+    if !crate::package::full::active(d) || crate::combat::polymorph::package_poly_source(w, f, n).is_some() {
+        return;
+    }
+    let Some(m) = d.fighter.montages.get(w.names.str(n.montage)) else { return };
+    if let Some(cue) = m.notifies.get(n.index as usize).and_then(|row| name_of(w, &row.p, "NotifyName")) {
+        crate::package::full::decisions::fighter_marker(w, f, kind, cue);
+    }
+}
+
 fn proxy_instant(w: &mut World, a: ActorRef, n: NotifyRef) {
     proxy_notify(w, a, n, true);
 }
@@ -1692,6 +1741,46 @@ fn actor_be(
 
 pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     let n = &mut r.notifies;
+    #[cfg(feature = "custom-fighters")]
+    n.enter(
+        crate::package::actors::SPAWN,
+        be(
+            |w, f, n, _| {
+                let data = w.data.clone();
+                let cls = w
+                    .names
+                    .get(notify_data(w, &data, f, n).p["class"].as_str().expect("compiled class"))
+                    .expect("bound actor");
+                crate::package::actors::spawn(w, f, cls);
+            },
+            super::spawner_notifies::spawner_end,
+        ),
+    )?;
+    #[cfg(feature = "custom-fighters")]
+    n.enter(
+        crate::package::effects::LAUNCH,
+        b(|w, f, n, _| {
+            let data = w.data.clone();
+            let p = &notify_data(w, &data, f, n).p;
+            let component =
+                |k: &str, fallback| p.get(k).and_then(mvs_data::Value::as_f64).map_or(fallback, crate::math::narrow);
+            let dx = w.fighter(f).body.facing_dir * component("x", 1.);
+            crate::fighter::match_side::throw_item(w, f, dx, component("y", 0.), None);
+        }),
+    )?;
+    #[cfg(feature = "custom-fighters")]
+    n.enter(
+        crate::package::effects::NOTIFY,
+        b(|w, f, n, _| {
+            let data = w.data.clone();
+            let props = &notify_data(w, &data, f, n).p;
+            if let Some(name) = props.get("point").and_then(mvs_data::Value::as_str) {
+                crate::package::script::queue(w, f, 2, crate::package::script::key(name));
+            } else {
+                crate::package::effects::apply(w, f, &props["actions"]);
+            }
+        }),
+    )?;
     // notifies({ ... }) at the module's head
     n.enter("AnimNotify_SweetSpotHitframe_C", be(sweet_begin, sweet_end))?;
     n.enter("AnimNotify_SetGroundFriction_C", be(friction_begin, friction_end))?;
@@ -1758,6 +1847,28 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     n.enter("AnimNotify_MoveCommand_C", strict(be(move_command_begin, move_command_end)))?;
     n.enter("AnimNotify_EvadeMoveCommand_C", strict(be(move_command_begin, move_command_end)))?;
     n.enter("AnimNotify_ConditionalMoveCommand_C", strict(be(cond_move_command_begin, cond_move_command_end)))?;
+    // Give each retained package command an end key, including on interruption.
+    #[cfg(feature = "custom-fighters")]
+    n.enter(
+        "@package.retain",
+        be(retain_velocity, |w, f, n, i| {
+            if w.fighter(f).moves.move_cmds.iter().any(|c| c.idx == i) {
+                move_command_end(w, f, n, i);
+            }
+        }),
+    )?;
+    #[cfg(feature = "custom-fighters")]
+    n.enter(
+        "@package.fly",
+        be(flying_begin, |w, f, n, i| {
+            // A late End must not undo a new landing or a hit's knockback mode.
+            if grounded(w, f) || w.fighter(f).hit.kb_mode || !w.fighter(f).moves.flying {
+                w.fighter_mut(f).moves.flying = false;
+            } else {
+                flying_end(w, f, n, i);
+            }
+        }),
+    )?;
     n.enter("AnimNotify_RetainVelocityMoveCommand_C", strict(b(retain_velocity_begin)))?;
     n.enter("AnimNotify_ConditionalLaunchSelf_C", strict(be(cond_launch_self_begin, launch_self_end)))?;
     n.enter("AnimNotify_LaunchSelf_C", strict(be(launch_self_begin, launch_self_end)))?;
@@ -1802,6 +1913,8 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     n.enter(
         "AnimNotify_PlayMontageNotify",
         NotifyHandler {
+            #[cfg(feature = "custom-fighters")]
+            instant: Some(|w, f, n| fighter_marker(w, f, n, 10)),
             actor_instant: Some(proxy_instant),
             stage_instant: Some(stage_proxy_instant),
             ..NotifyHandler::default()
@@ -1810,6 +1923,10 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
     n.enter(
         "AnimNotify_PlayMontageNotifyWindow",
         NotifyHandler {
+            #[cfg(feature = "custom-fighters")]
+            begin: Some(|w, f, n, _| fighter_marker(w, f, n, 10)),
+            #[cfg(feature = "custom-fighters")]
+            end: Some(|w, f, n, _| fighter_marker(w, f, n, 11)),
             actor_begin: Some(proxy_begin),
             actor_end: Some(proxy_end),
             stage_begin: Some(stage_proxy_begin),
@@ -1831,6 +1948,72 @@ pub fn register(r: &mut Registry) -> Result<(), RegistryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "package-parity")]
+    #[test]
+    #[ignore = "needs MVS_STORE"]
+    fn equip_notifies_use_the_new_hold_state_and_the_fighters_tag() {
+        use crate::{
+            MatchSetup,
+            chars::CharState,
+            fighter::{equip_object, has_equipped, unequip_object},
+            package::{Definition, lab_world, reference_source},
+            setup::MatchPlayer,
+        };
+        const ID: &str = "mod.test.equip";
+        let store = mvs_store::Store::open(std::env::var("MVS_STORE").unwrap()).unwrap();
+        let data = GameData::load(&store, &["shaggy"], "trainingroomsmall").unwrap();
+        let (json, samples) = reference_source(&data.chars["shaggy"]);
+        let mut source: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        source["hooks"]["equipment"] = serde_json::json!("shirt");
+        let def = Definition::new(ID, Default::default())
+            .unwrap()
+            .with_simulation(&serde_json::to_vec(&source).unwrap(), &samples)
+            .unwrap();
+        let setup = MatchSetup {
+            players: [ID, "shaggy"].map(|key| MatchPlayer { character: Some(key.into()), ..Default::default() }).into(),
+            ..Default::default()
+        };
+        let mut w = lab_world(data, 7, &setup, &[def]).unwrap();
+        for (f, tag) in [(w.players[0], "shirt"), (w.players[1], "RockMesh")] {
+            let key = w.lit(&tag.to_ascii_lowercase());
+            let check = |w: &World, on: bool, equipped: bool| {
+                let held = match &w.fighter(f).cs {
+                    CharState::Shaggy(s) => s.hold_pose,
+                    CharState::Package(v) => v[0] == 1,
+                    _ => unreachable!(),
+                };
+                assert_eq!(held, on, "{tag} hold pose");
+                assert_eq!(has_equipped(w, f, key), equipped, "{tag} equipment list");
+            };
+            unequip_object(&mut w, f, key);
+            check(&w, false, false);
+            let mut props: Props = [
+                ("MeshTag".into(), Value::Str(tag.into())),
+                ("RandomWeight".into(), Value::Num(1.0)),
+                ("UnequipAtEnd".into(), Value::Bool(true)),
+            ]
+            .into();
+            for on in [true, false, true] {
+                props.insert("EquipAtStart".into(), Value::Bool(on));
+                equip_start(&mut w, f, &props);
+                check(&w, on, on);
+            }
+            equip_finish(&mut w, f, &props);
+            check(&w, false, false);
+            equip_object(&mut w, f, key);
+            check(&w, true, true);
+            unequip_object(&mut w, f, key);
+            check(&w, false, false);
+            // EquipAtEnd adds the object without announcing a hold transition.
+            props.insert("EquipAtStart".into(), Value::Bool(false));
+            props.insert("UnequipAtEnd".into(), Value::Bool(false));
+            props.insert("EquipAtEnd".into(), Value::Bool(true));
+            equip_start(&mut w, f, &props);
+            equip_finish(&mut w, f, &props);
+            check(&w, false, true);
+        }
+    }
 
     #[test]
     fn sweet_spot_renames_its_members() {

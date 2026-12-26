@@ -4,7 +4,7 @@
 //! the core starts is the set-up its humans' sessions then play over the in-memory network (`common::check`).
 //! Without a store the session part checks nothing.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -55,6 +55,7 @@ fn lobby() -> (Core, Vec<mvs_host::ConnKey>, Vec<Log>) {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     );

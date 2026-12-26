@@ -26,15 +26,6 @@ pub(super) const P_SKIN_CANCELED: u32 = 18;
 pub(super) const R_SHOW_CHARACTER: u32 = 1;
 pub(super) const R_SHOW_SKIN: u32 = 2;
 
-/// (the port's own) A narrow row's (a Local Play bot seat, four across) paddings of its bot difficulty drop's
-/// label box (the tree's 30 and 20), its arrow (20) and the name and drop's column (20 and 30): the room goes to
-/// the label.
-const NARROW_DROP_PADS: [Margin; 3] = [
-    Margin { l: 8.0, t: 0.0, r: 6.0, b: 0.0 },
-    Margin { l: 4.0, t: 0.0, r: 0.0, b: 0.0 },
-    Margin { l: 12.0, t: 0.0, r: 8.0, b: 0.0 },
-];
-
 /// AreSelectorsActive?'s Modal IDs.
 pub(super) const BOT_SELECTOR_MODALS: [&str; 2] = ["labCharacterSelector", "labSkinSelector"];
 
@@ -67,51 +58,11 @@ pub struct CustomGamePlayer {
     pending_skin_of: String,
     /// (the port's own) The ready tag under the player's name, made at its first show.
     ready_tag: Option<WidgetId>,
-    /// (the port's own) The row is narrow (a Local Play bot seat): `set_narrow`.
-    narrow: bool,
-    /// The tree's paddings of `NARROW_DROP_PADS`' widgets, kept at the first fit.
-    drop_pads: Option<[Margin; 3]>,
 }
 
 impl CustomGamePlayer {
     pub fn make(_cx: &mut Cx<'_>) -> Box<dyn Controller> {
         Box::new(CustomGamePlayer::default())
-    }
-
-    /// (the port's own) A narrow row (a Local Play bot seat, four across) or not: `fit_difficulty`.
-    pub fn set_narrow(&mut self, cx: &mut Cx<'_>, on: bool) {
-        self.narrow = on;
-        if self.player.as_ref().is_some_and(|p| p.is_bot) {
-            self.fit_difficulty(cx);
-        }
-    }
-
-    /// The bot difficulty drop's selection: SetActiveByID of the bot's level. In a narrow row, where the label
-    /// shrinks past reading, the drop's paddings are cut (`NARROW_DROP_PADS`) and its label leaves out the words
-    /// every line of the list has ("Difficulty"): "Medium".
-    /// Deviation: the build has no bot seats in Local Play; a lobby's row keeps the tree's drop.
-    fn fit_difficulty(&mut self, cx: &mut Cx<'_>) {
-        let Some(p) = self.player.as_ref() else { return };
-        let id = bot_difficulty_id(p.difficulty);
-        let diff = find(cx, "dropdownBotDifficulty");
-        let t = cx.view.tree();
-        let boxes = [t.find_in(diff, "HorizontalBox_0"), t.find_in(diff, "arrow"), find(cx, "VerticalBox_0")];
-        let own = *self.drop_pads.get_or_insert(boxes.map(|w| cx.view.tree().widget(w).pad));
-        for ((w, own), narrow) in boxes.into_iter().zip(own).zip(NARROW_DROP_PADS) {
-            wd(cx, w).pad = if self.narrow { narrow } else { own };
-        }
-        let mut labels = (Vec::new(), None);
-        cx.visit::<DropMenu, _>(diff, |d, cx| {
-            d.set_active_by_id(cx, id);
-            labels = d.labels();
-        });
-        let (all, selected) = labels;
-        if let Some(s) = selected.filter(|_| self.narrow) {
-            let short = without_shared_words(&s, &all);
-            if !short.is_empty() {
-                DropMenu::set_selection_label(cx, diff, &short);
-            }
-        }
     }
 
     pub(super) fn account_id(&self) -> &str {
@@ -171,9 +122,9 @@ impl CustomGamePlayer {
         let fighter = match c.fighter.clone() {
             Some(f) => f,
             None if random => {
-                let n = cx.view.fighters().len();
+                let n = cx.view.fighters().keys().filter(|k| !mvs_data::is_package_key(k)).count();
                 let at = ((cx.view.manager.random() * n as f64).floor() as usize).min(n.saturating_sub(1));
-                match cx.view.fighters().keys().nth(at) {
+                match cx.view.fighters().keys().filter(|k| !mvs_data::is_package_key(k)).nth(at) {
                     Some(k) => k.clone(),
                     None => return,
                 }
@@ -258,7 +209,6 @@ impl CustomGamePlayer {
         let icon_btn = find(cx, "IconButton");
         let icon_interactor = Self::btn_interactor(cx, "IconButton");
         set_vis(cx, "Icon_plus", Vis::Collapsed);
-        set_vis(cx, "QuadBorder_1", Vis::Collapsed);
         let container = cx.view.tree().find_in(icon_btn, "IconContainer");
         wd(cx, container).pad = Margin { l: 0.0, t: 0.0, r: 0.0, b: 0.0 };
         set_vis(cx, "PlayerInfoBox", Vis::SelfHitTestInvisible);
@@ -269,10 +219,9 @@ impl CustomGamePlayer {
         interactor::set_interactable(cx, diff_main, self.can_kick);
         set_vis(cx, "EditIcon", if self.can_kick { Vis::HitTestInvisible } else { Vis::Collapsed });
         set_vis(cx, "buttonSwitchTeam", if me && self.can_swap_teams { Vis::Visible } else { Vis::Collapsed });
-        set_vis(cx, "MeIndicator", if me { Vis::HitTestInvisible } else { Vis::Collapsed });
-        let me_ind = find(cx, "MeIndicator");
-        let c = palette_entry(cx, 2);
-        wd(cx, me_ind).color = c;
+        // Deviation: the player's own card has no mark (user decision); the build's is a yellow bar over its top edge.
+        set_vis(cx, "MeIndicator", Vis::Collapsed);
+        set_vis(cx, "QuadBorder_1", Vis::Collapsed);
         set_vis(cx, "emptyBG", Vis::SelfHitTestInvisible);
         // SetReady (@4748, UpdateData @7411): a ready row's ReadyCheck collapsed and its portrait white; a row not
         // ready plays SpinAnimation over a dimmed portrait.
@@ -298,7 +247,8 @@ impl CustomGamePlayer {
             wd(cx, kick_image).tex = Some("ui_icons_x".into());
             // (the port's own) Expert after Hard
             DropMenu::offer_own_item(cx, diff, custom_text::EXPERT_DIFFICULTY, EXPERT_ID);
-            self.fit_difficulty(cx);
+            let id = bot_difficulty_id(p.difficulty);
+            cx.visit::<DropMenu, _>(diff, |d, cx| d.set_active_by_id(cx, id));
             // UpdateBotPortrait @2929 -> OnCharacterLoaded @3708: "{DisplayName} (Bot)" of the CharacterData;
             // OnSkinAssetLoaded @13140: the SkinData's VariantIconMaterial (a skin the bundle does not have: the
             // fighter's default one; a fighter it does not have: the tree's icon and the lobby's name)
@@ -336,10 +286,10 @@ impl CustomGamePlayer {
         cx.visit::<TooltipTarget, _>(tt, |t, _| t.params = tooltip_params("Lobby Leader", true, 0.0, 45.0, 2));
     }
 
-    /// (the port's own) READY in green or NOT READY in grey under a human's name, in an online lobby (one with a
-    /// READY button); none for the leader (who starts the match) and for a bot.
+    /// (the port's own) READY in green or NOT READY in grey under a human's name, in an online lobby, whoever looks
+    /// (the leader and the spectators too); none for the leader (who starts the match) and for a bot.
     pub(super) fn update_ready_tag(&mut self, cx: &mut Cx<'_>, p: &LobbyPlayer) {
-        let show = self.facts.ready_button && !p.is_bot && !self.is_leader;
+        let show = self.facts.ready_tags && !p.is_bot && !self.is_leader;
         if !show && self.ready_tag.is_none() {
             return;
         }
@@ -360,7 +310,9 @@ impl CustomGamePlayer {
                     "VerticalBoxSlot",
                 );
                 let bx = find(cx, "VerticalBox_0");
-                MenuView::add_child(cx, bx, t, Some(1));
+                let name = find(cx, "HorizontalBox_0");
+                let at = cx.view.tree().widget(bx).children.iter().position(|c| *c == name).map(|i| i + 1);
+                MenuView::add_child(cx, bx, t, at);
                 self.ready_tag = Some(t);
                 t
             }
@@ -542,30 +494,5 @@ impl Controller for CustomGamePlayer {
             }
             _ => {}
         }
-    }
-}
-
-/// (the port's own) `label` without the words every line of `all` has: "Medium Difficulty" of a list of
-/// "... Difficulty" lines is "Medium".
-fn without_shared_words(label: &str, all: &[String]) -> String {
-    let lines: Vec<String> = all.iter().filter(|l| !l.trim().is_empty()).map(|l| l.to_lowercase()).collect();
-    let shared = |w: &str| {
-        let w = w.to_lowercase();
-        lines.len() > 1 && lines.iter().all(|l| l.split_whitespace().any(|x| x == w))
-    };
-    label.split_whitespace().filter(|w| !shared(w)).collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_narrow_label_leaves_out_the_shared_words() {
-        let all: Vec<String> =
-            ["Very Easy Difficulty", "Easy Difficulty", "Medium Difficulty", "Hard Difficulty", "Expert Difficulty"]
-                .map(str::to_owned)
-                .to_vec();
-        assert_eq!(super::without_shared_words("Medium Difficulty", &all), "Medium");
-        assert_eq!(super::without_shared_words("Very Easy Difficulty", &all), "Very Easy");
-        assert_eq!(super::without_shared_words("Medium", &all[2..3]), "Medium");
     }
 }

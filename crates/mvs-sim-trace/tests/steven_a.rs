@@ -11,7 +11,7 @@ use mvs_sim_trace::harness::{self, Harness};
 
 /// Steven at frame 400 with a Watermelon spawned at his feet by the load's completion (`timer_tick`).
 fn at_melon() -> Option<Harness> {
-    let mut h = harness::at("steven-shaggy", 400)?;
+    let mut h = harness::at_baseline("steven-shaggy", 400)?;
     let f = h.fighter(0);
     let at = PendingSpawn { x: h.w.fighter(f).body.x, y: h.w.fighter(f).body.y };
     steven_w(&mut h.w, f).watermelon.pending_spawn = Some(at);
@@ -100,6 +100,25 @@ fn the_green_thumb_boost_grows_the_owner_and_adds_weight_along_its_timeline() {
     }
     assert!(h.w.fighter(f).body.size_scale > 1.0, "grown");
     assert!(mvs_sim::fighter::weight(&h.w, f) > w0, "heavier");
+}
+
+/// The boost's SetActorScale3D passes Comp_SizeManager by, so a later buff's ApplySizeBuffs (which compares the size
+/// mods with CurrentSizeScale, 1) leaves the grown scale alone.
+#[test]
+fn a_buff_after_the_green_thumb_growth_keeps_the_owners_size() {
+    let Some(mut h) = at_melon() else { return };
+    let f = h.fighter(0);
+    let boost = h.w.names.get("Buff_Steven_GreenThumbDamageBoost_C").expect("interned");
+    let debuff = h.w.names.get("Buff_StevenWatermelonDebuff_C").expect("interned");
+    spawn_buff(&mut h.w, f, boost, 0.0, Some(0), Some(f), true, None);
+    for _ in 0..60 {
+        h.step_recorded();
+    }
+    let grown = h.w.fighter(f).body.size_scale;
+    assert!(grown > 1.0, "grown");
+    assert_eq!(mvs_sim::combat::buffs::size_manager_scale(&h.w, f), 1.0, "the size manager's scale stays");
+    spawn_buff(&mut h.w, f, debuff, 1.0, Some(1), Some(f), true, None);
+    assert_eq!(h.w.fighter(f).body.size_scale, grown, "the recalculation keeps the growth");
 }
 
 /// HealGrenade's movement is forced inactive: the scaled speed, the reverse and the carry see it

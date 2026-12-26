@@ -4,15 +4,18 @@
 //! sim: the callers carry the bytes and pass the clock in.
 
 pub mod chat;
+pub mod fighters;
 pub mod loadout;
 pub mod lobby_listing;
 pub mod lobby_rules;
+pub mod match_server;
 pub mod match_wire;
 pub mod messages;
 pub mod mods;
 pub mod names;
 pub mod online;
 pub mod p2p_frame;
+pub mod pairing;
 pub mod path;
 pub mod profile;
 pub mod queue_rules;

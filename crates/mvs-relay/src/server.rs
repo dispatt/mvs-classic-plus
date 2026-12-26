@@ -975,7 +975,10 @@ fn on_message(sh: &Rc<Shared>, st: &mut State, conn: &Rc<ConnCell>, m: Map<Strin
         let s = conn.c.borrow().session.clone().expect("a session");
         // (the game protocol of the cores this relay hosts, the one mvs-host's core names in its `server`)
         let proto = Some(mvs_protocol::version::PROTOCOL);
-        let welcome = ServerMessage::Welcome { id, token: b64(&token), udp: sh.port.get(), resumed, proto };
+        // (a direct host's relay referees its own matches alone)
+        let matches = sh.guest.is_none().then_some(mvs_protocol::version::MATCH_FORMAT);
+        let (token, udp) = (b64(&token), sh.port.get());
+        let welcome = ServerMessage::Welcome { id, token, udp, resumed, proto, matches };
         if !conn.say(sh, &welcome, &mut lost) {
             return park(st, sh, lost);
         }
@@ -1326,7 +1329,8 @@ fn udp_socket(addr: SocketAddr, v6_only: bool) -> io::Result<Udp> {
 /// TCP first (port 0 picks one), then UDP on the same number; a port 0 whose UDP twin is taken tries another.
 fn bind(host: &str, port: u16, log: &Log) -> io::Result<(Vec<TcpListener>, Vec<Rc<Udp>>, u16)> {
     let dual = host.is_empty() || host == "::";
-    let mut tries = 0;
+    let any = port == 0;
+    let (mut tries, mut port) = (0, port);
     loop {
         let tcp = if dual {
             match tcp_listener(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port), true) {
@@ -1359,9 +1363,12 @@ fn bind(host: &str, port: u16, log: &Log) -> io::Result<(Vec<TcpListener>, Vec<R
             Err(e) => {
                 drop(tcp);
                 tries += 1;
-                if port != 0 || tries > 5 {
+                if !any || tries > 5 {
                     return Err(e);
                 }
+                // (the system hands TCP ports out in a row, and Windows reserves whole ranges for one protocol alone:
+                // the next port is one it gives for UDP)
+                port = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?.local_addr()?.port();
             }
         }
     }
@@ -1397,6 +1404,9 @@ pub fn start_relay(o: Options) -> io::Result<Relay> {
         }
     }
     let key = load_key(o.key_file.as_deref())?;
+    if o.guest.is_none() {
+        core.with_key(key.clone());
+    }
     let key_raw = key.verifying_key().to_bytes();
     let id = key_id(&key_raw);
     let (listeners, udp, port) = bind(&o.host, o.port, &log)?;

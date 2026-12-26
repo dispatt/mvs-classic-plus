@@ -5,6 +5,7 @@
 
 use indexmap::{IndexMap, IndexSet};
 use mvs_protocol::chat::ChatGate;
+use mvs_protocol::fighters::{FIGHTERS_BYTES, FighterRow};
 use mvs_protocol::loadout::NetLoadout;
 use mvs_protocol::lobby_listing::{LISTING_V, ListingState, LobbyListing, listing_text};
 use mvs_protocol::lobby_rules::LobbyRules;
@@ -33,7 +34,7 @@ const TEXT_PER_SEC: f64 = 20.0;
 const TEXT_BURST: f64 = 40.0;
 // The queue: a link's queue.join has a budget of its own (a game sends one per search; a burst of 4, then one every
 // 2 s; past it the join is answered queue.state off, 'error'). The waiting groups are looked at for their bot fill
-// every QUEUE_BEAT_MS.
+// every QUEUE_BEAT_MS. In a custom session the same budget bounds fighter lists sent on rejected joins.
 const JOIN_PER_SEC: f64 = 0.5;
 const JOIN_BURST: f64 = 4.0;
 pub(crate) const QUEUE_BEAT_MS: f64 = 250.0;
@@ -63,6 +64,14 @@ pub(crate) const PROFILE_ANSWER_MS: f64 = 5000.0;
 /// longer than MAX_MESSAGE; the profile message the asker gets stays under a P2P message's MAX_JOINED.
 pub(crate) const PROFILE_MAX: usize = 32768;
 const TELL_MAX: usize = PROFILE_MAX + 1024;
+/// The most bytes of a message, by its type: what a long one's text begins with (a game's message names its type
+/// first) and its own cap; None: MAX_MESSAGE.
+const LONG: [(&str, &str, usize); 4] = [
+    ("profile.tell", r#"{"t":"profile.tell""#, TELL_MAX),
+    ("lobby.enter", r#"{"t":"lobby.enter""#, FIGHTERS_BYTES),
+    ("lobby.join", r#"{"t":"lobby.join""#, FIGHTERS_BYTES),
+    ("queue.join", r#"{"t":"queue.join""#, FIGHTERS_BYTES),
+];
 /// (the port's own) the most ids a lobby keeps as invited (lobby.invite): past it the oldest invite goes.
 pub(crate) const INVITED_MAX: usize = 256;
 
@@ -92,6 +101,8 @@ pub(crate) enum Due {
     Pm(PmId, PmDue),
     /// A measured path's wait for its reports (path.rs).
     PathWait(PmId),
+    /// The wait for a match's seats on another server, by its ticket (ways.rs).
+    OpenLate(String),
     /// (the port's own) The end of Winner Stays On's lobby stop (`HostTimes::rotation_ms`).
     RotationStop,
 }
@@ -169,13 +180,18 @@ pub(crate) struct Client {
     pub toastable: IndexSet<String>,
     /// waiting in a queue
     pub queued: Option<Queued>,
+    /// the draw of the join its latest queue.found answered
+    pub found_draw: Option<u32>,
     /// in a pre-match (a found queue match's or a lobby's start, to match.start), or a queue set's match, vote and
     /// rematch wait
     pub pm: Option<PmId>,
-    /// its hello's Epic product user id (path.rs)
+    /// its Epic product user id: its hello's, then its latest srv.list's (path.rs)
     pub epic: Option<String>,
     /// its round trip to the relay (ms): its hello's, then its latest queue.join's
     pub relay_rtt: Option<f64>,
+    /// the match servers its player allows, by id with its round trip to each (ms; path.rs `on_srv_list`); None: a
+    /// game that names none
+    pub servers: Option<Vec<(String, f64)>>,
     /// its hello's Direct connections setting
     pub direct: Option<bool>,
     /// (the port's own) its hello's `rematch`: its game takes a lobby match's rematch vote
@@ -210,9 +226,9 @@ pub(crate) struct Match {
     pub refereed: bool,
     /// each slot's team (the setup's, else slot % team count): a team chat's readers
     pub teams: Vec<u32>,
-    /// the human its path chose to referee it and that one's Epic id (path.rs), from its start
-    pub chosen: Option<crate::path::Chosen>,
-    /// from the go: the chosen human whose app referees it (with `refereed`); None the core's referee
+    /// the way its path took, from its start (ways.rs); None: this server's referee, unmeasured
+    pub way: Option<crate::ways::Way>,
+    /// from the go: the chosen human whose app referees it (with `refereed`); None a server's referee
     pub by: Option<ConnKey>,
     /// (the port's own) a lobby match's pm.begin and match.start as a spectator's (`watcher` none, set per
     /// spectator): what one who joins it under way is sent (`Core::watch_late`)
@@ -226,6 +242,8 @@ pub(crate) struct Match {
 /// whose result may still come and those that left before theirs, the results read.
 pub(crate) struct Played {
     pub facts: RecordFacts,
+    /// Suppress rewards and trackers for the entire modded set, even on beta picks.
+    pub modded: bool,
     /// the game of its queue set (a lobby's match: 1)
     pub game: u32,
     pub rules: ReportRules,
@@ -254,8 +272,9 @@ pub(crate) struct Queued {
 /// in (complete), else it is out PARTY_WAIT_MS after that first join. Until it is complete it is in no group and no
 /// bot fill, so a ticket whose members never come holds nobody up.
 pub(crate) struct Ticket {
-    /// its members' ids, in the list's order, joined by spaces
-    pub key: String,
+    /// Gameplay roster of the first join. Every other member must match it.
+    pub fighters: Vec<FighterRow>,
+    /// its members' ids, in the list's order
     pub members: Vec<String>,
     /// the members whose join is in, in the order they joined
     pub joined: Vec<ConnKey>,
@@ -264,9 +283,8 @@ pub(crate) struct Ticket {
     pub modes: Vec<QueueMode>,
     /// when its wait began (the clock's): its first join's time
     pub since: f64,
-    /// the largest of its members' round trips to the relay as their joins sent them (queue.join `rtt`, ms); None:
-    /// no join sent one
-    pub rtt: Option<f64>,
+    /// when its last member's join came in (the clock's): the wait for a way they can all play on (NO_WAY_AFTER_MS)
+    pub whole: f64,
     /// PARTY_WAIT_MS from its first join, until it is complete
     pub late: Option<TimerId>,
 }
@@ -329,6 +347,8 @@ pub(crate) struct PreMatch {
     pub picks: Vec<Option<PmPick>>,
     pub previews: Vec<Option<PmPick>>,
     pub perks: Vec<Option<Vec<String>>>,
+    /// each slot's latest pm.perkPreview: its perks when the time runs out before its pm.perks
+    pub perk_previews: Vec<Option<Vec<String>>>,
     pub loadouts: Vec<Option<SlotLoadout>>,
     /// every pending deadline: cleared at each phase's end
     pub timers: IndexSet<TimerId>,
@@ -358,6 +378,8 @@ pub(crate) struct PreMatch {
     pub quit: IndexSet<i32>,
     /// (the port's own) a desync was reported in its match: no agreed result, a rotation keeps both seats
     pub desync: bool,
+    /// The admitted gameplay roster for this set, including rematches.
+    pub fighters: Vec<FighterRow>,
 }
 
 /// The custom game lobby: the rules' state and its human members by id.
@@ -380,6 +402,8 @@ pub(crate) struct Lobby {
     /// (the port's own) Winner Stays On's stop: its timer (the lobby's `rules.stop` while it runs) and when it ends
     pub stop_timer: Option<TimerId>,
     pub stop_at: f64,
+    /// Frozen at creation, including for spectators and members joining a running match.
+    pub fighters: Vec<FighterRow>,
 }
 
 /// One session's rules.
@@ -394,6 +418,8 @@ pub struct Core {
     pub(crate) referee: Option<Box<dyn MatchReferee>>,
     /// HostOptions::paths
     pub(crate) paths: bool,
+    /// HostOptions::server
+    pub(crate) server: String,
     pub(crate) rand: Box<dyn HostRand>,
     log_out: Option<HostLog>,
     pub(crate) name_refused: Profanity,
@@ -405,7 +431,7 @@ pub struct Core {
     /// each queue's tickets in the order they joined (by QUEUE_MODES' order)
     pub(crate) waiting: [Vec<TicketId>; 4],
     /// every waiting ticket by its key
-    pub(crate) tickets: IndexMap<String, TicketId>,
+    pub(crate) tickets: IndexMap<Vec<String>, TicketId>,
     pub(crate) ticket_list: IndexMap<TicketId, Ticket>,
     pub(crate) ticket_ids: TicketId,
     pub(crate) timers: Timers<Due>,
@@ -521,6 +547,13 @@ pub(crate) fn asset_name(v: Option<&Value>) -> Option<String> {
 }
 const ASSET_NAME_MAX: usize = 96;
 
+/// A package costume is a local identifier, never a property looked up on a
+/// JavaScript object. The empty string selects the default costume.
+pub(crate) fn package_skin(v: Option<&Value>) -> Option<String> {
+    let s = v.map_or(Some(""), Value::as_str)?;
+    (s.len() <= 80 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).then(|| s.to_owned())
+}
+
 /// A MapData name as a member sends it (mapName): never a level name of the game's own (net, TrainingContainer).
 pub(crate) fn map_name(v: &Value) -> Option<String> {
     let s = asset_name(Some(v))?;
@@ -540,6 +573,7 @@ impl Core {
             times: o.times,
             referee: o.referee,
             paths: o.paths,
+            server: o.server,
             rand: o.rand,
             log_out: o.log,
             name_refused: Profanity::new(&BAD_WORDS),
@@ -631,9 +665,11 @@ impl Core {
             renamed_at: f64::NEG_INFINITY,
             toastable: IndexSet::new(),
             queued: None,
+            found_draw: None,
             pm: None,
             epic: None,
             relay_rtt: None,
+            servers: None,
             direct: None,
             rematch: false,
         };
@@ -657,8 +693,9 @@ impl Core {
         if !c.listed || !c.open {
             return;
         }
-        // (a profile.tell may be longer, to TELL_MAX: a game's message names its type first)
-        if too_big(data, MAX_MESSAGE) && (!data.starts_with(r#"{"t":"profile.tell""#) || too_big(data, TELL_MAX)) {
+        // Profile reports and joins with a fighter list have their own caps.
+        let cap = LONG.iter().find(|(_, start, _)| data.starts_with(start)).map_or(MAX_MESSAGE, |x| x.2);
+        if too_big(data, cap) {
             return self.drop_link(key, HostWhy::MessageTooBig);
         }
         if !c.text.take(1.0, self.now) {
@@ -670,7 +707,7 @@ impl Core {
             return;
         }
         // (the text's start is not its type: JSON keeps the last of two keys of one name)
-        if t != "profile.tell" && too_big(data, MAX_MESSAGE) {
+        if too_big(data, LONG.iter().find(|x| x.0 == t).map_or(MAX_MESSAGE, |x| x.2)) {
             return self.drop_link(key, HostWhy::MessageTooBig);
         }
         let t = t.to_string();
@@ -770,6 +807,7 @@ impl Core {
             Due::PartyLate(t) => self.party_late(t),
             Due::ProfileAnswer { asked, asker } => self.profile_timeout(&asked, &asker),
             Due::PathWait(pm) => self.path_wait(pm, id),
+            Due::OpenLate(ticket) => self.open_late(&ticket),
             Due::RotationStop => self.rotation_stop_over(),
             Due::Pm(pm, due) => {
                 let alive = self.pms.get_mut(&pm).is_some_and(|p| {
@@ -810,7 +848,7 @@ impl Core {
             .retain(|_, m| !m.peers.is_empty() || m.played.is_some_and(|p| played.get(&p).is_some_and(|p| !p.done)));
         self.played.retain(|_, p| !p.done);
         let tickets = &self.tickets;
-        self.ticket_list.retain(|id, t| tickets.get(&t.key) == Some(id));
+        self.ticket_list.retain(|id, t| tickets.get(&t.members) == Some(id));
         if !self.ended {
             let t = self.listing();
             if t != self.listed {
@@ -1080,13 +1118,18 @@ impl Core {
             "path.report" => self.on_path_report(k, m),
             "ref.news" => self.on_ref_news(k, m),
             "ref.lost" => self.on_ref_lost(k),
+            "srv.list" => self.on_srv_list(k, m),
+            "srv.ready" => self.on_srv_ready(k, m),
+            "srv.failed" => self.on_srv_failed(k, m),
+            "srv.lost" => self.on_srv_lost(k, m),
+            "srv.news" => self.on_srv_news(k, m),
             _ => {}
         }
     }
 }
 
 /// The message types the core answers (the handlers).
-const HANDLERS: [&str; 43] = [
+const HANDLERS: [&str; 48] = [
     "hello",
     "ping",
     "profile.icon",
@@ -1130,4 +1173,9 @@ const HANDLERS: [&str; 43] = [
     "path.report",
     "ref.news",
     "ref.lost",
+    "srv.list",
+    "srv.ready",
+    "srv.failed",
+    "srv.lost",
+    "srv.news",
 ];

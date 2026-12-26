@@ -10,6 +10,7 @@ pub mod char_hooks;
 pub mod entries;
 pub mod notifies;
 pub mod props;
+pub(crate) mod rage;
 pub mod signals;
 pub mod spawner_notifies;
 
@@ -44,11 +45,18 @@ pub struct BindError {
 pub struct Table<V> {
     family: &'static str,
     map: IndexMap<&'static str, V>,
+    #[cfg(test)]
+    pub(crate) sources: Vec<crate::inventory::Entry>,
 }
 
 impl<V> Table<V> {
     pub fn new(family: &'static str) -> Self {
-        Table { family, map: IndexMap::new() }
+        Table {
+            family,
+            map: IndexMap::new(),
+            #[cfg(test)]
+            sources: Vec::new(),
+        }
     }
 
     pub fn family(&self) -> &'static str {
@@ -56,29 +64,30 @@ impl<V> Table<V> {
     }
 
     /// Enters `v` as `name`'s entry; a name already in the table is an error.
+    #[cfg_attr(test, track_caller)]
     pub fn enter(&mut self, name: &'static str, v: V) -> Result<(), RegistryError> {
         if self.map.contains_key(name) {
             return Err(RegistryError { family: self.family, name });
         }
+        #[cfg(test)]
+        self.sources.push((self.family, name, std::panic::Location::caller().file()));
         self.map.insert(name, v);
         Ok(())
     }
 
     pub fn get(&self, name: &str) -> Option<&V> {
+        #[cfg(feature = "custom-fighters")]
+        let name = if self.family == "actor" { crate::actors::classes::registered_role(name) } else { name };
         self.map.get(name)
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.map.contains_key(name)
+        self.get(name).is_some()
     }
 
     /// `name`'s entry at bind: an unknown name is an error naming `asset`.
     pub fn resolve(&self, name: &str, asset: &str) -> Result<&V, BindError> {
-        self.map.get(name).ok_or_else(|| BindError {
-            family: self.family,
-            name: name.to_owned(),
-            asset: asset.to_owned(),
-        })
+        self.get(name).ok_or_else(|| BindError { family: self.family, name: name.to_owned(), asset: asset.to_owned() })
     }
 
     pub fn len(&self) -> usize {
@@ -153,6 +162,16 @@ impl Registry {
         crate::fighter::anim::branches::register(&mut r)?; // AnimNotify_BlockSameAttackBranch
         crate::combat::register(&mut r)?; // the buffs and the other shared modules
         crate::chars::register(&mut r)?;
+        rage::bind(&mut r);
+        #[cfg(feature = "custom-fighters")]
+        {
+            crate::package::full::actions::register(&mut r)?;
+            crate::package::full::status::register(&mut r)?;
+            crate::package::full::entities::register(&mut r)?;
+            crate::package::full::equipment::register(&mut r)?;
+            crate::package::full::capture::register(&mut r)?;
+            crate::package::full::travel::register(&mut r)?;
+        }
         crate::world::stage::register(&mut r)?;
         crate::world::catch_up::register(&mut r)?; // Buff_CatchUpSpeedBuff
         Ok(r)

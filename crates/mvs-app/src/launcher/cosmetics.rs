@@ -1,7 +1,7 @@
 //! (the fork's own) The launcher's cosmetic files: the `.mvsskins` files of the mods folder and of the folders in it
-//! (skins, taunts, ring-outs and announcers, `mvs_store::cosmetics`), and which are off (`<data>/cosmetics.json`).
+//! (skins, taunts, ring-outs and announcers, `mvs_store::community`), and which are off (`<data>/cosmetics.json`).
 //! Nothing is built from them: the launcher names the ones on to the store when it starts Classic + ([`Files::on`],
-//! `mvs_store::cosmetics::set_listed`), and none for Classic.
+//! `mvs_store::community::set_listed`), and none for Classic.
 //!
 //! Every file is the player's, read as untrusted and on a thread of its own (its list can be tens of MB): one that
 //! does not read is marked on the page and never loaded.
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::SystemTime;
 
-use mvs_store::cosmetics::{Cosmetics, Counts, EXT};
+use mvs_store::community::{Cosmetics, Counts, EXT};
 
 /// The list's file beside the mods folder.
 const LIST: &str = "cosmetics.json";

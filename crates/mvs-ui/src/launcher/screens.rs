@@ -755,6 +755,13 @@ fn online_switches(
     y += 16.0;
     c.hline(x, y, wd, LINE);
     y += 17.0;
+    if o.relay_on && !o.servers.is_empty() {
+        let (on_box, ny) = servers(c, o, st, x, wd, y, out);
+        inside |= on_box;
+        y = ny + 16.0;
+        c.hline(x, y, wd, LINE);
+        y += 17.0;
+    }
     // (the fork's own) Steam peer-to-peer's switch in Epic's place, greyed out without the Steam package
     let (hit, ny) = switch_if(c, x, y, wd, w::STEAM_LABEL, w::STEAM_DESC, o.steam, o.steam_installed);
     if hit {
@@ -820,6 +827,102 @@ fn online_switches(
         st.focus = Focus::None;
     }
     y
+}
+
+/// The match servers in the look of the saved relays' box: a line each with the ping, which a click switches, a cross
+/// on the player's own, and the box that adds one under them. Whether the pointer is on that box, and the y after.
+fn servers(
+    c: &mut Canvas,
+    o: &super::OnlineSettingsView,
+    st: &mut PageState,
+    x: f32,
+    wd: f32,
+    y: f32,
+    out: &mut Vec<Action>,
+) -> (bool, f32) {
+    use super::{Focus, Ping};
+    const LINE_H: f32 = 38.0;
+    const ROW_H: f32 = 34.0;
+    let mut y = y;
+    c.text(Face::Bold, 15.0, x, y, 20.0, w::MATCH_SERVERS, WHITE);
+    y += 24.0;
+    y += c.para(Face::Body, 13.5, 13.5 * 1.45, x, y, wd, w::MATCH_SERVERS_HELP, DIM) + 8.0;
+    let h = o.servers.len() as f32 * ROW_H;
+    c.framed([x, y, wd, h], Fill::Solid(rgba(255, 255, 255, 0.3)), 1.0, LINE, RADIUS);
+    for (k, s) in o.servers.iter().enumerate() {
+        let ry = y + k as f32 * ROW_H;
+        let row = [x + 1.0, ry, wd - 2.0, ROW_H];
+        let cross = [x + wd - 34.0, ry, 33.0, ROW_H];
+        let on_cross = s.added && c.hover(cross);
+        if k > 0 {
+            c.hline(x + 1.0, ry, wd - 2.0, LINE);
+        }
+        if c.hover(row) && !on_cross {
+            c.solid([row[0], ry + 1.0, row[2], ROW_H - 2.0], rgba(0, 0, 0, 0.06), 5.0);
+        }
+        let dot = [x + 18.0, ry + ROW_H * 0.5];
+        c.ring(dot, 5.5, 1.5, if s.on { GOOD } else { FAINT }, None);
+        if s.on {
+            c.dot(dot, 2.8, GOOD);
+        }
+        let (word, col) = match s.ping {
+            Ping::Checking => (w::CHECKING_PING.to_owned(), DIM),
+            Ping::Ms(ms) => (w::ping(ms), GOOD),
+            Ping::NoAnswer => (w::PING_NO_ANSWER.to_owned(), WARN),
+            Ping::OtherVersion => (w::PING_OTHER_VERSION.to_owned(), WARN),
+        };
+        let ww = c.width(Face::Medium, 13.0, 0.0, &word);
+        c.text(Face::Medium, 13.0, cross[0] - 8.0 - ww, ry, ROW_H, &word, if s.on { col } else { FAINT });
+        let nx = x + 34.0;
+        let room = cross[0] - 16.0 - ww - nx;
+        let name = if s.name.is_empty() { &s.address } else { &s.name };
+        c.text_cut(Face::Medium, 14.0, nx, ry, ROW_H, name, if s.on { WHITE } else { DIM }, room);
+        if s.added {
+            let (cx, cy, d) = (cross[0] + 14.0, ry + ROW_H * 0.5, 4.0);
+            let col = if on_cross { WHITE } else { FAINT };
+            c.seg([cx - d, cy - d], [cx + d, cy + d], 1.6, col);
+            c.seg([cx - d, cy + d], [cx + d, cy - d], 1.6, col);
+        }
+        if on_cross {
+            if c.clicked(cross) {
+                out.push(Action::RemoveServer(s.address.clone()));
+            }
+        } else if c.clicked(row) {
+            out.push(Action::ToggleServer(s.address.clone()));
+        }
+    }
+    y += h + 8.0;
+    if o.servers_full {
+        y += c.para(Face::Body, 13.5, 13.5 * 1.45, x, y, wd, w::SERVERS_FULL, DIM);
+        return (false, y);
+    }
+    // (an address the app took leaves the box)
+    if st.servers_added != o.added {
+        st.servers_added = o.added;
+        st.server_box.clear();
+    }
+    c.framed([x, y, wd, LINE_H], Fill::Solid(rgba(255, 255, 255, 0.3)), 1.0, LINE, RADIUS);
+    let bw = c.width(Face::Semi, 14.0, 0.0, w::ADD_SERVER_SHORT) + 28.0;
+    let fb = [x, y, wd - bw, LINE_H];
+    let text = st.server_box.clone();
+    let focused = st.focus == Focus::Server;
+    if field_text(c, fb, &text, w::SERVER_PLACEHOLDER, focused, false, &mut st.editor, Focus::Server) {
+        st.focus = Focus::Server;
+    }
+    let ab = [x + fb[2], y, bw, LINE_H];
+    let free = !text.trim().is_empty();
+    let col = match (free, c.hover(ab)) {
+        (true, true) => WHITE,
+        (true, false) => ORANGE,
+        (false, _) => FAINT,
+    };
+    c.text(Face::Semi, 14.0, ab[0] + 14.0, y, LINE_H, w::ADD_SERVER_SHORT, col);
+    if free && c.clicked(ab) {
+        out.push(Action::AddServer(text));
+    }
+    let inside = c.hover(fb) || c.hover(ab);
+    let y = note_line(c, &o.add_note, x, y + LINE_H, wd);
+    (inside, y)
 }
 
 /// (the fork's own) The relay's box (the address, the name to save it under, Save) and, close under it, the box of

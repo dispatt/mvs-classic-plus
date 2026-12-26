@@ -8,9 +8,10 @@
 //!
 //! The measure: the first ping goes one PATH_PING_MS after path.peers, so that the step which took it has ended and
 //! the service's relay check and accept sets count the path (`open_as`, `epic_peers`) before a link opens; a queue's
-//! path (never direct) forces Epic's relays at once besides. Then PATH_PINGS pings PATH_PING_MS apart to each peer,
-//! the report one PATH_PING_MS after the last: each peer's smallest round trip (None: no pong came) and whether its
-//! link is relayed.
+//! path (never direct) forces Epic's relays at once besides. Then a ping to each peer every PATH_PING_MS until each
+//! has answered PATH_PONGS of those sent after its first answer (Epic takes seconds to set a link up, and the pings
+//! sent meanwhile wait for it), or until PATH_REPORT_AHEAD_MS and the round trip to the relay before the core's wait
+//! ends. The report: each peer's smallest round trip (None: no pong came) and whether its link is relayed.
 //!
 //! While the page's match goes through a player's app (its route's referee one of the path's Epic ids, this player's
 //! own among them) the relay client is kept "in a match" by a beat of empty channel-1 sends every MATCH_BEAT_MS
@@ -25,7 +26,7 @@ use mvs_protocol::match_wire::{
     MAX_SLOTS, MSG_PATH_PING, MSG_PATH_PONG, RESUME_MS, packet_fits, path_ping, read_path_ping,
 };
 use mvs_protocol::messages::{ClientMessage, PathLink, PathPeer, RefNewsWire, ServerMessage};
-use mvs_protocol::path::{PATH_PING_MS, PATH_PINGS, PATH_WAIT_MS};
+use mvs_protocol::path::{PATH_PING_MS, PATH_PONGS, PATH_REPORT_AHEAD_MS, PATH_WAIT_UNSAID_MS};
 use mvs_protocol::referee::SlotNews;
 
 use crate::backend::{BackendKind, Channel, RelayMode};
@@ -60,6 +61,10 @@ struct Peer {
     epic: String,
     /// The smallest round trip a pong gave (ms).
     rtt: Option<f64>,
+    /// The first pong's time.
+    answered: Option<f64>,
+    /// The pongs to pings sent after the first one came.
+    pongs: u32,
     /// Epic's word on the link (None: none, or it went down).
     relayed: Option<bool>,
 }
@@ -85,6 +90,8 @@ pub struct PathSide {
     direct: bool,
     /// From path.peers to the report.
     measuring: bool,
+    /// How long the core waits for the reports (ms).
+    wait: f64,
     /// The links are kept for a match a player's app referees (pm.path named a player).
     keep: bool,
     /// A forced path whose Epic relays cannot be forced: no pings, no pongs, no links offered, no referee here.
@@ -106,6 +113,7 @@ impl PathSide {
             peers: Vec::new(),
             direct: false,
             measuring: false,
+            wait: PATH_WAIT_UNSAID_MS,
             keep: false,
             no_force: false,
             refereed: None,
@@ -121,21 +129,29 @@ impl PathSide {
         self.core = core.to_string();
     }
 
-    /// The core's path.peers: the humans to link to and ping (`direct`: the links may be direct).
-    pub fn peers_told(&mut self, svc: &mut NetService, base: &SessionBase, peers: &[PathPeer], direct: bool, now: f64) {
+    /// The core's path.peers: the humans to link to and ping (`direct`: the links may be direct; `wait`: how long the
+    /// core waits for the reports, ms).
+    pub fn peers_told(
+        &mut self,
+        svc: &mut NetService,
+        base: &SessionBase,
+        (peers, direct, wait): (&[PathPeer], bool, Option<u32>),
+        now: f64,
+    ) {
         // (a set's next game measures again: what the last one had is let go first)
         self.timers.cancel_where(|d| matches!(d, PathDue::Ping(_) | PathDue::Report | PathDue::Unchosen));
         let old: Vec<String> = self.peers.drain(..).map(|p| p.epic).collect();
         self.peers = peers
             .iter()
             .filter(|p| p.epic != self.me_epic && !p.epic.is_empty())
-            .map(|p| Peer { slot: p.slot, epic: p.epic.clone(), rtt: None, relayed: None })
+            .map(|p| Peer { slot: p.slot, epic: p.epic.clone(), rtt: None, answered: None, pongs: 0, relayed: None })
             .collect();
         let gone: Vec<String> = old.into_iter().filter(|o| !self.peers.iter().any(|p| p.epic == *o)).collect();
         self.close_links(svc, &gone);
         self.direct = direct;
         svc.log(&format!("path: measuring {} peers{}", self.peers.len(), if direct { ", direct" } else { "" }));
         self.measuring = true;
+        self.wait = wait.map_or(PATH_WAIT_UNSAID_MS, f64::from);
         self.keep = false;
         // (the service's relay control told before the first ping: a stranger's link is relayed from its first
         // packet; a forced path that cannot have Force pings no one, its report all None, and the relay referees)
@@ -146,14 +162,14 @@ impl PathSide {
             svc.log("path: Epic's relays cannot be forced: no pings");
         }
         self.no_force = no_force;
-        for n in 0..PATH_PINGS {
-            if no_force {
-                break;
-            }
-            let k = u8::try_from(n).expect("PATH_PINGS fits a byte");
-            self.timers.after(now, f64::from(n + 1) * PATH_PING_MS, PathDue::Ping(k));
+        if !no_force {
+            self.timers.after(now, PATH_PING_MS, PathDue::Ping(0));
         }
-        self.timers.after(now, f64::from(PATH_PINGS + 1) * PATH_PING_MS, PathDue::Report);
+        // (the core's wait began when it sent path.peers, and the report has the way back to go: a round trip together.
+        // With no pings there is nothing to wait for)
+        let relay = base.eos(svc).and_then(|b| lock(&b).rtt()).filter(|r| r.is_finite() && *r >= 0.0).unwrap_or(0.0);
+        let last = (self.wait - PATH_REPORT_AHEAD_MS - relay).max(PATH_PING_MS);
+        self.timers.after(now, if no_force { PATH_PING_MS } else { last }, PathDue::Report);
         self.beat_on(now);
     }
 
@@ -164,13 +180,13 @@ impl PathSide {
         }
     }
 
-    /// The core's pm.path: `referee` the chosen slot (-1 the relay). The measure is over either way; with the relay
-    /// the links go.
-    pub fn chose(&mut self, svc: &mut NetService, referee: i32, now: f64) {
-        let _ = now;
+    /// The core's pm.path: `referee` the chosen slot (-1 a server: the core's own, or `another`). The measure is over
+    /// either way. With the core's own server the links go; with another they stay until the match is on it (`beat`),
+    /// since a player's app may be next should it fail.
+    pub fn chose(&mut self, svc: &mut NetService, referee: i32, another: bool) {
         self.timers.cancel_where(|d| matches!(d, PathDue::Ping(_) | PathDue::Report | PathDue::Unchosen));
         self.measuring = false;
-        self.keep = referee >= 0;
+        self.keep = referee >= 0 || another;
         if !self.keep && self.refereed.is_none() {
             self.let_go(svc);
         }
@@ -201,8 +217,15 @@ impl PathSide {
                 let ms = f64::from(clock_ms(now).wrapping_sub(stamp));
                 let p = &mut self.peers[i];
                 p.rtt = Some(p.rtt.map_or(ms, |r| r.min(ms)));
+                if now - ms >= *p.answered.get_or_insert(now) {
+                    p.pongs += 1;
+                }
                 if let Some(r) = lock(&self.epic).relayed(from) {
                     p.relayed = Some(r);
+                }
+                if self.peers.iter().all(|p| p.pongs >= PATH_PONGS) {
+                    self.timers.cancel_where(|d| matches!(d, PathDue::Ping(_) | PathDue::Report));
+                    self.timers.after(now, 0.0, PathDue::Report);
                 }
             }
             return true;
@@ -432,6 +455,8 @@ impl PathSide {
                     for p in &self.peers {
                         e.send(&p.epic, Channel::Match, &ping);
                     }
+                    drop(e);
+                    self.timers.after(now, PATH_PING_MS, PathDue::Ping(n.wrapping_add(1)));
                 }
                 PathDue::Report => self.report(svc, base, at),
                 PathDue::Unchosen => {
@@ -448,8 +473,13 @@ impl PathSide {
     }
 
     /// The measure's report: the round trip to the relay and each peer's.
-    fn report(&mut self, svc: &NetService, base: &SessionBase, now: f64) {
+    fn report(&mut self, svc: &mut NetService, base: &SessionBase, now: f64) {
         self.measuring = false;
+        self.timers.cancel_where(|d| matches!(d, PathDue::Ping(_)));
+        for p in &self.peers {
+            let rtt = p.rtt.and_then(whole_ms).map_or("no answer".to_string(), |ms| format!("{ms} ms"));
+            svc.log(&format!("path: slot {}: {rtt}", p.slot));
+        }
         let relay = base.eos(svc).and_then(|b| lock(&b).rtt()).and_then(whole_ms);
         let e = lock(&self.epic);
         let peers = self
@@ -463,9 +493,9 @@ impl PathSide {
             .collect();
         drop(e);
         self.said.push(ClientMessage::PathReport { relay, peers }.text());
-        // (the links stay until pm.path says who referees, or PATH_WAIT_MS without it)
+        // (the links stay until pm.path says who referees, or the core's wait without it)
         self.keep = true;
-        self.timers.after(now, PATH_WAIT_MS, PathDue::Unchosen);
+        self.timers.after(now, self.wait, PathDue::Unchosen);
     }
 
     /// The beat: while the page's match goes through a player's app, the relay client kept in a match and (another
@@ -551,11 +581,10 @@ impl PathSide {
 }
 
 /// A core text that may be the match's path's (path.peers, ref.*, pm.path; pm.begin, pm.end and queue.state, which
-/// end a path's measure), by its text alone.
+/// end a path's measure; srv.* and a match.go's secret, of a match on another server), by its text alone.
 pub fn is_path_text(text: &str) -> bool {
-    ["\"path.", "\"ref.", "\"pm.path\"", "\"pm.begin\"", "\"pm.end\"", "\"queue.state\""]
-        .iter()
-        .any(|t| text.contains(t))
+    let of = ["\"path.", "\"ref.", "\"srv.", "\"secret\"", "\"pm.path\"", "\"pm.begin\"", "\"pm.end\""];
+    of.iter().chain(&["\"queue.state\""]).any(|t| text.contains(t))
 }
 
 /// A core text of the match's path told to a session's path, made at the core's path.peers (`core` the core's id on
@@ -570,8 +599,11 @@ pub fn told(
     now: f64,
 ) -> bool {
     let Ok(m) = serde_json::from_str::<ServerMessage>(text) else { return false };
+    if svc.servers_told(base, &m) {
+        return true;
+    }
     match &m {
-        ServerMessage::PathPeers { peers, direct } => {
+        ServerMessage::PathPeers { peers, direct, wait } => {
             if path.is_none() {
                 let Some(epic) = svc.eos_of(BackendKind::Epic) else {
                     svc.log("path: the core measures, but Epic is not signed in");
@@ -583,7 +615,7 @@ pub fn told(
                 *path = Some(Box::new(p));
             }
             if let Some(p) = path.as_mut() {
-                p.peers_told(svc, base, peers, *direct, now);
+                p.peers_told(svc, base, (peers, *direct, *wait), now);
             }
             true
         }
@@ -596,9 +628,9 @@ pub fn told(
             }
             true
         }
-        ServerMessage::PmPath { referee, .. } => {
+        ServerMessage::PmPath { referee, server, .. } => {
             if let Some(p) = path.as_mut() {
-                p.chose(svc, *referee, now);
+                p.chose(svc, *referee, server.is_some());
             }
             false
         }
@@ -612,9 +644,11 @@ pub fn told(
     }
 }
 
-/// The path's texts for the core, on the session's link to it (`g`): false when a send failed (the session ends).
-pub fn said(path: &mut Option<Box<PathSide>>, svc: &NetService, base: &SessionBase, g: Option<&Guesting>) -> bool {
-    let Some(said) = path.as_deref_mut().map(PathSide::take_said) else { return true };
+/// The path's texts for the core and the match servers' (match_servers.rs), on the session's link to it (`g`): false
+/// when a send failed (the session ends).
+pub fn said(path: &mut Option<Box<PathSide>>, svc: &mut NetService, base: &SessionBase, g: Option<&Guesting>) -> bool {
+    let mut said = path.as_deref_mut().map(PathSide::take_said).unwrap_or_default();
+    said.extend(svc.servers_take_said(base.page));
     for t in said {
         if base.closed {
             return true;
@@ -627,15 +661,15 @@ pub fn said(path: &mut Option<Box<PathSide>>, svc: &NetService, base: &SessionBa
 }
 
 /// The page's hello as the core takes it: with this player's Epic id while Epic is signed in, its round trip to the
-/// relay and its Direct setting (a match's path, `mvs_protocol::path`); a key the page wrote stays.
-pub fn hello_text(svc: &NetService, base: &SessionBase, text: &str) -> String {
+/// relay, its Direct setting and the servers it may play on (a match's path, `mvs_protocol::path`); a key the page
+/// wrote stays.
+pub fn hello_text(svc: &mut NetService, base: &SessionBase, text: &str) -> String {
     let m: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     if m.get("t").and_then(Value::as_str) != Some("hello") {
         return text.to_string();
     }
     let mut keys: Vec<(&str, String)> = Vec::new();
-    let epic = svc.eos_of(BackendKind::Epic).map(|e| lock(&e).me().to_string()).filter(|id| !id.is_empty());
-    if let Some(id) = epic
+    if let Some(id) = svc.epic_me()
         && m.get("epic").is_none()
     {
         keys.push(("epic", serde_json::to_string(&id).expect("a string")));
@@ -648,6 +682,11 @@ pub fn hello_text(svc: &NetService, base: &SessionBase, text: &str) -> String {
     }
     if m.get("direct").is_none() {
         keys.push(("direct", svc.config().allow_direct.to_string()));
+    }
+    if m.get("servers").is_none()
+        && let Some(servers) = svc.servers_for(base)
+    {
+        keys.push(("servers", serde_json::to_string(&servers).expect("a list of servers")));
     }
     with_keys(text, &keys)
 }
@@ -727,7 +766,7 @@ mod tests {
     use indexmap::IndexSet;
     use serde_json::Value;
 
-    use mvs_protocol::match_wire::{RESUME_MS, TICK_MS};
+    use mvs_protocol::match_wire::{MSG_PATH_PONG, RESUME_MS, TICK_MS, path_ping};
     use mvs_protocol::messages::{PathPeer, ServerMessage};
     use mvs_protocol::referee::GONE_TICKS;
 
@@ -794,14 +833,14 @@ mod tests {
         let mut a = side(&net, "ea", "eb");
         let mut b = side(&net, "eb", "ea");
         let told = peers(&[(0, "ea"), (1, "eb")]);
-        a.path.peers_told(&mut a.svc, &a.base, &told, false, 0.0);
-        b.path.peers_told(&mut b.svc, &b.base, &told, false, 0.0);
+        a.path.peers_told(&mut a.svc, &a.base, (&told, false, Some(10000)), 0.0);
+        b.path.peers_told(&mut b.svc, &b.base, (&told, false, Some(10000)), 0.0);
         assert_eq!(a.path.open_as(), Some(false), "a queue's path wants its links, never direct");
         assert_eq!(a.path.epic_peers(), vec!["eb".to_string()], "the own id is no peer");
         assert_eq!(a.svc.epic_relay_mode(), Some(RelayMode::Force), "forced before the first ping");
-        run(&net, &mut [&mut a, &mut b], 0.0, 2300.0);
+        run(&net, &mut [&mut a, &mut b], 0.0, 1100.0);
         for s in [&a, &b] {
-            assert_eq!(s.said.len(), 1, "one report: {:?}", s.said);
+            assert_eq!(s.said.len(), 1, "one report, as soon as the answers are in: {:?}", s.said);
             let r = &s.said[0];
             assert_eq!(r["t"], "path.report");
             assert!(r.get("relay").is_none(), "no relay round trip known: {r}");
@@ -812,7 +851,7 @@ mod tests {
         assert_eq!(a.said[0]["peers"][0]["slot"], 1);
         assert_eq!(b.said[0]["peers"][0]["slot"], 0);
         // (the relay chosen: the links go, the path wants none)
-        a.path.chose(&mut a.svc, -1, 2400.0);
+        a.path.chose(&mut a.svc, -1, false);
         assert_eq!(a.path.open_as(), None);
         assert!(a.path.epic_peers().is_empty());
     }
@@ -822,12 +861,52 @@ mod tests {
         let net = MemoryNet::new(MemoryNetOptions { delay_ms: 5.0, ..Default::default() }, 0.0);
         let mut a = side(&net, "ea", "eb");
         let mut b = side(&net, "eb", "ea");
-        a.path.peers_told(&mut a.svc, &a.base, &peers(&[(0, "ea"), (1, "eb")]), true, 0.0);
+        a.path.peers_told(&mut a.svc, &a.base, (&peers(&[(0, "ea"), (1, "eb")]), true, Some(10000)), 0.0);
         assert_eq!(a.path.open_as(), Some(true), "a direct custom path");
         // (b was told nothing: its path answers no ping)
-        run(&net, &mut [&mut a, &mut b], 0.0, 2300.0);
-        assert_eq!(a.said.len(), 1);
+        run(&net, &mut [&mut a, &mut b], 0.0, 9749.0);
+        assert!(a.said.is_empty(), "still asking: {:?}", a.said);
+        run(&net, &mut [&mut a, &mut b], 9750.0, 9750.0);
+        assert_eq!(a.said.len(), 1, "in time for the core's wait");
         assert!(a.said[0]["peers"][0].get("rtt").is_none(), "no pong, no round trip: {}", a.said[0]);
+        run(&net, &mut [&mut a, &mut b], 9751.0, 12000.0);
+        assert_eq!(a.said.len(), 1, "one report");
+    }
+
+    #[test]
+    fn a_core_that_does_not_say_its_wait_has_the_report_in_five_seconds() {
+        let net = MemoryNet::new(MemoryNetOptions { delay_ms: 5.0, ..Default::default() }, 0.0);
+        let mut a = side(&net, "ea", "eb");
+        a.path.peers_told(&mut a.svc, &a.base, (&peers(&[(0, "ea"), (1, "eb")]), false, None), 0.0);
+        run(&net, &mut [&mut a], 0.0, 4749.0);
+        assert!(a.said.is_empty(), "still asking: {:?}", a.said);
+        run(&net, &mut [&mut a], 4750.0, 4750.0);
+        assert_eq!(a.said.len(), 1, "in time for the core's wait");
+    }
+
+    /// Epic takes seconds to set a link up: a peer whose first answer comes late is measured all the same, and the
+    /// pings that waited for the link do not make it look slow.
+    #[test]
+    fn a_link_that_takes_seconds_to_stand_is_measured() {
+        let net = MemoryNet::new(MemoryNetOptions { delay_ms: 30.0, ..Default::default() }, 0.0);
+        let mut a = side(&net, "ea", "eb");
+        let mut b = side(&net, "eb", "ea");
+        let told = peers(&[(0, "ea"), (1, "eb")]);
+        a.path.peers_told(&mut a.svc, &a.base, (&told, false, Some(10000)), 0.0);
+        // (b answers from 4.6 s on, first the pings that waited for the link, all at once)
+        run(&net, &mut [&mut a, &mut b], 0.0, 4600.0);
+        b.path.peers_told(&mut b.svc, &b.base, (&told, false, Some(10000)), 4600.0);
+        for n in 0..18u8 {
+            let waited = path_ping(MSG_PATH_PONG, n, (u32::from(n) + 1) * 250);
+            a.path.packet(&mut a.svc, &a.base, "eb", &waited, 4660.0);
+        }
+        run(&net, &mut [&mut a, &mut b], 4660.0, 4749.0);
+        assert!(a.said.is_empty(), "answers to pings that waited are not enough: {:?}", a.said);
+        run(&net, &mut [&mut a, &mut b], 4750.0, 6500.0);
+        for s in [&a, &b] {
+            assert_eq!(s.said.len(), 1, "one report: {:?}", s.said);
+            assert_eq!(s.said[0]["peers"][0]["rtt"], 60, "30 ms each way: {}", s.said[0]);
+        }
     }
 
     #[test]
@@ -836,8 +915,8 @@ mod tests {
         let mut a = side(&net, "ea", "eb");
         let mut b = side(&net, "eb", "ea");
         let told = peers(&[(0, "ea"), (1, "eb")]);
-        a.path.peers_told(&mut a.svc, &a.base, &told, false, 0.0);
-        a.path.chose(&mut a.svc, 0, 10.0);
+        a.path.peers_told(&mut a.svc, &a.base, (&told, false, None), 0.0);
+        a.path.chose(&mut a.svc, 0, false);
         let go = ServerMessage::RefGo {
             r#match: 4,
             in_ms: 250,
@@ -872,8 +951,8 @@ mod tests {
         let mut a = side(&net, "ea", "eb");
         let mut b = side(&net, "eb", "ea");
         let told = peers(&[(0, "ea"), (1, "eb")]);
-        b.path.peers_told(&mut b.svc, &b.base, &told, false, 0.0);
-        b.path.chose(&mut b.svc, 0, 10.0);
+        b.path.peers_told(&mut b.svc, &b.base, (&told, false, None), 0.0);
+        b.path.chose(&mut b.svc, 0, false);
         b.base.match_route = Some(MatchRoute {
             peers: vec!["ra".into(), "rb".into()],
             slot: 1,

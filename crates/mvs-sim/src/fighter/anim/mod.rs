@@ -19,6 +19,7 @@ pub mod box_pose;
 pub mod branches;
 pub mod grouped;
 pub mod machines;
+pub(crate) mod masked;
 pub mod montages;
 pub mod notify_sink;
 pub mod overrides;
@@ -191,6 +192,15 @@ pub struct DispatchOwed {
     pub gone: bool,
 }
 
+/// The timed section a custom fighter's montage is in, and the montage age it ends at.
+#[cfg(feature = "custom-fighters")]
+#[derive(State, Debug)]
+pub struct TimedLoop {
+    pub uid: u32,
+    pub section: u32,
+    pub end: f64,
+}
+
 /// The montage slots and their bookkeeping.
 /// A tick before which a move is not ready again; 0 (never set) adds nothing to the state hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -237,6 +247,8 @@ pub struct Montages {
     pub play_seq: u32,
     /// Bumped when `grouped` is made anew (an identity test of the grouped instances).
     pub grouped_gen: u32,
+    #[cfg(feature = "custom-fighters")]
+    pub timed_loop: Option<TimedLoop>,
     /// The instances a player runs, by number, and those of them a handler dropped from their place: empty
     /// between two calls, so off the state.
     #[state(skip)]
@@ -627,19 +639,19 @@ pub use overrides::{
 // ---- anim
 
 pub use machines::{
-    AIR_STATES, GsOpt, HitMachine, a2g_pose, air_machine, anim_bounce_type, anim_bouncing, bounce_anim,
+    AIR_STATES, GsOpt, HitMachine, a2g_pose, air_machine, anim_bounce_type, anim_bouncing, anim_falling, bounce_anim,
     crouch_run_play_rate, enter_bounce, enter_hit_stunned, ground_machine, hit_machine, hit_pose, hover_machine,
     run_play_rate, set_gs, sm_advance, sm_transition, wobble_pose,
 };
 pub use sequences::{seq_base, seq_fade_start, seq_fire, seq_frame_start, seq_notify_tick, seq_reset, seq_states_tick};
 pub use slot_mix::{
-    blend_slots, fade_weight, foreign_graph_new, foreign_graph_poses, foreign_graph_step, graph_player_time_from_end,
-    graph_relevant_anim_time_remaining, graph_slots, mix_slots, set_sub_mesh, slot_graph_tick, slot_source_share,
-    submesh_notify,
+    blend_slots, fade_weight, foreign_graph_new, foreign_graph_poses, foreign_graph_step, foreign_slot_notifies_pass,
+    graph_player_time_from_end, graph_relevant_anim_time_remaining, graph_slots, mix_slots, set_sub_mesh,
+    slot_graph_tick, slot_source_share, submesh_notify,
 };
 pub use update::{
     FALL_RATE, FollowedMove, anim_direction, anim_direction_tick, anim_fast_falling, anim_len_of, anim_set_switched,
-    f_interp_to, fall_lean_tick, followed_move, idle_anim, layer_frozen, loco_clip, set_being_carried,
+    enter_ground, f_interp_to, fall_lean_tick, followed_move, idle_anim, layer_frozen, loco_clip, set_being_carried,
     set_hit_react_info, set_loco, source_held, state_name, update_pose,
 };
 

@@ -3,7 +3,6 @@
 
 use crate::Real;
 use crate::State;
-use crate::chars::CharState;
 use crate::chars::jason::undying::is_rage_armor;
 use crate::combat::buffs::{buff_of, buff_signal, end_buff};
 use crate::combat::hit::timer_ticks;
@@ -13,17 +12,16 @@ use crate::consts::{
 };
 use crate::events::{Event, UiStateOp, UiStateParams};
 use crate::fighter::FighterId;
-use crate::fighter::anim::{active_instance, cond, start_montage};
+use crate::fighter::anim::{active_instance, start_montage};
 use crate::fighter::common::timer_frames;
 use crate::fighter::control::{base_num, data_name, emit, pawn_comp_in, pawn_num, with_player};
-use crate::fighter::match_side::{TempHealth, TutorialEvent, sfx, tutorial_event_of};
+use crate::fighter::match_side::{TempHealth, TutorialEvent, tutorial_event_of};
 use crate::fighter::moves::{V2, armor_pack_buffed};
 use crate::input::AttackBtn;
 use crate::math as js;
 use crate::names::Name;
 use crate::registry::signals::{BuffSignal, BuffSignalArg};
 use crate::world::World;
-use crate::world::pawns::match_fighters_iter;
 
 /// `ArmorPack`.
 #[derive(State, Debug, Default)]
@@ -88,14 +86,14 @@ pub struct Rage {
 
 // ---- rage: Comp_Pawn_Rage
 
-const RAGE_COMP: &str = "Comp_Pawn_Rage_GEN_VARIABLE";
+pub(crate) const RAGE_COMP: &str = "Comp_Pawn_Rage_GEN_VARIABLE";
 
-/// GetRageThreshold (Comp_Pawn_Rage @0-286): BPI_CheckConditions([IsExtraHungryPerk_C, RockEquippedCondition_C])
-/// selects ExtraHungryRageThreshold (1.5) over RageThreshold (2); read at every use. The perk's condition is asked
-/// first, so a fighter with no Shaggy state never reaches the sandwich's.
 fn rage_threshold(w: &mut World, f: FighterId) -> Real {
-    let (perk, rock) = (crate::name!("IsExtraHungryPerk_C"), crate::name!("RockEquippedCondition_C"));
-    if cond(w, f, perk) && cond(w, f, rock) { EXTRA_HUNGRY_RAGE_THRESHOLD } else { RAGE_THRESHOLD }
+    if w.fighter(f).hooks.char.rage.quick.is_some_and(|check| check(w, f)) {
+        EXTRA_HUNGRY_RAGE_THRESHOLD
+    } else {
+        RAGE_THRESHOLD
+    }
 }
 
 /// `rageReleaseInput`: Comp_Pawn_Rage InputReleased_Event (bound to the fighter's button
@@ -114,8 +112,10 @@ pub fn rage_release_input(w: &mut World, f: FighterId) {
 /// `dealtRage`: HitRageCalculation, the owner's Comp_Pawn_HitBoxHandler HitAnything, for a
 /// fighter of another team.
 pub fn dealt_rage(w: &mut World, f: FighterId, vic: FighterId, hit_box_damage: Real) {
-    if crate::chars::iron_giant::giant_of(w, f).is_some() && w.fighter(vic).team.team != w.fighter(f).team.team {
-        crate::chars::iron_giant::hover_rage_own_hit(w, f, hit_box_damage);
+    if let Some(hit) = w.fighter(f).hooks.char.rage.hit
+        && w.fighter(vic).team.team != w.fighter(f).team.team
+    {
+        hit(w, f, hit_box_damage);
     }
 }
 
@@ -165,11 +165,8 @@ pub fn tick_rage(w: &mut World, f: FighterId) {
         if !w.fighter(f).rage.rage_filled {
             w.fighter_mut(f).rage.rage_filled = true;
             enable_rage(w, f, true);
-            // @2115-2497: RockEquippedCondition and IsExtraHungryPerk again -> Comp_Spawner.UnequipObject(RockMesh).
-            let (perk, rock) = (crate::name!("IsExtraHungryPerk_C"), crate::name!("RockEquippedCondition_C"));
-            if cond(w, f, rock) && cond(w, f, perk) {
-                let mesh = crate::name!("RockMesh");
-                crate::fighter::unequip_object(w, f, mesh);
+            if let Some(full) = w.fighter(f).hooks.char.rage.full {
+                full(w, f);
             }
         }
     } else {
@@ -187,7 +184,7 @@ pub fn tick_rage(w: &mut World, f: FighterId) {
 }
 
 /// `startRageCharge`: StartRageCharge (AnimNotify_RageCharge begin; PressedInput is
-/// SpecialAttack on every Shaggy builder). Also sets the shirt's Emissive_Mult to 1 (rageGlow) and, with authority
+/// SpecialAttack on every charge builder). Also sets the shirt's Emissive_Mult to 1 (rageGlow) and, with authority
 /// and rage off, Create Rage Residual Multicast: unless one is still valid, PS_BruteRageAura_Hold on Spine3 at the
 /// meter's residual scale.
 pub fn start_rage_charge(w: &mut World, f: FighterId) {
@@ -214,18 +211,18 @@ pub fn residual_scale(w: &mut World, f: FighterId) -> Real {
 /// `rageVfx`: EnableVFX: true posts the loop and spawns the eye and aura emitters (render
 /// side); false destroys them, posting the stop for each. Its EnableRageMaterialEffect runs first either way: on every
 /// skeletal mesh component's materials Emissive_Mult = 1 / 0, Team (unchanged from the skin's value) and HairSpeed (no
-/// such parameter in Shaggy's materials).
+/// such parameter in the charge materials).
 pub fn rage_vfx(w: &mut World, f: FighterId, on: bool) {
     emit(w, f, |fighter| Event::RageGlow { fighter, on, shirt: false });
     if on {
-        let ev = crate::name!("sfx_cha_shaggy_charge_loop");
-        sfx(w, f, Some(ev));
+        if let Some(sound) = w.fighter(f).hooks.char.rage.sound {
+            sound(w, f, true);
+        }
         w.fighter_mut(f).rage.rage_fx = true;
         emit(w, f, |fighter| Event::RageVfx { fighter, on });
     } else if w.fighter(f).rage.rage_fx {
-        let ev = crate::name!("sfx_cha_shaggy_charge_loop_stop");
-        for _ in 0..3 {
-            sfx(w, f, Some(ev));
+        if let Some(sound) = w.fighter(f).hooks.char.rage.sound {
+            sound(w, f, false);
         }
         w.fighter_mut(f).rage.rage_fx = false;
         emit(w, f, |fighter| Event::RageVfx { fighter, on });
@@ -271,7 +268,7 @@ pub fn rage_release(w: &mut World, f: FighterId) {
 /// `enableRage`: EnableRage(true): RageEnabled, OnRageEnabled, EnableRageVisuals(true),
 /// ScoobySnack @206 (scoobySnack), RageBuffDuration timer. The RockMesh unequip is the tick's, behind this call
 /// (tickRage). EnableRageVisuals(true) plays the success montage, then EnableVFX(true).
-/// play_animation: EnableRage's PlayAnimation (true from the tick; Buff_Shaggy_DyingRage passes false @863):
+/// play_animation: EnableRage's PlayAnimation (true from the tick; the passive passes false @863):
 /// EnableRageVisuals(false) @9046 skips the success montage and goes to EnableVFX(true) @7551.
 pub fn enable_rage(w: &mut World, f: FighterId, play_animation: bool) {
     let data = w.data.clone();
@@ -293,57 +290,21 @@ pub fn enable_rage(w: &mut World, f: FighterId, play_animation: bool) {
     }
     rage_vfx(w, f, true);
     tutorial_event_of(w, f, TutorialEvent::UniqueCharacterMechanic0); // Comp_Pawn_Rage @6380, behind OnRageEnabled
-    let last = p.get("LastSnackSpawnTime").and_then(|v| v.as_f64());
-    scooby_snack(w, f, last.map(crate::math::narrow));
-}
-
-/// `scoobySnack`: ScoobySnack @8757 (authority): BPI_GetGameModeType != 4 (Tutorial) @8975
-/// (a game mode without the interface: 0), then @2567-3322 for each player index i < GetPlayerCount,
-/// GetByPlayerIndex(i)'s TeamIndex == GetByFighter(owner)'s -> NumTeammates + 1 (the owner counts; neither lookup's
-/// Success is tested: no life, range or arena test), NumTeammates > 1 @3327 -> SpawnScoobySnack, NumTeammates = 0
-/// @3389. SpawnScoobySnack @9424: GetGameTimeInSeconds - LastSnackSpawnTime > 1.0 @9499 -> LastSnackSpawnTime =
-/// GetGameTimeInSeconds @9572, Comp_Spawner.CompSpawnActor(ScoobySnackBox_C, no attach, WorldTransforms,
-/// MakeTransform(the owner's location, rot(0, 90, 0), scale 1), direction (0, 0, 0), InitialSpeed 0, MaxSpeed 0)
-/// @9863. LastSnackSpawnTime starts at the component's data value (the Comp_Pawn_Rage CDO and the pawn's template:
-/// -1.0). The players are matchFighters less the minions (no player data).
-// Deviation: CompSpawnActor runs in the rage component's tick; the request is spawned in the world's spawn pass of
-// the owner, later in the same frame (as a notify's spawn).
-fn scooby_snack(w: &mut World, f: FighterId, data_last: Option<Real>) {
-    let CharState::Shaggy(s) = &w.fighter(f).cs else { return };
-    let last = s.last_snack_spawn;
-    if crate::modes::tutorial::running(w) {
-        return;
+    if let Some(enabled) = w.fighter(f).hooks.char.rage.enabled {
+        enabled(w, f, p);
     }
-    let team = w.fighter(f).team.team;
-    let mut mates = 0;
-    for x in match_fighters_iter(w) {
-        let o = w.fighter(x);
-        if !o.life.not_player_character && o.team.team == team {
-            mates += 1;
-        }
-    }
-    if mates <= 1 {
-        return;
-    }
-    let now = w.fighter(f).clock.time;
-    // The read is `s.lastSnackSpawn ?? p.LastSnackSpawnTime`: an absent data value is NaN in the subtraction.
-    let from = last.or(data_last).unwrap_or(Real::NAN);
-    #[allow(clippy::neg_cmp_op_on_partial_ord, reason = "the test !(x > 1.0) is kept: a NaN gap spawns nothing")]
-    if !((now - from) > 1.0) {
-        return;
-    }
-    if let CharState::Shaggy(s) = &mut w.fighter_mut(f).cs {
-        s.last_snack_spawn = Some(now);
-    }
-    crate::chars::shaggy::snack_box::request_snack_box(w, f);
 }
 
 /// `endRage`: EndRageMulticast: RageEnabled false and the meter emptied.
 pub fn end_rage(w: &mut World, f: FighterId) {
+    let active = w.fighter(f).rage.rage_enabled;
     rage_vfx(w, f, false);
     let r = &mut w.fighter_mut(f).rage;
     r.rage_enabled = false;
     r.rage = 0.0;
+    if active && let Some(end) = w.fighter(f).hooks.char.rage.end {
+        end(w, f);
+    }
 }
 
 /// `resetRage`: OnFighterReset (ResetFighterLogic's delegate; spawn stands in for it).
@@ -533,17 +494,21 @@ pub fn calculate_armor(
     at: Option<V2>,
 ) -> CalculateArmorOut {
     if w.fighter(f).armor.armor_packs.is_empty() {
-        return CalculateArmorOut { damage, kb, hs, rage: false };
+        return CalculateArmorOut::plain(damage, kb, hs);
     }
     // @237-428: the packs are used only when DamageDealerTeamIndex != own TeamIndex; else @1648 passes all through.
     if let Some(d) = dealer
         && w.fighter(d).team.team == w.fighter(f).team.team
     {
-        return CalculateArmorOut { damage, kb, hs, rage: false };
+        return CalculateArmorOut::plain(damage, kb, hs);
     }
     let none = crate::name!("None");
     let (mut dmg_res, mut kb_res, mut hs_res): (Real, Real, Real) = (1.0, 1.0, 1.0);
     let mut rage = false;
+    #[cfg(feature = "custom-fighters")]
+    let mut armor_flags = 0;
+    #[cfg(feature = "custom-fighters")]
+    let mut suppress_pause = false;
     let mut updates: Vec<ArmorPack> = Vec::new();
     let mut i = 0;
     while i < w.fighter(f).armor.armor_packs.len() {
@@ -554,20 +519,36 @@ pub fn calculate_armor(
                 end_buff(w, f, b);
             }
         }
+        // Removing the nullifier can replace the current pack. Read its
+        // identity after that callback, just like the amount below.
+        #[cfg(feature = "custom-fighters")]
+        let (resists, silent) = w
+            .fighter(f)
+            .armor
+            .armor_packs
+            .get(i)
+            .map_or((false, false), |a| crate::package::full::empower::armor(w, f, a.kind));
+        #[cfg(not(feature = "custom-fighters"))]
+        let resists = false;
         // Deviation: the fork's Jason: a pierce does not break his rage armor (`chars::jason::undying`). The pack is
         // read after the buff above ended, which can take its own pack out.
-        let resists = w.fighter(f).armor.armor_packs.get(i).is_some_and(|a| is_rage_armor(a.kind));
-        if !pierce || resists {
+        let rage_pack = w.fighter(f).armor.armor_packs.get(i).is_some_and(|a| is_rage_armor(a.kind));
+        if !pierce || resists || rage_pack {
             let a = &w.fighter(f).armor.armor_packs[i];
             let hits_left = if hs == 0.0 { a.max_hits } else { a.max_hits - 1.0 };
             if (a.max_hits == 0.0 || hits_left > 0.0)
                 && a.amount - damage > 0.0
                 && (a.threshold > kb * chrg_kb_mult || a.threshold == 0.0)
             {
+                #[cfg(feature = "custom-fighters")]
+                {
+                    armor_flags |= mvs_script::resolution::ARMOR_APPLIED;
+                    suppress_pause |= silent;
+                }
                 dmg_res = js::min(dmg_res, a.dmg_res);
                 hs_res = js::min(hs_res, a.hs_res);
                 kb_res = js::min(kb_res, a.kb_res);
-                rage |= resists;
+                rage |= rage_pack;
                 // 1: absorbs this hit, then breaks.
                 if hits_left != 1.0 {
                     // @4351-4529: the owner's BPI_DecrementShieldCharge, then the pack is read again (@4600): the
@@ -592,6 +573,10 @@ pub fn calculate_armor(
         }
         if !holds {
             // @1303 -> @1403: every break, a pierce (with or without Buff_NullifyNextHit, @1082) or a failed hold test.
+            #[cfg(feature = "custom-fighters")]
+            {
+                armor_flags |= mvs_script::resolution::ARMOR_BROKE;
+            }
             tutorial_event_of(w, f, TutorialEvent::ArmorBreak);
             let kind = w.fighter(f).armor.armor_packs.get(i).map_or(none, |p| p.kind);
             armor_break(w, f, kind, dealer, pierce);
@@ -616,7 +601,16 @@ pub fn calculate_armor(
     }
     let c = |v: Real| js::min(js::max(v, 0.0), 1.0);
     // Multiply_FloatFloat each: float32.
-    CalculateArmorOut { damage: (damage * c(dmg_res)), kb: (kb * c(kb_res)), hs: (hs * c(hs_res)), rage }
+    CalculateArmorOut {
+        damage: damage * c(dmg_res),
+        kb: kb * c(kb_res),
+        hs: hs * c(hs_res),
+        rage,
+        #[cfg(feature = "custom-fighters")]
+        armor_flags,
+        #[cfg(feature = "custom-fighters")]
+        suppress_pause,
+    }
 }
 
 // ---- BaseFighter ArmorShake (every fighter)
@@ -801,8 +795,8 @@ pub fn temp_health_visuals(w: &mut World, f: FighterId) {
 pub fn remove_temp_health_pack(w: &mut World, f: FighterId, kind: Name) {
     if w.fighter(f).stats.temp_health.iter().any(|pk| pk.kind == kind) {
         buff_signal(w, f, BuffSignal::TempHealthPackRemoved, BuffSignalArg { pack: Some(kind), ..Default::default() });
-        // (Map_Remove by key: a handler of the broadcast that took the pack already leaves nothing to remove)
-        if let Some(i) = w.fighter(f).stats.temp_health.iter().position(|pk| pk.kind == kind) {
+        // (by key: an EndPlay callback may already have removed this pack)
+        if let Some(i) = w.fighter(f).stats.temp_health.iter().position(|p| p.kind == kind) {
             w.fighter_mut(f).stats.temp_health.remove(i);
         }
     }
@@ -867,8 +861,41 @@ pub struct CalculateArmorOut {
     pub damage: Real,
     pub kb: Real,
     pub hs: Real,
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) armor_flags: i32,
+    #[cfg(feature = "custom-fighters")]
+    suppress_pause: bool,
     /// (the fork's own) Jason's rage armor absorbed the hit: it gives no hit pause when it lands on the light path.
     pub rage: bool,
+}
+
+impl CalculateArmorOut {
+    pub(super) fn plain(damage: Real, kb: Real, hs: Real) -> Self {
+        Self {
+            damage,
+            kb,
+            hs,
+            rage: false,
+            #[cfg(feature = "custom-fighters")]
+            armor_flags: 0,
+            #[cfg(feature = "custom-fighters")]
+            suppress_pause: false,
+        }
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) fn suppresses_pause(&self, light: bool) -> bool {
+        light && self.suppress_pause
+    }
+
+    #[cfg(feature = "custom-fighters")]
+    pub(super) fn with_pause(&self, light: bool, k: super::hit::KnockResult) -> super::hit::KnockResult {
+        if self.suppresses_pause(light) {
+            super::hit::KnockResult { hit_pause_time: 0., hitpause_frames: 0, hitpause_sec: 0., ..k }
+        } else {
+            k
+        }
+    }
 }
 
 #[cfg(test)]

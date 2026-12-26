@@ -339,6 +339,11 @@ impl Tile for PMCharacterItem {
         set_vis(cx, "attentionNew", Vis::Hidden);
         set_vis(cx, "MuxyFighterVoteCount", Vis::Hidden);
     }
+
+    #[cfg(feature = "custom-fighters")]
+    fn fit(&mut self, cx: &mut Cx<'_>, width: f64, scale: f64) {
+        self.base.fit(cx, width, scale);
+    }
 }
 
 impl Controller for PMCharacterItem {
@@ -460,6 +465,8 @@ pub struct PMStateInfo {
     arcade_continues: i32,
     /// The queue's modes (PreMatchSetup.queue): the screen runs the matchmaking path.
     queue: Option<Vec<mvs_protocol::online::QueueMode>>,
+    /// Custom fighters are enabled for the online match, even if nobody picks one.
+    modded: bool,
     /// (the port's own) A single-player mode's title (PreMatchSetup.solo): the mode label's mode.
     solo_title: Option<String>,
 }
@@ -502,6 +509,7 @@ impl PMStateInfo {
             arcade_round: 0,
             arcade_continues: 0,
             queue: setup.as_ref().and_then(|s| s.net.as_ref()).and_then(|n| n.queue.as_ref()).map(|q| q.modes.clone()),
+            modded: setup.as_ref().is_some_and(|s| s.net.is_some() && !s.fighters.is_empty()),
             solo_title: setup.as_ref().and_then(|s| s.solo.as_ref()).map(|m| m.title.clone()),
         })
     }
@@ -559,6 +567,7 @@ impl PMStateInfo {
         // Deviation (the port's solo layout): a single-player mode's own title in place of "Custom"
         let m = match &self.solo_title {
             Some(t) => t.clone(),
+            None if self.modded => custom_text::MODDED_MODE.to_owned(),
             None => cx.view.game_text(if normal { NORMAL_MODE } else { CUSTOM_MODE }).to_string(),
         };
         let mode = cx.view.game_text(MODE_TEXT).replace("{mode}", &m);
@@ -777,7 +786,7 @@ fn clock_text(t: u64) -> String {
 
 impl Controller for PMStateInfo {
     // @11931 (bIsCustomGame); not custom and not the arcade @13492: QueueLabel and Switcher_ChangeQueue Visible. Port:
-    // Change Mode is not ported, its switcher stays Collapsed; the queue is not ported, QueueLabel Collapsed.
+    // Change Mode is not ported. PreMatch shows the roster in its place for Quick Play.
     // The arcade @13168-13491: QueueLabel (and the switcher) Collapsed when ArcadeRound > 1, else Visible (ArcadeRound
     // is still its default 0 here: UpdateMatchInfo has not run), then the event ends: no tick timer (the clock never
     // runs in arcade, so OnTimeExpired never fires), no multiqueue bind and no UpdateMatchInfo (the root's SetState
@@ -874,11 +883,14 @@ impl PMPlayerInfo {
             return;
         };
         set_text(cx, "characterLabel", &c.display_name.to_uppercase());
+        set_vis(cx, "classContainer", Vis::Visible);
         if let Some(icon) = cx.view.class_info(&c.class).map(|i| i.icon.clone()) {
             let w = find(cx, "classIcon");
             wd(cx, w).tex = Some(icon);
+        } else if c.fighter.as_deref().is_some_and(mvs_data::is_package_key) {
+            // Keep the space without showing the previous fighter's icon.
+            set_vis(cx, "classContainer", Vis::Hidden);
         }
-        set_vis(cx, "classContainer", Vis::Visible);
         Self::update_colors(cx);
     }
 

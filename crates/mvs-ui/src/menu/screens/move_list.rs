@@ -20,6 +20,7 @@ use crate::menu::widgets::controls::buttons::IconButton;
 use crate::menu::widgets::controls::input_label::{InputLabel, InputLabelParams};
 use crate::menu::widgets::controls::interactor::{batch_set_context, set_focused};
 use crate::menu::widgets::controls::{find, wd};
+use crate::menu::widgets::nav::live;
 use crate::slate::{Margin, Vis, WidgetId};
 
 /// EInputActionModifier 1..4 and the arrow's render angle (UI_CharacterMoveRow @1065-1391: the arrow texture points
@@ -33,6 +34,7 @@ struct Move {
     title: String,
     description: String,
     out_of_date: bool,
+    icon: Option<String>,
 }
 
 fn move_of(moves: &Value, name: &str) -> Option<Move> {
@@ -40,6 +42,7 @@ fn move_of(moves: &Value, name: &str) -> Option<Move> {
     let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     Some(Move {
         title: s("title"),
+        icon: r.get("icon").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
         description: s("description"),
         out_of_date: r.get("outOfDate").and_then(Value::as_bool).unwrap_or(false),
     })
@@ -67,10 +70,41 @@ impl CharacterMoveRow {
         Box::new(CharacterMoveRow)
     }
 
+    // The title already reserves a place for an optional image. Use a
+    // sibling of the warning in that slot, preserving the input label.
+    fn icon(cx: &mut Cx<'_>, anchor: &str, texture: Option<&str>) {
+        let Some(texture) = texture else { return };
+        let marker = find(cx, anchor);
+        let widget = cx.view.tree().widget(marker);
+        let Some(parent) = widget.parent else { return };
+        let before = cx.view.tree().widget(parent).children.iter().position(|&i| i == marker);
+        let (anchors, offsets, align) = (widget.anchors, widget.offsets, widget.align);
+        let img = crate::menu::widgets::lobby_chat::plain(
+            cx,
+            "Image",
+            &format!("{anchor}Icon"),
+            serde_json::json!({}),
+            serde_json::json!({}),
+            "",
+        );
+        let w = wd(cx, img);
+        w.tex = Some(texture.to_owned());
+        w.anchors = anchors;
+        w.offsets = offsets;
+        w.align = align;
+        w.brush_w = 36.;
+        w.brush_h = 36.;
+        w.pad.r = 6.;
+        w.vis = Vis::SelfHitTestInvisible;
+        MenuView::add_child(cx, parent, img, before);
+    }
+
     fn init(&mut self, cx: &mut Cx<'_>, a: &RowInit) {
         let shown = |on: bool| if on { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
         set_vis(cx, "GroundError", shown(a.ground.out_of_date));
         set_vis(cx, "AirError", shown(a.air.out_of_date));
+        Self::icon(cx, "GroundError", a.ground.icon.as_deref());
+        Self::icon(cx, "AirError", a.air.icon.as_deref());
         set_text(cx, "directionLabel", a.direction);
         // @241-848: the label's Params are written whole and it is refreshed (Label empty, PlayerIndex 0, automatic
         // input type; TextFontInfo Display 1 16, KeyFontInfo NormsCond-ExtraBoldItalic 16)
@@ -215,7 +249,7 @@ impl CharacterMoveList {
     /// SetCharacter @2689: the type line, UpdateAppearance, Enter. `character` is the port's fighter name.
     pub fn set_character(&mut self, cx: &mut Cx<'_>, character: &str) {
         self.character = Some(character.to_string());
-        let entry = cx.view.roster().iter().find(|r| r.fighter.as_deref() == Some(character)).cloned();
+        let entry = cx.view.local_roster().iter().find(|r| r.fighter.as_deref() == Some(character)).cloned();
         if let Some(e) = entry {
             let t = find(cx, "UI_CharacterTypeInfo");
             cx.visit::<CharacterTypeInfo, _>(t, |t, cx| t.set_character(cx, &e));
@@ -231,7 +265,7 @@ impl CharacterMoveList {
         let Some(c) = cx.view.fighters().get(&name).cloned() else { return };
         let experimental = cx
             .view
-            .roster()
+            .local_roster()
             .iter()
             .find(|r| r.fighter.as_deref() == Some(name.as_str()))
             .is_some_and(|r| r.experimental);
@@ -269,22 +303,33 @@ impl CharacterMoveList {
             for old in cx.view.tree().widget(bx).children.clone() {
                 MenuView::discard(cx, old);
             }
+            // A package can supply an extra attack without giving it a passive label.
+            let dash = mvs_data::is_package_key(&name) && moves.get("DashAttack").is_some();
             if let Some(o) = moves.as_object() {
                 for (name, _) in o {
-                    if !name.to_lowercase().contains("passives") {
+                    if !(name.to_lowercase().contains("passives") || dash && name == "DashAttack") {
                         continue;
                     }
                     let Some(row) = move_of(&moves, name) else { continue };
                     let w = MenuView::create(cx, "UI_CharacterPassiveMove");
-                    cx.visit::<CharacterPassiveMove, _>(w, |p, cx| p.init(cx, &row.title, &row.description, None));
+                    cx.visit::<CharacterPassiveMove, _>(w, |p, cx| {
+                        p.init(cx, &row.title, &row.description, row.icon.as_deref())
+                    });
                     wd(cx, w).pad = Margin { l: 0.0, t: 25.0, r: 0.0, b: 0.0 };
                     MenuView::add_child(cx, bx, w, None);
                 }
             }
             // @9226: the title and the rows show with a row named Passives
-            let v = if moves.get("Passives").is_some() { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
+            let v = if moves.get("Passives").is_some()
+                || mvs_data::is_package_key(&name)
+                    && moves.as_object().is_some_and(|o| o.keys().any(|k| k.starts_with("Passives")))
+            {
+                Vis::SelfHitTestInvisible
+            } else {
+                Vis::Collapsed
+            };
             set_vis(cx, "passiveTitle", v);
-            wd(cx, bx).vis = v;
+            wd(cx, bx).vis = if dash { Vis::SelfHitTestInvisible } else { v };
         }
         set_vis(cx, "ClassPassiveContainer", Vis::Collapsed); // @10171
     }
@@ -408,10 +453,12 @@ impl Controller for CharacterMoveList {
 }
 
 /// UI_Functions IsSocialPanelUsingShortcut?: FindOrCreateSocialPanel(false) (the newest UI_SocialPanel visible in its
-/// hierarchy), its Use Shortcut Binding.
-/// Deviation: the social panel is not ported (R7), so none is up and the answer is false.
-pub fn social_panel_uses_shortcut(_cx: &Cx<'_>) -> bool {
-    false
+/// hierarchy), its Use Shortcut Binding; false with none up.
+pub fn social_panel_uses_shortcut(cx: &Cx<'_>) -> bool {
+    let found = live(cx, "UI_SocialPanel").into_iter().rev().find(|&p| cx.view.visible_in_hierarchy(p));
+    found.is_some_and(|p| {
+        cx.view.tree().props(p).get("Use Shortcut Binding").and_then(serde_json::Value::as_bool).unwrap_or(false)
+    })
 }
 
 /// The pre-match's ShowMoveList PM@103760-104051: ShowModal-Generic(false, UI_CharacterMoveList, "movelist"), then

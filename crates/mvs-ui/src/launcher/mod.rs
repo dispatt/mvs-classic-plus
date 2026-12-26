@@ -196,9 +196,25 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// Why the last Play, or a rebuild asked for from the game files, did not go through.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayProblem {
+    Play(String),
+    Rebuild(String),
+}
+
+impl PlayProblem {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Play(msg) | Self::Rebuild(msg) => msg,
+        }
+    }
+}
+
 /// Home's facts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HomeView {
+    pub play_problem: Option<PlayProblem>,
     /// (the fork's own) The game PLAY starts.
     pub mode: Mode,
     pub state: HomeState,
@@ -296,10 +312,38 @@ pub struct SavedRelay {
     pub on: bool,
 }
 
+/// (the port's own) A match server's ping on the Online page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ping {
+    #[default]
+    Checking,
+    Ms(u64),
+    NoAnswer,
+    /// It answered, and takes no matches of this version of the game.
+    OtherVersion,
+}
+
+/// (the port's own) A match server's row on the Online page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerRow {
+    pub address: String,
+    /// Its name ('' none: a player's own, shown by its address).
+    pub name: String,
+    pub on: bool,
+    /// The player added it and can remove it.
+    pub added: bool,
+    pub ping: Ping,
+}
+
 /// The settings' Online tab (launcher.ts drawOnline): the config the program runs on and each backend's line. A
 /// `Note` with no text is hidden. The boxes' text is the page's while one has the focus.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnlineSettingsView {
+    /// The match servers, the main one first; why the address typed was not added; how many were.
+    pub servers: Vec<ServerRow>,
+    pub servers_full: bool,
+    pub add_note: Note,
+    pub added: u32,
     /// (the fork's own) The relays the player saved.
     pub saved: Vec<SavedRelay>,
     /// (the port's own) Where custom games and matchmaking go, and a change the running game holds until its lobby
@@ -380,6 +424,57 @@ pub struct SettingsView {
 
 pub use mode::{Art, Mode};
 
+/// The most fighter portraits the app reads.
+pub const FIGHTER_PICTURES: usize = 64;
+
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FighterView {
+    pub folder: String,
+    pub checking: bool,
+    pub on: bool,
+    pub note: String,
+    /// The fighter to replace waits for the player's answer.
+    pub replace: Option<FighterSwap>,
+    pub rows: Vec<FighterRow>,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FighterName {
+    pub name: String,
+    pub creator: String,
+    pub version: u32,
+}
+/// Two fighters of one id: anyone can give theirs the id of another's.
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FighterSwap {
+    pub old: FighterName,
+    pub new: FighterName,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FighterRow {
+    /// Only id-named package directories may be deleted through the launcher.
+    pub managed: bool,
+    pub portrait: Option<std::sync::Arc<crate::element::LabAtlas>>,
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    pub page: String,
+    pub version: u32,
+    pub on: bool,
+}
+#[cfg(feature = "custom-fighters")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum FighterAction {
+    Master,
+    Toggle(String),
+    Remove(String),
+    Confirm,
+    Cancel,
+}
+
 /// What the launcher shows this frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
@@ -399,11 +494,17 @@ pub struct Model {
     pub notes: Vec<notes::PatchNote>,
     /// (the port's own) The Mods page over Home, and Home's "N mods on".
     pub mods: mods::ModsView,
+    #[cfg(feature = "custom-fighters")]
+    pub fighters: FighterView,
 }
 
 /// The player's choices.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// A match server typed and added, removed, or switched.
+    AddServer(String),
+    RemoveServer(String),
+    ToggleServer(String),
     /// Step 1: the folder picker for the install location.
     PickRoot,
     /// Step 1: the default install location again.
@@ -518,11 +619,14 @@ pub enum Action {
     /// The title bar's buttons (launcher.ts win-min, win-close).
     Minimize,
     Close,
+    #[cfg(feature = "custom-fighters")]
+    Fighters(FighterAction),
 }
 
 /// A text box that has the keyboard: the Online tab's two, and (the port's own) the setup steps' folder boxes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Focus {
+    Server,
     #[default]
     None,
     Relay,
@@ -582,6 +686,9 @@ struct PageState {
     editor: edit::Editor,
     relay_box: String,
     relay_name_box: String,
+    /// The box for a match server's address; `OnlineSettingsView::added` as last seen.
+    server_box: String,
+    servers_added: u32,
     port_box: String,
     typed_at: [Option<f64>; 2],
     /// (the port's own) The setup steps' folder boxes: the install location, the beta's folder.
@@ -601,6 +708,9 @@ struct PageState {
     mods_scroll: f32,
     /// (the fork's own) The kind the Mods page shows alone (None: all).
     mods_kind: Option<mods::ModKind>,
+    /// The custom fighter whose Remove was clicked once.
+    #[cfg(feature = "custom-fighters")]
+    delete_fighter: Option<String>,
     library_scroll: f32,
     drag: Option<Drag>,
     was_down: bool,
@@ -692,7 +802,7 @@ impl PageState {
         let open = !self.guide
             && match self.focus {
                 Focus::None => false,
-                Focus::Relay | Focus::RelayName | Focus::Port => online,
+                Focus::Relay | Focus::RelayName | Focus::Port | Focus::Server => online,
                 Focus::Root => !self.settings && m.screen == Screen::Install,
                 Focus::Beta => !self.settings && m.screen == Screen::Beta,
             };
@@ -705,12 +815,14 @@ impl PageState {
             Focus::Relay => (0, 255),
             Focus::Port => (1, 5),
             Focus::RelayName => (2, RELAY_NAME_MAX),
+            Focus::Server => (2, 255),
             _ => (2, PATH_MAX),
         };
         let text = match self.focus {
             Focus::Relay => &mut self.relay_box,
             Focus::Port => &mut self.port_box,
             Focus::RelayName => &mut self.relay_name_box,
+            Focus::Server => &mut self.server_box,
             Focus::Root => &mut self.root_box,
             _ => &mut self.beta_box,
         };
@@ -721,6 +833,12 @@ impl PageState {
             if keys.contains(&"Enter") && !text.trim().is_empty() {
                 self.applying_server = true;
                 out.push(Action::RelayEnter(text));
+            }
+            return;
+        }
+        if self.focus == Focus::Server {
+            if keys.contains(&"Enter") && !text.trim().is_empty() {
+                out.push(Action::AddServer(text));
             }
             return;
         }
@@ -888,6 +1006,11 @@ impl LauncherUi {
     /// Whether the Mods page is open.
     pub fn mods_open(&self) -> bool {
         self.page.mods
+    }
+
+    /// Whether the Online settings tab is shown.
+    pub fn online_open(&self) -> bool {
+        self.page.settings && self.page.tab == screens::ONLINE_TAB
     }
 
     pub fn connections_open(&self) -> bool {

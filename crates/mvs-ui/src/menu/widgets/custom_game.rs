@@ -17,7 +17,8 @@
 use std::any::Any;
 
 use mvs_protocol::lobby_rules::{
-    BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyRules, LobbyStyle, MatchShape, OptionKey, OptionValue, versus_cap,
+    BLOCKER_NOT_READY, BOT_DIFFICULTY_EXPERT, LobbyPlayer, LobbyRules, LobbyStyle, MAX_SPECTATORS, MatchShape,
+    OptionKey, OptionValue, versus_cap,
 };
 use mvs_protocol::weather::{SkyPick, TimePick, Weather};
 use serde_json::{Value, json};
@@ -35,6 +36,7 @@ use super::custom_settings::{CustomGameSettings, LobbyView, SettingsPage, experi
 use super::dialogs::SetUsername;
 use super::home::Homescreen;
 use super::lobby_chat::{self, ChatAction, LobbyChat};
+use super::lobby_fighters::{self, FightersView, LobbyFighters};
 use super::lobby_spectator::{LobbySpectator, MIN_SLOTS, SLOT_PADDING};
 use super::nav::{GlobalNav, live};
 use super::social::{SocialInviteModal, SocialPanel};
@@ -63,19 +65,27 @@ pub use thumbnail::*;
 
 /// (the port's own) the space between the two columns of the free-for-all grid (CustomGameTeam.asGrid).
 const GRID_GAP: f64 = 40.0;
-/// (the port's own) A row's and an empty slot's height and the space under it: four of them fit above the lobby's
-/// chat (the build's rows are 135 pixels high at 1080p with 30 under them, two to a column).
-const ROW_H: f64 = 132.0;
-const ROW_GAP: f64 = 20.0;
+/// (the port's own) The height of a player's row or an empty slot and the space under it.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    height: f64,
+    gap: f64,
+}
+
+/// Four of them fit above the lobby's chat (the build's rows are 135 pixels high at 1080p with 30 under them, two to a
+/// column).
+const CELL: Cell = Cell { height: 132.0, gap: 20.0 };
+/// Two rows of teams of two fit in the same height.
+const LOW_CELL: Cell = Cell { height: 126.0, gap: 12.0 };
 /// (the port's own) The space between the lobby's chat and the spectator block beside it.
 const CHAT_GAP: f64 = 40.0;
 /// The chat's share of the row under the cards beside the chat: it ends short of Leave Lobby.
 const CHAT_SHARE: f64 = 0.38;
 /// The spectator switch's height on its own row beside the chat.
 const JOIN_HEIGHT: f64 = 52.0;
-/// The spectator slots in a row beside the chat, and an empty one's Add button's side.
+/// The spectator slots in a row beside the chat, and the space between them.
 const SLOTS_BESIDE_CHAT: usize = 2;
-const ADD_SIZE: f64 = 64.0;
+const SLOT_GAP: f64 = 12.0;
 /// The spectator block's box beside the chat: the space inside its edge, and under it over the error line.
 const PANEL_INSET: f64 = 16.0;
 const PANEL_GAP: f64 = 4.0;
@@ -161,8 +171,8 @@ pub struct Facts {
     pub am_leader: bool,
     /// ReadyUsers (lobby_rules ready).
     pub ready: Vec<String>,
-    /// The lobby has a READY button (an online one): the rows show their ready tags.
-    pub ready_button: bool,
+    /// Players ready up in this lobby (an online one): the rows show their ready tags, to every member.
+    pub ready_tags: bool,
 }
 
 impl Facts {
@@ -241,6 +251,8 @@ const G_GAME_NAME: u32 = 25;
 const G_NAME_ENTERED: u32 = 26;
 /// (the port's own) Winner Stays On's SIT OUT / JOIN THE LINE button.
 const G_SIT_OUT: u32 = 27;
+/// (the port's own) The FIGHTERS button.
+const G_FIGHTERS: u32 = 28;
 /// The Game target's keys of the two switch buttons' labels (spec 55 section 5).
 const KEY_JOIN_SPECTATORS: &str = "84F484F74EE15D116732858CAC064148";
 const KEY_JOIN_PLAYERS: &str = "1EA53EC9462B23A7BF042AAFCEA8B711";
@@ -251,8 +263,8 @@ pub const SPECTATE_CLASS: &str = "UI_SpectatorPreMatch";
 const G_EYE: u32 = 17;
 /// The chat input's events (lobby_chat::H_*) arrive under these ids.
 const G_CHAT: u32 = 0x200;
-/// (the port's own) The space over the row of the third and fourth teams' columns.
-const MORE_TEAMS_GAP: f64 = 40.0;
+/// (the port's own) The space over the third and fourth teams' row, beside what the rows above leave under them.
+const MORE_TEAMS_GAP: f64 = 14.5;
 /// A team's events: `G_TEAM + team * 16 + kind`.
 const G_TEAM: u32 = 0x100;
 const K_KICK: u32 = 0;
@@ -339,6 +351,8 @@ pub struct CustomGame {
     cached_selected_maps: Vec<String>,
     /// The ring-out drop's heading (CustomGames_2) as the tree has it (the stock rule shows its own).
     ringouts_label: String,
+    /// The original time choices while the score-only rule hides the untimed one.
+    all_times: Option<Vec<Value>>,
     /// The spectator block's slots, in order (UpdateSpectators clears and makes them each time).
     spectator_slots: Vec<WidgetId>,
     /// The invite modal in flight was asked from a spectator slot (IsSpectator of its invites).
@@ -349,14 +363,19 @@ pub struct CustomGame {
     start_wait: Option<f64>,
     /// (the port's own) The maps and weather picks this page last sent (`sync_weathers` sends a list once).
     weathers_sent: Vec<(String, mvs_protocol::weather::Weather)>,
-    /// (the port's own) The third and fourth teams' columns (`add_team_columns`), the row under the first two
-    /// that holds them, and the space that keeps a third team's column at half the row.
+    /// (the port's own) The third and fourth teams' columns (`add_team_columns`), the row under the first two that
+    /// holds them, and the space that keeps a third team's column at half the row.
     more_teams: Vec<WidgetId>,
     more_row: Option<WidgetId>,
     more_rest: Option<WidgetId>,
     /// (the port's own) Winner Stays On's SIT OUT button, and the menu time its stop ends (the lobby's `stop` as
     /// it came, None: no stop) with the stop's words last shown.
     sit_button: Option<WidgetId>,
+    /// (the port's own) The FIGHTERS button, and the custom fighters it shows (None: hidden, the lobby uses no custom fighters).
+    fighters_button: Option<WidgetId>,
+    fighters_shown: Option<FightersView>,
+    /// Show the mismatch after the unsuccessful lobby has closed and returned focus to the home screen.
+    rejected_fighters: Option<FightersView>,
     stop_ends: Option<f64>,
     stop_shown: Option<(String, String)>,
     /// (the port's own) ErrorInfoText's own style, kept while the stop's next pair takes the invites line's.
@@ -401,6 +420,7 @@ impl CustomGame {
             map_thumbs: Vec::new(),
             cached_selected_maps: Vec::new(),
             ringouts_label: String::new(),
+            all_times: None,
             spectator_slots: Vec::new(),
             invite_spectator: false,
             fade_in_owed: false,
@@ -410,6 +430,9 @@ impl CustomGame {
             more_row: None,
             more_rest: None,
             sit_button: None,
+            fighters_button: None,
+            fighters_shown: None,
+            rejected_fighters: None,
             stop_ends: None,
             stop_shown: None,
             error_style: None,
@@ -429,7 +452,7 @@ impl CustomGame {
                 .filter(|p| l.is_ready(&p.account_id))
                 .map(|p| p.account_id.clone())
                 .collect(),
-            ready_button: l.has_ready_button(),
+            ready_tags: l.online(),
         }
     }
 
@@ -866,34 +889,53 @@ impl CustomGame {
             );
             cx.view.tree_mut().add(edge, spacer);
         }
-        for n in ["JoinSpectatorOrPlayer", "AddSpectatorsBox"] {
-            let w = find(cx, n);
-            cx.view.tree_mut().add(inner, w);
-        }
+        // (the heading with the count and the switch on one line, the slots in the rest)
+        let head = lobby_chat::plain(
+            cx,
+            "HorizontalBox",
+            "SpectatorHead",
+            json!({}),
+            json!({ "Padding": { "Bottom": SLOT_GAP } }),
+            "VerticalBoxSlot",
+        );
+        cx.view.tree_mut().add(inner, head);
+        let heading = lobby_chat::plain(
+            cx,
+            "TextBlock",
+            "SpectatorHeading",
+            json!({
+                "Text": { "CultureInvariantString": "" },
+                "Font": { "FontObject": "PFG", "TypefaceFontName": "NormsCond-ExtraBoldItalic", "Size": 22 },
+                "TextTransformPolicy": "ETextTransformPolicy::ToUpper",
+            }),
+            json!({
+                "Size": { "SizeRule": "ESlateSizeRule::Fill" },
+                "HorizontalAlignment": "HAlign_Left",
+                "VerticalAlignment": "VAlign_Center",
+            }),
+            "HorizontalBoxSlot",
+        );
+        wd(cx, heading).color = LINK_TEXT;
+        cx.view.tree_mut().add(head, heading);
+        let sw = find(cx, "JoinSpectatorOrPlayer");
+        cx.view.tree_mut().add(head, sw);
+        let block = find(cx, "AddSpectatorsBox");
+        cx.view.tree_mut().add(inner, block);
         let divider = find(cx, "SpectatorDivider");
         wd(cx, divider).vis = Vis::Collapsed;
-        // (the slots grow to the room the column has over the buttons)
-        let block = find(cx, "AddSpectatorsBox");
         (wd(cx, block).fill, wd(cx, block).v_align) = (1.0, VAlign::Fill);
-        let scale = find(cx, "SpectatorScaleBox");
-        {
-            let x = wd(cx, scale);
-            (x.stretch, x.stretch_dir, x.fill, x.v_align) =
-                (crate::slate::Stretch::ScaleToFit, crate::slate::StretchDir::Both, 1.0, VAlign::Fill);
-        }
         // (the error line and the buttons: the cards' column's children after the row)
         let below: Vec<WidgetId> =
             cx.view.tree().widget(bx).children.iter().skip_while(|&&c| c != row).skip(1).copied().collect();
         for w in below {
             cx.view.tree_mut().add(side, w);
         }
-        let sw = find(cx, "JoinSpectatorOrPlayer");
         {
             let j = wd(cx, sw);
-            j.h_align = HAlign::Center;
+            j.h_align = HAlign::Right;
             j.fill = 0.0;
             j.v_align = VAlign::Center;
-            j.pad = Margin { l: 0.0, t: 0.0, r: 0.0, b: 8.0 };
+            j.pad = Margin::default();
             // (the build turns the switch on its side at the row's end; on a row of its own it stands upright)
             j.transform = RenderTransform::default();
         }
@@ -907,27 +949,28 @@ impl CustomGame {
             .filter_map(|b| cx.view.tree().widget(*b).children.first().copied())
             .collect();
         for b in boxes {
+            if let Some(button) = cx.view.tree().widget(b).parent {
+                wd(cx, button).pad = Margin::default();
+            }
             let x = wd(cx, b);
             x.h_override = JOIN_HEIGHT;
             x.w_override = f64::NAN;
         }
-        // (the slots in a grid, two to a row: an empty one is a small Add button)
-        let old = find(cx, "SpectatorHorizontalBox");
-        if let Some(parent) = cx.view.tree().widget(old).parent {
-            let bundle = cx.view.bundle.clone();
-            let grid = cx.view.tree_mut().create_plain(&bundle, "UniformGridPanel", "SpectatorHorizontalBox");
-            let (pad, ha, va, fill) = {
-                let o = cx.view.tree().widget(old);
-                (o.pad, o.h_align, o.v_align, o.fill)
-            };
-            {
-                let g = wd(cx, grid);
-                (g.pad, g.h_align, g.v_align, g.fill) = (Margin { t: 0.0, b: 0.0, ..pad }, ha, va, fill);
-            }
-            let at = cx.view.tree().widget(parent).children.iter().position(|c| *c == old);
-            MenuView::add_child(cx, parent, grid, at);
-            cx.view.tree_mut().remove(old);
+        // Deviation: the slots two to a row, each the width of half the box, where the build has one row of them scaled
+        // to its room; they keep their size in every lobby.
+        let bundle = cx.view.bundle.clone();
+        let grid = cx.view.tree_mut().create_plain(&bundle, "UniformGridPanel", "SpectatorHorizontalBox");
+        {
+            let g = wd(cx, grid);
+            (g.h_align, g.v_align, g.fill) = (HAlign::Fill, VAlign::Fill, 1.0);
+            // (the space between them; the outer ones reach the box's inset)
+            let half = SLOT_GAP / 2.0;
+            g.pad = Margin { l: -half, t: -half, r: -half, b: -half };
+            g.slot_pad = Margin { l: half, t: half, r: half, b: half };
         }
+        let scale = find(cx, "SpectatorScaleBox");
+        cx.view.tree_mut().remove(scale);
+        cx.view.tree_mut().add(block, grid);
         self.chat = Some(chat);
         let ctx = self.base.context.clone();
         self.update_context(cx, &ctx);
@@ -991,6 +1034,7 @@ impl CustomGame {
             return false;
         }
         Self::leave_full_party(cx);
+        self.loaded = false;
         self.toggle_loading(cx, true, true);
         Self::set_start_interactable(cx, false);
         if let Some(n) = self.lobby_mut().net_mut() {
@@ -1130,22 +1174,21 @@ impl CustomGame {
     }
 
     /// (the port's own) The third and fourth teams' columns, made like the second's (its instance's props, its
-    /// slot) with TeamIndex 2 and 3, in a row of their own under the first two (the first two's row's slot, the
-    /// first column's padding and the spacer between the two as the fourth's): every column keeps the width of
-    /// the build's two and its rows their size; the scroll box the rows are in scrolls when they pass its height.
+    /// slot) with TeamIndex 2 and 3, in a row of their own under the first two: every column has the width of the
+    /// build's two, and the teams go right, then down.
     /// Collapsed until the lobby has that many teams.
     /// Deviation: the build's lobby has two team columns; the port's Versus takes up to four teams.
     fn add_team_columns(&mut self, cx: &mut Cx<'_>) {
         let (first, second) = (Self::team(cx, 0), Self::team(cx, 1));
         let Some(row) = cx.view.tree().widget(second).parent else { return };
         let Some(scroll) = cx.view.tree().widget(row).parent else { return };
-        let props = cx.view.tree().props(second).clone();
         let gap = cx.view.tree().find_opt(row, "Spacer_103").map_or(0.0, |s| cx.view.tree().widget(s).brush_w);
+        let first_pad = cx.view.tree().widget(first).pad;
+        let props = cx.view.tree().props(second).clone();
         let (fill, pad, h, v) = {
             let x = cx.view.tree().widget(second);
             (x.fill, x.pad, x.h_align, x.v_align)
         };
-        let first_pad = cx.view.tree().widget(first).pad;
         let more = lobby_chat::plain(cx, "HorizontalBox", "MoreTeamsRow", json!({}), json!({}), "ScrollBoxSlot");
         {
             let (rpad, rh, rv) = {
@@ -1157,7 +1200,8 @@ impl CustomGame {
             (x.h_align, x.v_align) = (rh, rv);
             x.vis = Vis::Collapsed;
         }
-        MenuView::add_child(cx, scroll, more, None);
+        let at = cx.view.tree().widget(scroll).children.iter().position(|c| *c == row).map(|i| i + 1);
+        MenuView::add_child(cx, scroll, more, at);
         let me = cx.w;
         for t in 2..mvs_protocol::lobby_rules::MAX_TEAMS {
             let w = MenuView::create(cx, "WBP_CustomGameTeam");
@@ -1209,6 +1253,50 @@ impl CustomGame {
         // (a label alone: no icon)
         cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_icon(cx, None));
         self.sit_button = Some(b);
+    }
+
+    fn add_fighters_button(&mut self, cx: &mut Cx<'_>) {
+        let label = custom_text::fighters_button(0);
+        let b = self.top_button(cx, "LobbyFightersButton", &label, SETTINGS_ICON, 4, TOP_GAP, G_FIGHTERS);
+        cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_icon(cx, None));
+        wd(cx, b).vis = Vis::Collapsed;
+        self.fighters_button = Some(b);
+    }
+
+    /// The list was fixed at admission. Hide the button in vanilla and offline games.
+    fn show_fighters(&mut self, cx: &mut Cx<'_>) {
+        let Some(b) = self.fighters_button else { return };
+        let list = cx.view.session.online.session.as_ref().map_or(&[][..], |s| &s.fighters);
+        if !self.loaded || !self.lobby().online() || self.local() || list.is_empty() {
+            if self.fighters_shown.take().is_some() {
+                wd(cx, b).vis = Vis::Collapsed;
+                Manager::dismiss_modal(cx, lobby_fighters::MODAL);
+            }
+            return;
+        }
+        if self.fighters_shown.as_ref().is_some_and(|view| view.matches(list)) {
+            return;
+        }
+        let view = FightersView::ready(list);
+        let label = custom_text::fighters_button(list.len());
+        wd(cx, b).vis = Vis::Visible;
+        cx.visit::<ButtonSecondary, _>(b, |b, cx| b.set_label(cx, &label));
+        if let Some(w) = cx.view.manager.get_modal(lobby_fighters::MODAL) {
+            let view = view.clone();
+            cx.visit::<LobbyFighters, _>(w, |m, cx| m.set_view(cx, view));
+        }
+        self.fighters_shown = Some(view);
+    }
+
+    fn open_fighters(&mut self, cx: &mut Cx<'_>) {
+        if let Some(view) = self.fighters_shown.clone() {
+            Self::fighter_list(cx, view, self.lobby_view().team_style);
+        }
+    }
+
+    fn fighter_list(cx: &mut Cx<'_>, view: FightersView, style: u8) {
+        let Some(w) = Manager::show_modal(cx, lobby_fighters::CLASS, lobby_fighters::MODAL, "", "") else { return };
+        cx.visit::<LobbyFighters, _>(w, |m, cx| m.bind(cx, view, style));
     }
 
     /// (the port's own) A state's stop: its end on the menu's clock, from the milliseconds the host core counts down
@@ -1300,6 +1388,7 @@ impl CustomGame {
             LobbyEvent::TeamStyleUpdated(style) => {
                 self.keep_fitting_maps(cx);
                 self.update_ringouts(cx, Some(style == LobbyStyle::FreeForAll));
+                self.update_time(cx);
                 let d = Self::drop_menu(cx, "UI_DropGameMode");
                 cx.visit::<DropMenu, _>(d, |d, cx| d.set_active_by_id(cx, style.id()));
                 self.apply_team_caps(cx);
@@ -1309,10 +1398,7 @@ impl CustomGame {
                 self.update_context(cx, &ctx);
                 self.update_is_leader(cx);
             }
-            LobbyEvent::MatchDurationUpdated(sec) => {
-                let d = Self::drop_menu(cx, "UI_DropTime");
-                cx.visit::<DropMenu, _>(d, |d, cx| d.set_active_by_id(cx, &sec.to_string()));
-            }
+            LobbyEvent::MatchDurationUpdated(_) => self.update_time(cx),
             LobbyEvent::NumRingoutsForWinUpdated(_) => self.update_ringouts(cx, None),
             LobbyEvent::AllowHazardsUpdated(b) => {
                 let t = find(cx, "Toggle_Hazards");
@@ -1325,6 +1411,7 @@ impl CustomGame {
             LobbyEvent::OptionsUpdated => {
                 self.refresh_settings(cx);
                 self.update_ringouts(cx, None);
+                self.update_time(cx);
                 // (the port's own team count and Winner Stays On change the columns and the Start button)
                 self.take_stop(cx);
                 self.apply_team_caps(cx);
@@ -1371,6 +1458,15 @@ impl CustomGame {
             // OnCustomGameError: DisplayError(Text, true), a notification titled "Error!". An error before the
             // lobby's first answer (an invitation that no longer stands) leaves no lobby to show.
             LobbyEvent::Error(n) => {
+                if !self.loaded
+                    && let lobby::LobbyNote::Fighters(required) = &n
+                    && let crate::menu::online::FighterPool::Ready(enabled) = &cx.view.session.online.fighter_pool
+                    && let Some(view) = FightersView::changes(required, enabled)
+                {
+                    self.rejected_fighters = Some(view);
+                    Manager::dismiss_modal(cx, &self.base.modal_id);
+                    return;
+                }
                 let title = cx.view.game_text(super::main_menu::NOTICE_TITLE).to_string();
                 Self::note(cx, &title, &note_text(&n));
                 if self.start_wait.is_some() {
@@ -1515,7 +1611,15 @@ impl CustomGame {
                 list.extend(v);
             }
         }
-        for b in [self.code_button, self.code_view, self.settings_button, self.name_button].into_iter().flatten() {
+        let own = [
+            self.code_button,
+            self.code_view,
+            self.settings_button,
+            self.sit_button,
+            self.fighters_button,
+            self.name_button,
+        ];
+        for b in own.into_iter().flatten() {
             list.push(cx.view.tree().find_in(b, "UI_Interactor"));
         }
         if let Some(c) = &self.chat {
@@ -1563,13 +1667,42 @@ impl CustomGame {
         }
         wd(cx, heading).text = if stocks { custom_text::STOCKS.to_string() } else { self.ringouts_label.clone() };
         if ffa && !stocks {
-            Self::set_ringouts_label(cx, "Highest Score Wins");
+            Self::set_ringouts_label(cx, custom_text::HIGHEST_SCORE_WINS);
         } else {
             let d = Self::drop_menu(cx, "UI_DropRingouts");
             cx.visit::<DropMenu, _>(d, |d, cx| d.set_active_by_id(cx, &count.to_string()));
         }
         let m = Self::main_interactor(cx, "UI_DropRingouts");
         interactor::set_interactable(cx, m, leader && (!ffa || stocks));
+    }
+
+    /// The clock is the only end to Free For All without stocks. A style or stock change can also reset the
+    /// lobby's time, without a separate matchDuration event.
+    fn update_time(&mut self, cx: &mut Cx<'_>) {
+        let rules = self.lobby().rules();
+        let timed = rules.requires_time_limit();
+        let selected = rules.match_duration.to_string();
+        let d = Self::drop_menu(cx, "UI_DropTime");
+        let changed = timed != self.all_times.is_some();
+        if changed {
+            let items = if let Some(all) = self.all_times.take() {
+                all
+            } else {
+                let mut all =
+                    cx.view.tree().props(d).get("Items").and_then(Value::as_array).cloned().unwrap_or_default();
+                self.all_times = Some(all.clone());
+                all.retain(|i| i.get(P_ID).and_then(Value::as_str) != Some("0"));
+                all
+            };
+            cx.view.tree_mut().set_prop(d, "Items", Value::Array(items));
+        }
+        cx.visit::<DropMenu, _>(d, |m, cx| {
+            if changed {
+                m.initialize(cx);
+                DropMenu::update_context(cx, &self.base.context, None);
+            }
+            m.set_active_by_id(cx, &selected);
+        });
     }
 
     fn set_game_mode_from_dropdown(&mut self, cx: &mut Cx<'_>, id: &str) {
@@ -1672,7 +1805,7 @@ impl CustomGame {
         };
         let tf = Self::team(cx, 2);
         wd(cx, tf).vis = if ffa { Vis::Visible } else { Vis::Collapsed };
-        // (a column a team: the port's own third and fourth teams' in the row under the build's two)
+        // (a block a team: the port's own third and fourth teams' in the row under the build's two)
         let more = !ffa && teams.len() > 2;
         if let (Some(row), Some(rest)) = (self.more_row, self.more_rest) {
             wd(cx, row).vis = if more { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
@@ -1684,7 +1817,11 @@ impl CustomGame {
             wd(cx, c).vis = if shown { Vis::Visible } else { Vis::Collapsed };
             if shown {
                 let (team, i) = (&teams[t], i32::try_from(t).expect("a team"));
-                cx.visit::<CustomGameTeam, _>(c, |c, cx| c.populate(cx, leader, &leader_id, team, i, slots, &facts));
+                cx.view.tree_mut().set_prop(c, "MaxPlayers", json!(versus_cap(teams.len())));
+                cx.visit::<CustomGameTeam, _>(c, |c, cx| {
+                    c.set_low(cx, more);
+                    c.populate(cx, leader, &leader_id, team, i, slots, &facts);
+                });
             }
         }
         if ffa {
@@ -1723,6 +1860,8 @@ impl CustomGame {
         if beside_chat {
             set_vis(cx, "JoinSpectatorOrPlayer", vis);
             set_vis(cx, "SpectatorPanel", vis);
+            let heading = find(cx, "SpectatorHeading");
+            wd(cx, heading).text = custom_text::spectators_heading(spectators.len(), MAX_SPECTATORS);
         }
         // (WCG @21261: the divider's EXPERIMENTAL tag shows under the same test as the divider and the box)
         set_vis(cx, "UI_PM_Experimental", vis);
@@ -1746,23 +1885,14 @@ impl CustomGame {
                 let x = wd(cx, w);
                 x.pad = Margin { l: SLOT_PADDING, t: SLOT_PADDING, r: SLOT_PADDING, b: SLOT_PADDING };
                 if beside_chat {
-                    x.pad = Margin { l: SLOT_PADDING / 2.0, t: 0.0, r: SLOT_PADDING / 2.0, b: 0.0 };
                     x.row = (i / SLOTS_BESIDE_CHAT) as i32;
                     x.col = (i % SLOTS_BESIDE_CHAT) as i32;
-                    x.h_align = HAlign::Center;
-                    x.v_align = VAlign::Center;
+                    (x.h_align, x.v_align) = (HAlign::Fill, VAlign::Fill);
                 }
             }
             MenuView::add_child(cx, at, w, None);
-            if beside_chat && spectators.get(i).is_none() {
-                // (an empty slot's Add button as small as a name's buttons, not the slot's width)
-                let add = cx.view.tree().find_in(w, "Button_AddPlayer");
-                if let Some(b) = cx.view.tree().widget(add).children.first().copied() {
-                    let x = wd(cx, b);
-                    (x.w_override, x.h_override) = (ADD_SIZE, ADD_SIZE);
-                }
-                let a = wd(cx, add);
-                (a.h_align, a.v_align) = (HAlign::Center, VAlign::Center);
+            if beside_chat {
+                cx.visit::<LobbySpectator, _>(w, |c, cx| c.as_bar(cx));
             }
             let s = spectators.get(i).cloned();
             cx.visit::<LobbySpectator, _>(w, |c, cx| {
@@ -1859,6 +1989,15 @@ impl CustomGame {
         self.lobby().can_start_match() && self.start_blockers(cx).is_empty()
     }
 
+    /// Who the start waits for: the players not ready.
+    fn waiting_line(&self) -> String {
+        let l = self.lobby();
+        let players = l.players();
+        let names: Vec<&str> =
+            players.iter().filter(|p| !p.is_bot && !l.is_ready(&p.account_id)).map(|p| p.username.as_str()).collect();
+        custom_text::waiting_for(&names)
+    }
+
     /// The last blocker of the list is the one shown.
     fn update_start_match_enabled(&mut self, cx: &mut Cx<'_>) {
         // (Winner Stays On's stop: its own words over the Start button, `show_rotation`)
@@ -1869,17 +2008,23 @@ impl CustomGame {
         let (leader, ready_button) = (self.lobby().am_i_leader(), self.lobby().has_ready_button());
         let (blockers, can) = (self.start_blockers(cx), self.can_start(cx));
         if leader {
+            // Deviation: the players not ready are named, where the build says "Not all players are ready".
+            let line =
+                blockers.last().map(|b| if *b == BLOCKER_NOT_READY { self.waiting_line() } else { (*b).to_string() });
             let error = find(cx, "ErrorInfoText");
             let w = wd(cx, error);
-            match blockers.last() {
-                Some(b) => {
+            match line {
+                Some(t) => {
                     w.vis = Vis::SelfHitTestInvisible;
-                    w.text = (*b).to_string();
+                    w.text = t;
                 }
                 None => w.vis = Vis::Hidden,
             }
             Self::set_start_interactable(cx, can);
         } else {
+            // (the line of one who led the lobby until now)
+            let error = find(cx, "ErrorInfoText");
+            wd(cx, error).vis = Vis::Hidden;
             let label = self.ready_label();
             let b = find(cx, "Btn_StartMatch");
             cx.visit::<ButtonMain, _>(b, |b, cx| b.set_label(cx, &label));
@@ -1999,7 +2144,7 @@ impl CustomGame {
             picked: self.cached_selected_maps.clone(),
             big: shape.big,
             multi: true,
-            rules: self.rules_line(),
+            rules: Self::rules_line(self.lobby().rules()),
             accept: Some(custom_text::CONFIRM_WORD),
             backdrop: true,
             weather: true,
@@ -2013,16 +2158,23 @@ impl CustomGame {
         });
     }
 
-    /// (the port's own) The stage select screen's rules line: the teams, the ring-outs and the time.
-    fn rules_line(&self) -> String {
-        let r = self.lobby().rules();
+    /// The stage select screen shows what decides the match, including shared lives for three or four teams.
+    fn rules_line(r: &LobbyRules) -> String {
         let style = match r.team_style {
             LobbyStyle::FreeForAll => custom_text::RULES_FFA.to_string(),
             LobbyStyle::Versus => r.teams.iter().map(|t| t.len().max(1).to_string()).collect::<Vec<_>>().join(" vs "),
         };
-        let ringouts = custom_text::ringouts(r.num_ringouts_for_win as i32);
-        let time = custom_text::minutes((r.match_duration / 60) as i32);
-        custom_text::rules_line(&[style, ringouts, time])
+        let count = r.num_ringouts_for_win;
+        let objective = if r.requires_time_limit() {
+            custom_text::HIGHEST_SCORE_WINS.to_string()
+        } else if r.options.stocks {
+            custom_text::stocks(count)
+        } else if r.team_count() > 2 {
+            custom_text::team_lives(count)
+        } else {
+            custom_text::ringouts(count)
+        };
+        custom_text::rules_line(&[style, objective, custom_text::match_time(r.match_duration)])
     }
 
     /// The settings modals' state.
@@ -2155,7 +2307,9 @@ impl CustomGame {
                 self.lobby_mut().join_team(id, to);
                 let (this, other) = (self.column(cx, from), self.column(cx, to));
                 cx.view.tree_mut().remove(*row);
-                fit_cell(cx, *row);
+                if let Some(cell) = cx.visit::<CustomGameTeam, _>(other, |t, _| t.cell()) {
+                    fit_cell(cx, *row, cell);
+                }
                 let bx = cx.view.tree().find_in(other, "CustomGamePlayers");
                 cx.view.tree_mut().add(bx, *row);
                 cx.visit::<CustomGameTeam, _>(this, |t, cx| {
@@ -2254,6 +2408,7 @@ impl Modal for CustomGame {
         self.add_code_view(cx);
         self.add_settings_button(cx);
         self.add_sit_button(cx);
+        self.add_fighters_button(cx);
         self.add_name_button(cx);
         self.add_link_line(cx);
         self.show_link(cx);
@@ -2277,6 +2432,9 @@ impl Modal for CustomGame {
 
     fn post_dismiss(&mut self, cx: &mut Cx<'_>) {
         self.base.post_dismiss(cx);
+        if let Some(view) = self.rejected_fighters.take() {
+            Self::fighter_list(cx, view, 0);
+        }
     }
 
     /// Not a cancel (the sidebar's back button, "globalnavstepback"): straight to the leave step (@19316); a cancel
@@ -2397,6 +2555,7 @@ impl Controller for CustomGame {
         self.fade_back_in(cx);
         self.show_link(cx);
         self.show_title(cx);
+        self.show_fighters(cx);
         if self.stop_ends.is_some() {
             self.show_rotation(cx);
         }
@@ -2415,6 +2574,7 @@ impl Controller for CustomGame {
         Manager::dismiss_modal(cx, SETTINGS_MODAL);
         Manager::dismiss_modal(cx, EXPERIMENTAL_MODAL);
         Manager::dismiss_modal(cx, NAME_MODAL);
+        Manager::dismiss_modal(cx, lobby_fighters::MODAL);
         let me = cx.w;
         cx.view.manager.on_key_input.remove(Handler { owner: me, id: G_KEY });
         if let Some(c) = self.chat.take() {
@@ -2482,9 +2642,11 @@ impl Controller for CustomGame {
                 }
             }
             G_DROP_TIME => {
-                if let Some((_, s)) = arg.downcast_ref::<(i32, String)>() {
-                    let n = s.parse::<u32>().unwrap_or(0);
-                    self.lobby_mut().set_match_duration(n);
+                if let Some((_, s)) = arg.downcast_ref::<(i32, String)>()
+                    && let Ok(sec) = s.parse::<u32>()
+                    && (sec != 0 || !self.lobby().rules().requires_time_limit())
+                {
+                    self.lobby_mut().set_match_duration(sec);
                 }
             }
             G_HAZARDS => {
@@ -2576,6 +2738,7 @@ impl Controller for CustomGame {
                 let on = !self.sits_out();
                 self.lobby_mut().sit_out(on);
             }
+            G_FIGHTERS => self.open_fighters(cx),
             G_OPTION => {
                 if let Some((key, value)) = arg.downcast_ref::<super::custom_settings::OptionRequest>()
                     && let Some(l) = self.lobby.as_mut()
@@ -2658,6 +2821,26 @@ mod switch_tests {
 
     fn team(n: usize) -> Vec<LobbyPlayer> {
         (0..n).map(|i| LobbyPlayer { account_id: format!("p{i}"), ..LobbyPlayer::default() }).collect()
+    }
+
+    #[test]
+    fn stage_select_names_the_actual_win_condition_and_time() {
+        let mut r = LobbyRules::new();
+        r.teams = vec![team(2), team(1)];
+        assert_eq!(CustomGame::rules_line(&r), "2 vs 1 · 4 ringouts · 7 min");
+        r.teams.push(team(1));
+        r.num_ringouts_for_win = 1;
+        r.set_match_duration(65);
+        assert_eq!(CustomGame::rules_line(&r), "2 vs 1 vs 1 · 1 team life · 1:05");
+        r.options.stocks = true;
+        r.set_match_duration(0);
+        assert_eq!(CustomGame::rules_line(&r), "2 vs 1 vs 1 · 1 stock · Unlimited");
+        r.set_team_style(LobbyStyle::FreeForAll);
+        r.num_ringouts_for_win = 4;
+        assert_eq!(CustomGame::rules_line(&r), "Free for all · 4 stocks · Unlimited");
+        r.set_option(OptionKey::Stocks, OptionValue::Bool(false));
+        r.set_match_duration(150);
+        assert_eq!(CustomGame::rules_line(&r), "Free for all · Highest Score Wins · 2:30");
     }
 
     #[test]

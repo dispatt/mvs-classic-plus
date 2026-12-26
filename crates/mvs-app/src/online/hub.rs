@@ -10,6 +10,8 @@
 //! online list (who), and this player's presence on it (name, icon, busy, the two settings) is published through the
 //! net service.
 
+mod admission;
+
 use std::collections::BTreeMap;
 
 use mvs_net::backend::BackendKind;
@@ -129,6 +131,9 @@ pub struct OnlineHub {
     notice_at: f64,
     refused_at: f64,
     lobby: Option<mvs_protocol::lobby_rules::LobbyData>,
+    /// (the port's own) The roster required by the lobby and the one offered by this player.
+    fighters: Vec<mvs_protocol::fighters::LobbyFighter>,
+    admission: admission::Admission,
     party: Option<PartyView>,
     /// The fighter this player's main menu shows (`set_menu_fighter`), and the last one sent to the service.
     menu_fighter: Option<MenuFighter>,
@@ -454,6 +459,8 @@ impl OnlineHub {
             notice_at: f64::NEG_INFINITY,
             refused_at: f64::NEG_INFINITY,
             lobby: None,
+            fighters: Vec::new(),
+            admission: admission::Admission::default(),
             party: None,
             menu_fighter: None,
             fighter_sent: None,
@@ -617,6 +624,7 @@ impl OnlineHub {
             self.set_icon(prefs.icon.clone());
         }
         self.prefs = prefs;
+        self.refresh_fighters(now);
         self.poll(now);
         self.view()
     }
@@ -628,6 +636,7 @@ impl OnlineHub {
             self.event(e, of, now);
         }
         self.pump(now);
+        self.resume_admission();
         self.publish();
         self.send_menu_fighter();
         self.log_state();
@@ -722,6 +731,7 @@ impl OnlineHub {
             host: matches!(self.target, Some(SessionTarget::Host)),
             lobby: self.lobby.clone(),
             queued: self.queue_session,
+            fighters: self.fighters.clone(),
         });
         let pre_match = self.queue.as_ref().map(|q| {
             Box::new(PreMatchView {
@@ -730,6 +740,7 @@ impl OnlineHub {
             })
         });
         OnlineView {
+            fighter_pool: self.admission.pool.clone(),
             now: self.clock(),
             connected: self.port.status.online || self.fake_online,
             line,
@@ -947,7 +958,8 @@ impl OnlineHub {
                 // (a member gone takes its fighter with it)
                 let members = self.party.as_ref().map(|p| p.members.as_slice()).unwrap_or_default();
                 self.party_fighters.retain(|id, _| members.iter().any(|m| m.id == *id));
-                let full = self.party_full().is_some();
+                let current = self.party_full();
+                let full = current.is_some();
                 // PGI OpenPartyDisbandedNotification (@49359), fired by native code: the one a full party ended under
                 // without its own leave (the member its leader left, the leader its member left) is told.
                 // Unverified: which side the build tells and on which party change (native, the spec's N2).
@@ -957,13 +969,15 @@ impl OnlineHub {
                 if full || !was_full {
                     self.party_leaving = false;
                 }
-                // the party's search ends under this game when the party does
-                if self.party.as_ref().is_none_or(|p| p.members.len() < 2) {
-                    let mut out = Vec::new();
-                    if let Some(q) = &mut self.queue {
-                        q.party_ended(KickNote::PartySearchEnded, &mut out);
-                    }
+                // The queue screen and its ticket keep the members they opened with. End a stale search now,
+                // including a join still waiting for the server or for the enabled fighters to be checked.
+                let mut out = Vec::new();
+                if self.queue_session
+                    && let Some(q) = &mut self.queue
+                    && q.party_changed(current.as_ref(), &mut out)
+                {
                     self.q_out(out);
+                    self.close();
                 }
                 return;
             }
@@ -1058,7 +1072,7 @@ impl OnlineHub {
         let icon = Some(self.prefs.icon.clone());
         // (the release's semver, as platform appVersion: the host core keeps only a bare version)
         let app = mvs_version::VERSION.to_owned();
-        // (epic, rtt and direct are the net service's to add; this game takes a lobby match's rematch vote)
+        // (epic, rtt, direct and servers are the net service's to add; this game takes a lobby match's rematch vote)
         self.send(&ClientMessage::Hello {
             proto: PROTOCOL,
             name: name.clone(),
@@ -1067,6 +1081,7 @@ impl OnlineHub {
             epic: None,
             rtt: None,
             direct: None,
+            servers: None,
             rematch: Some(true),
         });
         self.hello = Some(Hello { name, until: now + ANSWER_MS, claim });
@@ -1102,7 +1117,7 @@ impl OnlineHub {
         self.queue_session = false;
         self.playing = false;
         self.hello = None;
-        self.lobby = None;
+        self.no_lobby();
         self.queue_held.clear();
         self.path = None;
         self.match_path = None;
@@ -1121,6 +1136,10 @@ impl OnlineHub {
     }
 
     fn message(&mut self, m: ServerMessage, now: f64) {
+        if self.queue.as_ref().is_some_and(|q| q.stale(&m)) {
+            eprintln!("mvs: online: a match found for an earlier search is dropped");
+            return;
+        }
         if matches!(m, ServerMessage::PmBegin(_) | ServerMessage::QueueFound(_)) {
             self.match_path = None;
         }
@@ -1141,6 +1160,11 @@ impl OnlineHub {
             // a custom lobby's pre-match and match: busy from its pm.begin to its record, its pre-match's end or the
             // match's end for all
             ServerMessage::PmBegin(b) => {
+                if !mvs_protocol::fighters::same_gameplay(self.admission.pins(), &b.fighters) {
+                    self.send(&ClientMessage::PmLeave);
+                    self.refuse_fighters(b.kind == PmKind::Queue);
+                    return;
+                }
                 self.playing = true;
                 self.playing_mode = if b.watcher.is_some() { None } else { b.mode };
                 self.playing_as = if b.watcher.is_some() {
@@ -1156,10 +1180,21 @@ impl OnlineHub {
                     .collect();
                 self.recent.met(&met, &self.me(), wall_ms());
             }
+            ServerMessage::LobbyError { why: mvs_protocol::messages::LobbyErrorWhy::Fighters, .. } => {
+                eprintln!("mvs: online lobby refused: fighters");
+            }
+            ServerMessage::QueueState { why: Some(mvs_protocol::messages::QueueWhy::Fighters), .. } => {
+                eprintln!("mvs: online queue refused: fighters");
+            }
             ServerMessage::PmEnd { .. } => self.playing = false,
-            ServerMessage::MatchRecord { .. } => {
+            ServerMessage::LobbyFighterList { fighters } => self.fighters.clone_from(fighters),
+            ServerMessage::MatchRecord { record, modded, .. } => {
                 self.playing = false;
-                if let Ok(v) = serde_json::to_value(&m) {
+                // Records can arrive after a reconnect into a different lobby.
+                // Use the roster flag of the completed match, even with two base picks.
+                let custom =
+                    *modded || record.players.iter().any(|p| mvs_protocol::fighters::is_fighter_key(&p.character));
+                if !custom && let Ok(v) = serde_json::to_value(&m) {
                     self.records.push(v);
                 }
             }
@@ -1257,7 +1292,10 @@ impl OnlineHub {
         if let Some(i) = &mut self.inbox
             && matches!(
                 m,
-                ServerMessage::MatchGo { .. } | ServerMessage::MatchLeft { .. } | ServerMessage::MatchDesync { .. }
+                ServerMessage::MatchGo { .. }
+                    | ServerMessage::MatchLeft { .. }
+                    | ServerMessage::MatchAway { .. }
+                    | ServerMessage::MatchDesync { .. }
             )
         {
             i.messages.push(m.clone());
@@ -1406,6 +1444,18 @@ impl OnlineHub {
     // ---------- the commands ----------
 
     fn send(&mut self, m: &ClientMessage) {
+        match m {
+            ClientMessage::LobbyEnter { .. } | ClientMessage::LobbyJoin { .. } | ClientMessage::QueueJoin { .. } => {
+                self.request_admission(m.clone());
+                return;
+            }
+            ClientMessage::LobbyLeave | ClientMessage::QueueCancel | ClientMessage::PmLeave => self.cancel_admission(),
+            _ => {}
+        }
+        self.send_now(m);
+    }
+
+    fn send_now(&mut self, m: &ClientMessage) {
         let now = self.clock();
         if self.queue_session
             && let Some(f) = &mut self.fake
@@ -1488,7 +1538,7 @@ impl OnlineHub {
         self.session_me.clear();
         self.queue_session = matches!(target, SessionTarget::Queue);
         self.playing = false;
-        self.lobby = None;
+        self.no_lobby();
         self.hello = None;
         self.client = Some(NetClient::open(&mut self.port, target.clone(), now, true, self.lag));
         self.target = Some(target);
@@ -1502,8 +1552,32 @@ impl OnlineHub {
         self.target = None;
         self.queue_session = false;
         self.playing = false;
-        self.lobby = None;
+        self.no_lobby();
         self.hello = None;
+    }
+
+    // Out of the lobby: its fighters go with it, and the next one is told anew.
+    fn no_lobby(&mut self) {
+        self.lobby = None;
+        self.fighters.clear();
+        self.admission.clear();
+    }
+
+    /// The initial queue match (queue.found), rematches, spectators and
+    /// lobby games all use the same set agreed at admission.
+    #[cfg(feature = "custom-fighters")]
+    pub(super) fn pin_match(&self, setup: &mvs_sim::MatchSetup) -> Option<crate::packages::online::Held> {
+        crate::packages::online::Held::begin(self.data.clone(), self.admission.pins(), setup)
+    }
+
+    /// (the port's own) The online match just started could not load here: it is left before its go, and the core
+    /// tells the others who left.
+    pub fn match_not_loaded(&mut self) {
+        // (a match with no other human has its match.leave from `local_over`)
+        if self.local.is_none() {
+            self.match_inbox(false);
+            self.send(&ClientMessage::MatchLeave);
+        }
     }
 
     /// A screen's command; `loadout` this game's loadout for a character (menu/loadout.ts localNetLoadout).
@@ -1636,12 +1710,13 @@ impl OnlineHub {
     /// This game's role in a full party (the queue screen's PreMatchSetup.party; None: no full party).
     pub fn view_party_role(&self) -> Option<mvs_ui::menu::online::PartyRole> {
         use mvs_ui::menu::online::PartyRole;
-        self.party_full().map(|(leader, _)| if leader { PartyRole::Leader } else { PartyRole::Member })
+        self.party_full().map(|p| if p.leader { PartyRole::Leader } else { PartyRole::Member })
     }
 
-    fn party_full(&self) -> Option<(bool, QueueParty)> {
+    fn party_full(&self) -> Option<PartyQueue> {
         let p = self.party.as_ref().filter(|p| p.members.len() >= 2)?;
-        Some((p.leader == p.me, QueueParty { members: p.members.iter().map(|m| m.id.clone()).collect() }))
+        let list = QueueParty { members: p.members.iter().map(|m| m.id.clone()).collect() };
+        Some(PartyQueue { leader: p.leader == p.me, list })
     }
 
     /// The party's first member other than this player (PreMatch's OnPartyChanged @22509-23164: the loop over
@@ -1671,10 +1746,13 @@ impl OnlineHub {
         let other = self.party_other();
         let mut out = Vec::new();
         let took = self.queue.as_mut().is_some_and(|q| q.party_say(say, &other, now, &mut out));
+        if took && matches!(say, PartySay::Home) {
+            self.cancel_admission();
+        }
         self.q_out(out);
         if !took && self.party.as_ref().is_some_and(|p| p.leader != p.me && p.leader == from) {
             match say {
-                PartySay::Open { modes } if self.queue.is_none() => {
+                PartySay::Open { modes } if self.queue.is_none() || !self.queue_session => {
                     self.held_open = Some((modes.clone(), now + OPEN_HOLD_MS));
                 }
                 // (the leader left its queue before this member came to it)
@@ -1691,7 +1769,7 @@ impl OnlineHub {
     /// the party ended or the hold is over. Returns the modes it followed.
     pub fn follow_open(&mut self, now: f64) -> Option<Vec<QueueMode>> {
         let until = self.held_open.as_ref()?.1;
-        let member = self.party_full().is_some_and(|(leader, _)| !leader);
+        let member = self.party_full().is_some_and(|p| !p.leader);
         if self.queue.is_some() || !member || now > until {
             self.held_open = None;
             return None;
@@ -1712,7 +1790,7 @@ impl OnlineHub {
         // (a full party queues no 1v1: WBP_MatchOptions @1248-1457 turns its card off)
         let modes: Vec<QueueMode> =
             if party.is_some() { modes.into_iter().filter(|m| *m != QueueMode::OneVOne).collect() } else { modes };
-        if self.queue.as_ref().is_some_and(|q| q.modes != modes) {
+        if self.queue.as_ref().is_some_and(|q| q.modes != modes || !self.queue_session) {
             self.end_queue();
         }
         if self.queue.is_none() {
@@ -1724,7 +1802,6 @@ impl OnlineHub {
             } else {
                 self.open(SessionTarget::Queue, now);
             }
-            let party = party.map(|(leader, list)| PartyQueue { leader, list });
             let q = QueueSession::new(modes.clone(), party, self.compat.clone(), self.cosmetics.clone());
             let mut out = Vec::new();
             q.opened(&mut out);
@@ -1840,6 +1917,9 @@ impl OnlineHub {
     }
 
     fn queue_cmd(&mut self, c: PreMatchCmd, loadout: &dyn Fn(&str) -> Option<NetLoadout>, now: f64) {
+        if self.admission.waiting_ready && matches!(c, PreMatchCmd::LocalUnlocked | PreMatchCmd::CancelMatchmaking) {
+            self.cancel_admission();
+        }
         let mut out = Vec::new();
         let Some(q) = &mut self.queue else { return };
         match c {
@@ -1849,6 +1929,9 @@ impl OnlineHub {
                 q.local_locked(p);
             }
             PreMatchCmd::LocalUnlocked => q.local_unlocked(&mut out),
+            PreMatchCmd::StartMatchmaking if q.mine.is_some() && q.party.as_ref().is_some_and(|p| !p.leader) => {
+                return self.member_ready(now);
+            }
             PreMatchCmd::StartMatchmaking => q.start_matchmaking(now, &mut out),
             PreMatchCmd::CancelMatchmaking => q.cancel_matchmaking(&mut out),
             PreMatchCmd::PerksLocked(perks) => QueueSession::perks_locked(&perks, &mut out),
@@ -2072,12 +2155,12 @@ mod tests {
         Prefs { name: "Me".into(), icon: "icon_a".into(), listed: true, invites }
     }
 
-    fn hub() -> (OnlineHub, std::rc::Rc<std::cell::RefCell<fake::Wire>>) {
+    pub(super) fn hub() -> (OnlineHub, std::rc::Rc<std::cell::RefCell<fake::Wire>>) {
         let (p, w) = fake::port();
         (OnlineHub::new(p, None, "c1".into(), Tables::default(), 0.0), w)
     }
 
-    fn sent(w: &std::rc::Rc<std::cell::RefCell<fake::Wire>>) -> Vec<String> {
+    pub(super) fn sent(w: &std::rc::Rc<std::cell::RefCell<fake::Wire>>) -> Vec<String> {
         w.borrow()
             .posted
             .iter()
@@ -2086,6 +2169,63 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn row(id: &str) -> mvs_protocol::fighters::FighterRow {
+        mvs_protocol::fighters::FighterRow {
+            id: id.into(),
+            name: "One".into(),
+            version: 1,
+            page: String::new(),
+            play: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn a_modded_match_with_only_base_fighters_is_no_record() {
+        use mvs_protocol::profile::{MatchRecord, MatchRecordPlayer};
+        let (mut h, _) = hub();
+        let fighter = row("mod.a.one");
+        h.admission.sent = Some(vec![fighter]);
+        let players =
+            ["shaggy", "bugs"].map(|c| MatchRecordPlayer { character: c.into(), ..Default::default() }).into();
+        let record = MatchRecord { players, ..Default::default() };
+        h.message(
+            ServerMessage::MatchRecord {
+                record: record.clone(),
+                modded: false,
+                game: 1,
+                totals: true,
+                trackers: None,
+                left: None,
+            },
+            0.,
+        );
+        assert_eq!(h.records.len(), 1, "late vanilla result in a modded lobby");
+        h.no_lobby();
+        h.message(
+            ServerMessage::MatchRecord { record, modded: true, game: 1, totals: false, trackers: None, left: None },
+            0.,
+        );
+        assert_eq!(h.records.len(), 1, "late modded result after leaving");
+    }
+
+    #[test]
+    fn a_match_with_a_custom_fighter_is_no_record() {
+        use mvs_protocol::profile::{MatchRecord, MatchRecordPlayer};
+        let (mut h, _) = hub();
+        for (characters, kept) in [(["shaggy", "mod.a.one"], 0), (["mod.a.one", "shaggy"], 0), (["shaggy", "bugs"], 1)]
+        {
+            h.playing = true;
+            let players = characters.map(|c| MatchRecordPlayer { character: c.into(), ..Default::default() }).into();
+            let record = MatchRecord { players, ..Default::default() };
+            h.message(
+                ServerMessage::MatchRecord { record, modded: false, game: 1, totals: true, trackers: None, left: None },
+                0.0,
+            );
+            assert_eq!(h.records.len(), kept);
+            assert!(!h.playing);
+        }
     }
 
     #[test]
@@ -2259,8 +2399,14 @@ mod tests {
         w.borrow_mut().events = vec![NetEvent::Status { online: true, me: "p1".into(), why: StatusWhy::Online }];
         h.frame(prefs(true), 0.0);
         h.run(OnlineCmd::Open(SessionTarget::Host), &|_| None, 0.0);
-        let path = ServerMessage::PmPath { referee: 0, ms: vec![Some(0), Some(64)], far: vec![false, false] };
-        let go = ServerMessage::MatchGo { in_ms: 100, peers: vec!["p1".into(), "p2".into()], referee: "p1".into() };
+        let path =
+            ServerMessage::PmPath { referee: 0, ms: vec![Some(0), Some(64)], far: vec![false, false], server: None };
+        let go = ServerMessage::MatchGo {
+            in_ms: 100,
+            peers: vec!["p1".into(), "p2".into()],
+            referee: "p1".into(),
+            secret: None,
+        };
         w.borrow_mut().events = vec![
             NetEvent::Opened { code: "r-1".into(), me: "p1".into(), chosen: true, on: SessionOn::Relay },
             msg(&ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
@@ -2507,7 +2653,8 @@ mod tests {
                 { "id": "b", "name": "Bob", "team": 1, "character": "", "skin": "", "bot": false },
             ] });
         let begin: ServerMessage = serde_json::from_value(begin).unwrap();
-        let path = ServerMessage::PmPath { referee: 1, ms: vec![Some(120), Some(0)], far: vec![false, false] };
+        let path =
+            ServerMessage::PmPath { referee: 1, ms: vec![Some(120), Some(0)], far: vec![false, false], server: None };
         w.borrow_mut().events = vec![
             NetEvent::Opened { code: "r-1".into(), me: "a".into(), chosen: true, on: SessionOn::Relay },
             msg(&ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
@@ -2551,6 +2698,214 @@ mod tests {
 
     fn leader_says(say: PartySay) -> NetEvent {
         NetEvent::PartySay { from: "p1".into(), say }
+    }
+
+    fn queue_ready(me: &str) -> Vec<NetEvent> {
+        vec![
+            NetEvent::Opened { code: String::new(), me: me.into(), chosen: true, on: SessionOn::Relay },
+            msg(&ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
+        ]
+    }
+
+    fn lock_and_search(h: &mut OnlineHub) {
+        let pick = mvs_ui::menu::online::NetPick { character: "shaggy".into(), skin: String::new() };
+        for c in [PreMatchCmd::ScreenUp, PreMatchCmd::LocalLocked(pick), PreMatchCmd::StartMatchmaking] {
+            h.run(OnlineCmd::PreMatch(c), &|_| None, 2.0);
+        }
+    }
+
+    #[test]
+    fn a_teammate_joining_ends_a_solo_search_for_either_invite_order() {
+        for invite_first in [true, false] {
+            let (mut h, w) = hub();
+            let invite = |h: &mut OnlineHub, now| {
+                h.run(OnlineCmd::Party(PartyCmd::Invite { to: "p2".into() }), &|_| None, now);
+                let mut pending = party_of_two("p1");
+                if let NetEvent::Party { party: Some(p), .. } = &mut pending {
+                    p.members.truncate(1);
+                }
+                w.borrow_mut().events = vec![pending];
+                h.frame(prefs(true), now);
+            };
+            if invite_first {
+                invite(&mut h, 0.0);
+            }
+            let modes = vec![QueueMode::TwoVTwo];
+            h.queue_open(modes.clone(), 0.0);
+            w.borrow_mut().events = queue_ready("p1");
+            h.frame(prefs(true), 1.0);
+            lock_and_search(&mut h);
+            w.borrow_mut().events = vec![msg(&ServerMessage::QueueState { on: true, why: None, name: None })];
+            h.frame(prefs(true), 3.0);
+            if !invite_first {
+                invite(&mut h, 3.5);
+            }
+            assert!(h.queued() && h.queue.as_ref().is_some_and(|q| q.searching && q.party.is_none()));
+            w.borrow_mut().events = vec![party_of_two("p1")];
+            let v = h.frame(prefs(true), 4.0);
+            assert!(v.events.contains(&OnlineEvent::PreMatch(PreMatchEvent::Kick(KickNote::PartySearchEnded))));
+            assert!(!h.queued() && h.queue.as_ref().is_some_and(|q| !q.searching && q.next_due().is_none()));
+            assert_eq!(sent(&w).last(), Some(&ClientMessage::PmLeave.text()));
+            assert!(w.borrow().posted.iter().any(|r| matches!(r, NetRequest::Close)));
+            h.run(OnlineCmd::PreMatch(PreMatchCmd::Kick), &|_| None, 5.0);
+            h.queue_open(modes.clone(), 6.0);
+            assert_eq!(says(&w), [PartySay::Open { modes }]);
+            let party = h.queue.as_ref().and_then(|q| q.party.as_ref()).expect("queued together");
+            assert_eq!(party.list.members, ["p1", "p2"]);
+        }
+    }
+
+    #[test]
+    fn a_party_change_clears_a_join_waiting_for_the_server_or_fighter_checks() {
+        for checking in [false, true] {
+            let (mut h, w) = hub();
+            let modes = vec![QueueMode::TwoVTwo];
+            h.queue_open(modes.clone(), 0.0);
+            lock_and_search(&mut h);
+            assert!(matches!(h.queue_held.as_slice(), [ClientMessage::QueueJoin { .. }]));
+            if checking {
+                h.admission.hold_for_test(h.queue_held.pop().unwrap());
+                w.borrow_mut().events = queue_ready("p2");
+            }
+            h.screen_done(Some("TrainingContainer"));
+            w.borrow_mut().events.push(party_of_two("p2"));
+            w.borrow_mut().events.push(leader_says(PartySay::Open { modes: modes.clone() }));
+            if !checking {
+                w.borrow_mut().events.extend(queue_ready("p2"));
+            }
+            h.frame(prefs(true), 3.0);
+            assert!(h.queue_held.is_empty() && !h.queued());
+            assert!(sent(&w).iter().all(|m| !m.contains("queue.join")));
+            assert_eq!(h.lab_return(4.0), LabReturn::Note(KickNote::PartySearchEnded));
+            assert_eq!(h.follow_open(5.0), Some(modes));
+        }
+    }
+
+    #[test]
+    fn a_slow_local_check_delays_the_leaders_ticket_and_server_timeout() {
+        use crate::online::queue::JOIN_ANSWER_MS;
+
+        for cancel in [false, true] {
+            let (mut h, w) = hub();
+            let modes = vec![QueueMode::TwoVTwo];
+            let member = |say| NetEvent::PartySay { from: "p2".into(), say };
+            let joins = || sent(&w).iter().filter(|m| m.contains("queue.join")).count();
+            w.borrow_mut().events = vec![party_of_two("p1")];
+            h.frame(prefs(true), 0.0);
+            h.queue_open(modes.clone(), 0.0);
+            w.borrow_mut().events = queue_ready("p1");
+            h.frame(prefs(true), 1.0);
+            h.admission.checking_for_test = true;
+            lock_and_search(&mut h);
+            w.borrow_mut().events = vec![member(PartySay::Ready)];
+            h.frame(prefs(true), 3.0);
+            let late = JOIN_ANSWER_MS * 2.0;
+            h.frame(prefs(true), late);
+            assert!(h.queue.as_ref().is_some_and(|q| q.searching && q.next_due().is_none()));
+            assert_eq!(joins(), 0);
+            assert_eq!(says(&w), [PartySay::Open { modes: modes.clone() }]);
+            if cancel {
+                let off = ServerMessage::QueueState {
+                    on: false,
+                    why: Some(mvs_protocol::messages::QueueWhy::Cancel),
+                    name: None,
+                };
+                w.borrow_mut().events = vec![member(PartySay::Cancel), msg(&off)];
+                h.frame(prefs(true), late + 1.0);
+                h.admission.checking_for_test = false;
+                h.frame(prefs(true), late + 2.0);
+                assert!(h.queue.as_ref().is_some_and(|q| !q.searching));
+                assert_eq!(joins(), 0);
+                assert_eq!(says(&w), [PartySay::Open { modes: modes.clone() }]);
+                w.borrow_mut().events = vec![member(PartySay::Ready)];
+            }
+            let start = late + 3.0;
+            h.script_clock = Some(start);
+            h.admission.checking_for_test = false;
+            h.frame(prefs(true), start);
+            assert_eq!(joins(), 1);
+            assert_eq!(says(&w), [PartySay::Open { modes: modes.clone() }, PartySay::Queue { modes }]);
+            assert_eq!(h.queue.as_ref().unwrap().next_due(), Some(start + JOIN_ANSWER_MS));
+            h.frame(prefs(true), start + JOIN_ANSWER_MS - 1.0);
+            assert!(h.queue.as_ref().unwrap().searching);
+            let v = h.frame(prefs(true), start + JOIN_ANSWER_MS);
+            assert!(v.events.contains(&OnlineEvent::PreMatch(PreMatchEvent::Kick(KickNote::Error))));
+        }
+    }
+
+    #[test]
+    fn a_member_checks_before_ready_can_unlock_and_rechecks_at_join() {
+        let (mut h, w) = hub();
+        let modes = vec![QueueMode::TwoVTwo];
+        w.borrow_mut().events = vec![party_of_two("p2")];
+        h.frame(prefs(true), 0.0);
+        h.queue_open(modes.clone(), 0.0);
+        w.borrow_mut().events = queue_ready("p2");
+        h.frame(prefs(true), 1.0);
+        h.admission.checking_for_test = true;
+        lock_and_search(&mut h);
+        w.borrow_mut().events = vec![leader_says(PartySay::Open { modes: modes.clone() })];
+        h.frame(prefs(true), 3.0);
+        assert!(says(&w).is_empty());
+        h.run(OnlineCmd::PreMatch(PreMatchCmd::LocalUnlocked), &|_| None, 4.0);
+        h.admission.checking_for_test = false;
+        h.frame(prefs(true), 5.0);
+        assert!(says(&w).is_empty());
+        h.admission.checking_for_test = true;
+        lock_and_search(&mut h);
+        h.admission.checking_for_test = false;
+        h.frame(prefs(true), 6.0);
+        assert_eq!(says(&w), [PartySay::Ready]);
+        h.admission.checking_for_test = true;
+        w.borrow_mut().events = vec![leader_says(PartySay::Queue { modes })];
+        h.frame(prefs(true), 7.0);
+        assert!(!sent(&w).iter().any(|m| m.contains("queue.join")));
+        h.admission.checking_for_test = false;
+        h.frame(prefs(true), 8.0);
+        assert_eq!(sent(&w).iter().filter(|m| m.contains("queue.join")).count(), 1);
+        assert_eq!(says(&w), [PartySay::Ready]);
+    }
+
+    #[test]
+    fn only_a_change_of_members_or_leader_ends_a_partys_search() {
+        let (mut h, w) = hub();
+        let card = |partner: &str, name: &str| {
+            let mut party = party_of_two("p1");
+            if let NetEvent::Party { party: Some(p), .. } = &mut party {
+                p.members[1].id = partner.into();
+                p.members[1].name = name.into();
+            }
+            party
+        };
+        w.borrow_mut().events = vec![party_of_two("p1")];
+        h.frame(prefs(true), 0.0);
+        let modes = vec![QueueMode::TwoVTwo];
+        h.queue_open(modes.clone(), 0.0);
+        lock_and_search(&mut h);
+        w.borrow_mut().events = queue_ready("p1");
+        w.borrow_mut()
+            .events
+            .extend([NetEvent::PartySay { from: "p2".into(), say: PartySay::Ready }, card("p2", "New name")]);
+        h.frame(prefs(true), 3.0);
+        assert!(h.queued() && h.queue.as_ref().is_some_and(|q| q.searching));
+        w.borrow_mut().events = vec![card("p3", "New partner")];
+        let v = h.frame(prefs(true), 4.0);
+        assert!(v.events.contains(&OnlineEvent::PreMatch(PreMatchEvent::Kick(KickNote::PartySearchEnded))));
+        h.run(OnlineCmd::PreMatch(PreMatchCmd::Kick), &|_| None, 5.0);
+        assert_eq!(says(&w), [PartySay::Open { modes: modes.clone() }, PartySay::Queue { modes }]);
+    }
+
+    #[test]
+    fn a_party_change_leaves_a_found_match_in_place() {
+        let mut h = fake_queue();
+        h.poll(h.next_due().expect("join answered"));
+        let found = h.next_due().expect("match found");
+        h.poll(found);
+        assert!(h.queue.as_ref().is_some_and(|q| q.found.is_some()));
+        h.event(party_of_two("p1"), 0, found);
+        assert!(h.queue_session && h.queue.as_ref().is_some_and(|q| q.found.is_some() && q.party.is_none()));
+        h.poll(h.next_due().expect("match started"));
+        assert!(h.started.is_some());
     }
 
     #[test]

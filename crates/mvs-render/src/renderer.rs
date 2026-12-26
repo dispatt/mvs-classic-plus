@@ -275,7 +275,7 @@ pub struct Renderer {
     pub winter_at: Option<crate::winter::WinterAt>,
     /// (the port's own) A custom stage's own shapes, lights and snow (its layout's), set with the stage.
     pub(crate) stage_look: crate::stage_look::StageLook,
-    /// (the port's own) The Christmas decorations of a beta stage (`decor.rs`), set with the stage.
+    /// (the port's own) The Christmas decorations of the stage (`decor.rs`), set with the stage.
     pub(crate) decor: crate::decor::Decor,
     /// (the port's own, dev) The pictures a filmed clip stands in the stage (`card.rs`).
     cards: crate::card::Cards,
@@ -410,6 +410,13 @@ pub fn matrix_of(m: &[f32; 12]) -> M4 {
     }
     r[3][3] = 1.0;
     r
+}
+
+/// Animation and additive layers can overflow a chain of otherwise finite
+/// local scales. Check the final float32 rows, including attached meshes.
+#[cfg(feature = "custom-fighters")]
+fn finite_pose(p: &MeshPose) -> bool {
+    p.to_world.iter().chain(p.bones.iter().flatten()).all(|x| x.is_finite())
 }
 
 /// A hash of the parameter names a MaterialRef sets (scalars, vectors, textures, in its order).
@@ -624,6 +631,9 @@ impl Renderer {
     pub fn set_collection(&mut self, path: &str, rows: &[[f32; 4]]) {
         let bits: Vec<[u32; 4]> = rows.iter().map(|r| r.map(f32::to_bits)).collect();
         self.assets.set_collection(path, &bits);
+        if path == mvs_view::skins::CENTRAL_PALETTE {
+            self.particles.palette_changed();
+        }
         self.materials.set_collection(&self.gpu, path, rows);
         self.post.set_collection(&self.gpu, path, &bits);
     }
@@ -942,6 +952,11 @@ impl Renderer {
         receives_decals: bool,
         instances: Option<&Arc<IsmInstances>>,
     ) -> Result<()> {
+        #[cfg(feature = "custom-fighters")]
+        if !finite_pose(p) {
+            crate::fx::warn_once("Skipping a mesh with nonfinite pose matrices".into());
+            return Ok(());
+        }
         let lod = (p.lod as usize).min(mesh.lods.len().saturating_sub(1));
         let m = matrix_of(&p.to_world);
         let skinned = !p.bones.is_empty();
@@ -1614,6 +1629,7 @@ impl Renderer {
         }
         if stage && let Some(look) = &mut self.look {
             look.draw(&fr)?;
+            self.timer.mark(gpu, "look");
         }
         // (Storm Flood's own sky and rain take the weather's place while they are up)
         let storm = self.flood_at.as_ref().map_or(0.0, crate::flood::storm_fade);
@@ -1797,6 +1813,26 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "custom-fighters")]
+    #[test]
+    fn skip_invalid_final_transforms_even_when_each_local_scale_is_finite() {
+        let mut p = MeshPose::default();
+        assert!(finite_pose(&p));
+        p.to_world[11] = f32::NAN;
+        assert!(!finite_pose(&p));
+        p.to_world[11] = 0.;
+        let mut scale = 1_f64;
+        for _ in 0..6 {
+            scale *= 1e6;
+            p.bones.push([scale as f32; 12]);
+        }
+        assert!(finite_pose(&p));
+        p.bones.push([(scale * 1e6) as f32; 12]);
+        assert!(!finite_pose(&p));
+        p.bones.pop();
+        assert!(finite_pose(&p));
+    }
 
     #[test]
     fn matrix_of_takes_columns() {

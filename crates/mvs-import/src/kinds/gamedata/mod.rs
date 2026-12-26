@@ -117,10 +117,11 @@ pub enum Entry<'p> {
     Rumble,
     Tutorials,
     BuffSupers,
+    BuffDefaults,
 }
 
 /// The tables' paths and entries, in the list's order after the stages.
-const TABLES: [(&str, Entry<'static>); 12] = [
+const TABLES: [(&str, Entry<'static>); 13] = [
     (path::ITEMS, Entry::Items),
     (path::PERKS, Entry::Perks),
     (path::RING_OUTS, Entry::RingOuts),
@@ -133,6 +134,7 @@ const TABLES: [(&str, Entry<'static>); 12] = [
     (path::ANNOUNCER_PACKS, Entry::AnnouncerPacks),
     (path::TUTORIALS, Entry::Tutorials),
     (path::BUFF_SUPERS, Entry::BuffSupers),
+    (path::BUFF_DEFAULTS, Entry::BuffDefaults),
 ];
 
 /// The entry a listed path names, `None` for a path the kind does not list.
@@ -219,6 +221,7 @@ impl Kind for GameData {
             Entry::Input => encode(p, &input::input_defaults(cx)?),
             Entry::Rumble => encode(p, &rumble::rumble(cx)?),
             Entry::Tutorials => encode(p, &tutorial::tutorials(cx)?),
+            Entry::BuffDefaults => encode(p, &buff_supers::buff_defaults(cx)?),
             Entry::BuffSupers => encode(p, &buff_supers::buff_supers(cx)?),
         }
     }
@@ -231,7 +234,7 @@ mod tests {
     #[test]
     fn the_listed_paths() {
         let ps = paths();
-        assert_eq!(ps.len(), 58);
+        assert_eq!(ps.len(), 59);
         assert_eq!(ps[0], "/GameData/Index.Index");
         assert_eq!(ps[1], "/GameData/Char/shaggy.shaggy");
         assert!(ps.contains(&"/GameData/Char/velmapolice.velmapolice".to_owned()));
@@ -239,6 +242,7 @@ mod tests {
         assert_eq!(ps[54], "/GameData/Rumble.Rumble");
         assert_eq!(ps[55], "/GameData/AnnouncerPacks.AnnouncerPacks");
         assert_eq!(ps[56], "/GameData/Tutorials.Tutorials");
+        assert_eq!(ps[58], path::BUFF_DEFAULTS);
         assert_eq!(ps[57], "/GameData/BuffSupers.BuffSupers");
         for p in &ps {
             assert!(entry_of(p).is_some(), "{p}");
@@ -259,7 +263,8 @@ mod tests {
         };
         // (the native importer's entries the oracle's store has none of, left out on both sides: the store may be
         // either importer's)
-        let native_only = |p: &str| [path::ANNOUNCER_PACKS, path::TUTORIALS, path::BUFF_SUPERS].contains(&p);
+        let native_only =
+            |p: &str| [path::ANNOUNCER_PACKS, path::TUTORIALS, path::BUFF_SUPERS, path::BUFF_DEFAULTS].contains(&p);
         let mut ours = paths();
         ours.retain(|p| !native_only(p));
         // (a custom fighter's entry, which a store imported with a custom folder holds, is not the oracle's)

@@ -13,7 +13,8 @@
     {"id": "Perk_General_Revenge", "suffix": " (+)", "category": 1, "stacked": "1s longer if your ally also selects this perk", "values": {"AllySeconds": 1}, "bold": [[50, 35]], "bold_stacked": [[0, 9]]},
     {"id": "Perk_General_Catch", "suffix": " (+)", "description": "Touch a reeling ally to end their hitstun.", "stacked": "", "bold": [[24, 18]]},
     {"id": "Perk_General_Regroup", "suffix": " (+)", "bold": [[27, 26]], "bold_stacked": [[8, 13]]},
-    {"id": "Perk_General_BackToReality", "suffix": " (+)", "bold": [[26, 21]]}
+    {"id": "Perk_General_BackToReality", "suffix": " (+)", "bold": [[26, 21]]},
+    {"id": "Perk_C020_NerdPortals", "name": "Nerd Portals", "like": "Perk_C020_Portal", "suffix": " (+)", "description": "Unlimited portal uses.", "category": 3, "bold": [[0, 9]]}
   ],
   "buffs": {
     "Buff_BackStab_C": {"DealtDamageModPerStack": {"DamageMod": 0.1}},

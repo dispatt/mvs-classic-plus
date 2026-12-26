@@ -864,6 +864,10 @@ fn pull_end(w: &mut World, f: FighterId, end: Name, by: i32) {
         crate::chars::creature::tether::pull_end(w, f, by);
         return;
     }
+    #[cfg(feature = "custom-fighters")]
+    if crate::package::full::rescue::pull_end(w, f, end, by) {
+        return;
+    }
     // (the fork's Jason: a Resurrectionist save's pull)
     if end == crate::chars::jason::perks::RESURRECTED {
         crate::chars::jason::perks::pull_end(w, f);
@@ -960,10 +964,14 @@ const TOUCH: f64 = 1e-3;
 // location is taken not to overlap the body it stopped at; a line trace that starts inside the block is taken as a
 // hit. Not tested: a third fighter's FullBody sphere while its Hitframe is on and a C019_MortarAim's Hurtbox.
 fn release_check(w: &mut World, vic: FighterId, by: FighterId, cls: BuffClass) {
+    #[cfg(not(feature = "custom-fighters"))]
+    let _ = cls;
     let k = w.fighter(vic).body.size_scale;
     let half = capsule_half(w, vic) / k;
     let r = def_of(w, w.fighter(vic).ch).inner_cap_radius * f64::from(k);
     let (ax, ay) = (w.fighter(by).body.x, actor_y(w, by));
+    #[cfg(feature = "custom-fighters")]
+    let ay = crate::package::full::capture::floor(w, cls, by, vic, ay);
     let (vx, vy) = (w.fighter(vic).body.x, actor_y(w, vic));
     // the fork's Jason's axe: a victim taller than he is starts the sweep clear of the floor too
     let ay = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ay, |y| max(ay, y));
@@ -1123,6 +1131,11 @@ pub fn hold_begin(w: &mut World, vic: FighterId, cls: Name, by: Option<FighterId
         && b(w, vic, &mut h)
     {
         return;
+    }
+    #[cfg(feature = "custom-fighters")]
+    {
+        crate::package::script::links::interrupt(w, vic);
+        crate::package::script::links::interrupt(w, by);
     }
     w.fighter_mut(vic).holds.hold = Some(h);
     w.fighter_mut(by).holds.hold_victims.push(vic);
@@ -1314,6 +1327,10 @@ fn hold_snap(w: &mut World, vic: FighterId) {
     // and sim x is -UE Y, so a positive AttachOffset.Y is on the holder's facing side either way: +Y * facing in x.
     let nx = mesh_wx(w, by) + px * facing + oy * facing;
     let mut ny = mesh_wy(w, by) + crate::math::narrow(py) + oz;
+    #[cfg(feature = "custom-fighters")]
+    {
+        ny = crate::package::full::capture::floor(w, cls, by, vic, ny);
+    }
     // the fork's Jason's axe, buried in the floor by its slam: its victim stays on the floor
     ny = crate::chars::jason::grabs::axe_floor(w, cls, by, vic).map_or(ny, |y| max(ny, y));
     let mut nx = nx;
@@ -1380,7 +1397,7 @@ fn replace_ci(s: &str, x: u8, to: &str) -> String {
 
 /// The parent's socket choice (@469-1198, Contains and Replace ignoring case): the name with L_ made R_, or (without
 /// an L_) R_ made L_.
-fn mirror_twin(s: &str) -> String {
+pub(crate) fn mirror_twin(s: &str) -> String {
     if s.as_bytes().windows(2).any(|p| p[0].eq_ignore_ascii_case(&b'L') && p[1] == b'_') {
         replace_ci(s, b'L', "R_")
     } else {
@@ -1530,6 +1547,8 @@ pub fn grapple_to_root(w: &mut World, f: FighterId, root: GrappleRoot) {
     if w.fighter(f).holds.hold.as_ref().is_some_and(|h| h.attached) {
         warn(w, f, name!("a grapple to an actor's root over a hold is not ported"));
     }
+    #[cfg(feature = "custom-fighters")]
+    crate::package::script::links::interrupt(w, f);
     grapple_on(w, f);
     recall_move(w, f, root.x, root.y);
 }

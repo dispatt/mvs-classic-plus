@@ -65,6 +65,12 @@ pub enum CharState {
     VelmaPolice(velma::VelmaPoliceState),
     Marvin(marvin::MarvinState),
     Gizmo(gizmo::GizmoState),
+    // The trace adapter needs an exhaustive match under Cargo feature
+    // unification. Only the Lab package feature constructs this variant.
+    #[cfg(not(feature = "custom-fighters"))]
+    Package([i32; 16]),
+    #[cfg(feature = "custom-fighters")]
+    Package(crate::package::script::Values),
     /// Fork-only (a custom fighter).
     Jason(jason::JasonState),
 }

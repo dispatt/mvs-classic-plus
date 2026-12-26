@@ -72,7 +72,12 @@ pub enum ModKind {
     Look,
     /// Added skins, taunts, ring-outs and announcers (a `.mvsskins` file).
     Cosmetic,
+    /// A custom fighter (`fighter.toml`), and the switch over all of them.
+    Fighter,
 }
+
+/// The key of the custom fighters' one switch; each fighter's is `fighters:<id>`.
+pub const FIGHTERS_KEY: &str = "fighters";
 
 /// (the fork's own) A gameplay mod the modded game holds, or a cosmetics file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

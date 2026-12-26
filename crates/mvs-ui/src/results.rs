@@ -58,6 +58,8 @@ pub struct EndOfGame {
     pub player_stats: Vec<PlayerStats>,
     /// The match config's team style (EGameMode as the widgets read it: 0 solo, 1 team, 2 free for all).
     pub team_style: u8,
+    /// Online match with a nonempty admitted fighter set, regardless of the picks.
+    pub modded: bool,
     /// BPI_GetIsLocalPlay.
     pub local_play: bool,
     /// The experimental stock rule (the sheets show KOs in every mode).
@@ -81,6 +83,8 @@ pub struct EndOfGame {
     /// (the port's own) By team of such a match: the tick it went out, -1 still in at the end
     /// (`mvs_sim::world::flow::MatchState::teams_out`); empty otherwise.
     pub teams_out: Vec<i32>,
+    /// (the port's own) The player turned the fighter cards off (`UiSettings::results_cards`): the podium shows.
+    pub cards_off: bool,
 }
 
 /// A podium record: the PodiumData of one player with the name the widgets read from
@@ -105,7 +109,7 @@ impl EndOfGame {
 
     pub fn result_cards(&self) -> bool {
         let n = self.players.len();
-        if self.arcade.is_some() || !(2..=8).contains(&n) {
+        if self.cards_off || self.arcade.is_some() || !(2..=8).contains(&n) {
             return false;
         }
         let winners = self.players.iter().filter(|p| p.is_winner).count();
@@ -151,6 +155,16 @@ impl EndOfGame {
     /// IsYourTeam of record `i`: never a spectator's.
     pub fn your_team(&self, i: usize) -> bool {
         !self.spectator && self.players.get(self.me).is_some_and(|me| self.players[i].team_index == me.team_index)
+    }
+
+    /// (the port's own) The results cards mark record `i` as yours: the local player's; in Local Play the one human's,
+    /// nobody's with more than one at the machine.
+    pub fn marked(&self, i: usize) -> bool {
+        if self.local_play {
+            let mut humans = (0..self.players.len()).filter(|&j| !self.info(j).bot);
+            return humans.next() == Some(i) && humans.next().is_none();
+        }
+        !self.spectator && i == self.me
     }
 
     /// (the port's own) A Versus match of more than two teams.
@@ -478,6 +492,19 @@ mod tests {
             ..EndOfGame::default()
         };
         assert_eq!(podium_order(&eog), vec![1, 2, 0, 3]);
+    }
+
+    #[test]
+    fn the_cards_mark_the_one_human_at_the_machine() {
+        let info = |bots: [bool; 2]| bots.map(|bot| EogPlayer { bot, ..EogPlayer::default() }).to_vec();
+        let players = vec![entry(0, 0, 2, 0.0, true), entry(1, 1, 0, 0.0, false)];
+        let online = EndOfGame { me: 1, players, info: info([false, false]), ..EndOfGame::default() };
+        let marks = |e: &EndOfGame| [e.marked(0), e.marked(1)];
+        assert_eq!(marks(&online), [false, true]);
+        let local = EndOfGame { me: 0, local_play: true, ..online.clone() };
+        assert_eq!(marks(&local), [false, false], "two humans");
+        assert_eq!(marks(&EndOfGame { info: info([true, false]), ..local }), [false, true], "the human's seat");
+        assert_eq!(marks(&EndOfGame { spectator: true, me: 0, ..online }), [false, false]);
     }
 
     #[test]

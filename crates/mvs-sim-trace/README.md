@@ -5,6 +5,16 @@ compares every field of the World with a recording, every tick. It also holds th
 mapped onto the trace record: the sim crates know nothing of the trace. `mvs-trace` holds the record and the file
 format; this crate maps the World onto them.
 
+## Comparing a package with a built-in fighter
+The [package comparison](tests/package_parity.rs) needs the `package-parity` feature, the developer store and
+the `m4-flow` recording in `MVS_RUST_TRACES`. Set `MVS_STORE` to the same folder as `CONTENT_STORE` when
+overriding the default store. Run `cargo test --profile trace -p mvs-sim-trace --features package-parity --test all -- --ignored package_parity::`.
+The test builds temporary source files from the local import and removes them after loading. It checks attack
+selection, hit and miss cancels, interrupted equipment, sampled contacts, attached actor expiry and reflected
+collision radii. It also compares a whole match, replays saved worlds and rejects invalid variants of the source.
+Ground and air blend weights, the charge layer and feedback events are compared across rewind.
+The recording is checked against the built-in fighter. Keep generated data out of the repo.
+
 ## What you can run
 Everything in "A change to the match code" below works on a clone of the public repo, with your own import of the
 beta (`docs/development.md`):
@@ -22,17 +32,11 @@ game, not published, that the Rust sim was first checked against. Its recordings
 format) are not available to you. These parts need them and therefore do nothing for a public contributor:
 - The default folder of `--seeded` and `--stage-b` (they read `MVS_TRACES`, else `.scratch/traces`, the oracle's
   folder). Give them your own baseline: `--traces .scratch/baseline`.
-- The tests that start with `harness::at(...)` (about thirty files in `tests/`, many named `*_paths.rs`). They look
-  for an oracle trace, print `note: no trace ...; nothing checked` and pass. The ones that start with
-  `harness::at_baseline(...)` use your baseline and do run.
-- `tests/bots_plumbing.rs` and `tests/tree_fort_polygon_readers.rs` (oracle traces, same skip), and in
-  `crates/mvs-trace/tests/` the two oracle tests of `trace.rs` and the oracle half of `stable.rs` (each says
-  `no oracle trace ...: skipped`).
 - `bot-log-diff` against an oracle bot log. It compares two logs of any origin, so two logs of your own work.
 - The tape tests of `mvs-math` and `mvs-vfx` (`crates/trial-tape/README.md`).
 
-A test that skips prints that it did. `cargo dev check -p mvs-sim-trace --tests` passing without a baseline or a
-store proves little: record a baseline first.
+This crate's tests read your baseline and none needs the oracle. A test that skips prints that it did. `cargo dev
+check -p mvs-sim-trace --tests` passing without a baseline or a store proves little: record a baseline first.
 
 ## Where to start reading
 1. `matches.json`: the matches, one object each (see "The matches"). `src/matches.rs` steps one and writes its trace.
@@ -186,11 +190,13 @@ The options:
   between `<rev>` and the map's commit when the map is not the older of the two (its lines cannot be placed). A
   change only outside the sim's crates and the trace tools, or only in code no match runs, runs nothing and says so.
   A trace the map does not know is added to every pick.
-- `--jobs <n>` sets the matches run at once. The default is half the machine's threads, fewer when the jobs' peak
-  memory (`machine::JOB_BYTES` each, the largest match's) would pass a quarter of its physical memory. The process
-  lowers its own priority below normal at start; the largest traces start first (the lines are still printed in name
-  order); its last line, on stderr, gives the matches, the jobs, the time and the peak memory. A plain run holds the
-  Rust trace's frames only with `--out`.
+- `--jobs <n>` sets the matches run at once. The default is half the available threads. A positive `MVS_MAX_THREADS`
+  from the launcher replaces that default, up to the available threads. The default falls further if the jobs' peak
+  memory (`machine::JOB_BYTES` each) would pass a quarter of physical memory. In a build slot the result also caps
+  explicit job counts. The round-trip test uses the same default, capped by `RUST_TEST_THREADS`. On Windows the
+  runner uses below-normal priority in a slot and idle otherwise. The largest traces start first. Output stays in
+  name order and the last line on stderr gives the matches, jobs, time and peak memory. A plain run holds the Rust
+  trace's frames only with `--out`.
 - `--until <n>` stops a match after n ticks. A run that matched up to there is `same`.
 - `--out <dir>` writes the Rust traces of this run there; `trace-diff <baseline> <dir>` reads them.
 - `--traces <dir>` sets where the recorded traces are read from (see above).
@@ -312,12 +318,17 @@ write the straight run's frames before the start into it, as `crates/mvs-net/tes
 
 ## Check your change
 - `cargo dev check -p mvs-sim-trace` and `cargo dev check -p mvs-sim-trace --tests`. The tests need a store; the
-  path tests that use `harness::at_baseline` need a baseline too, else they print a note and pass.
-- `tests/round_trip.rs` checks every frame of every baseline trace (about 15 minutes in the trace profile). A trace
-  whose header names another store runs all the same, with a note; a run that checks no trace at all while the
-  baseline holds some fails. It fails on a differing path, a miss or an unwritten value outside `run::GAPS`,
-  `run::GAP_MISSES` and `run::GAP_UNMAPPED`. `sim-trace --round-trip` prints the same counts.
+  path tests (`tests/*_paths.rs` and the others that call `harness::at_baseline` or `at_baseline_where`) need a
+  baseline too, else they print a note and pass.
+- `tests/trace_files.rs` checks the file format of `mvs-trace` on the baseline's traces.
+- `tests/round_trip.rs` checks every frame of every baseline trace (a few minutes in the trace profile). A trace
+  whose header names another store runs all the same, with a note. It fails on a differing path, a miss or an
+  unwritten value outside `run::GAPS`, `run::GAP_MISSES` and `run::GAP_UNMAPPED`; no match is left out.
+  `sim-trace --round-trip` prints the same counts.
 - `harness` is a World for a test of a path no trace runs: `harness::at_baseline(match, frame)` loads a baseline frame
   (`fresh(setup, seed)` makes a new one), the test changes it where the path starts and steps it (`step_recorded`
-  with the trace's inputs, `step` with its own); `record` writes it as the writer would and `diffs` compares it with
-  the trace's frame. `tests/harness.rs` checks that a loaded World steps as the trace.
+  with the trace's inputs, `step` with its own). A test that needs something live (a hit, an actor, an item) takes
+  `at_baseline_where(match, from, holds)`, the first frame from `from` on whose World `holds` is true: a fixed frame
+  number moves when the baseline is recorded again. A state that is not there fails the test, it is not skipped with a
+  note. `record` writes it as the writer would and `diffs` compares it with the trace's frame. `tests/harness.rs`
+  checks that a loaded World steps as the trace.

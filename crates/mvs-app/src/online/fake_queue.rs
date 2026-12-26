@@ -115,8 +115,10 @@ pub struct FakeCore {
     out: Vec<ServerMessage>,
     // FakeQueue
     found: Option<QueueFoundMsg>,
+    draw: Option<u32>,
     matched: bool,
     join_loadout: Option<NetLoadout>,
+    fighters: Vec<mvs_protocol::fighters::FighterRow>,
     // FakeQueueEnd
     set: FakeSet,
     ballots: Vec<Option<bool>>,
@@ -139,8 +141,10 @@ impl FakeCore {
             timers: Vec::new(),
             out: Vec::new(),
             found: None,
+            draw: None,
             matched: false,
             join_loadout: None,
+            fighters: Vec::new(),
             set: FakeSet { wins: vec![0, 0], game: 1, players: Vec::new(), mode: QueueMode::OneVOne, loadout: None },
             ballots: Vec::new(),
             open: false,
@@ -169,7 +173,9 @@ impl FakeCore {
     pub fn send(&mut self, m: &ClientMessage, now: f64) {
         self.now = now;
         match m {
-            ClientMessage::QueueJoin { modes, character, skin, loadout, .. } => {
+            ClientMessage::QueueJoin { modes, character, skin, loadout, fighters, draw, .. } => {
+                self.draw = *draw;
+                self.fighters.clone_from(fighters);
                 // (FakeQueue.join: the last of the modes finds the match)
                 self.clear(Owner::Queue);
                 self.join_loadout.clone_from(loadout);
@@ -343,7 +349,7 @@ impl FakeCore {
             mode,
             loadout: self.join_loadout.clone(),
         };
-        let found = QueueFoundMsg { match_id: "fake".into(), mode, map_pick: 0, players, me: 0 };
+        let found = QueueFoundMsg { match_id: "fake".into(), mode, map_pick: 0, players, me: 0, draw: self.draw };
         self.found = Some(found.clone());
         self.out.push(ServerMessage::QueueFound(found));
         self.out.extend(self.opts.path.clone());
@@ -476,6 +482,7 @@ impl FakeCore {
             me: ME as u32,
             rematch: Some(PmRematch { game, wins: self.set.wins.clone() }),
             watcher: None,
+            fighters: self.fighters.clone(),
         };
         let picks = players
             .iter()
@@ -554,6 +561,7 @@ mod tests {
             skin: String::new(),
             compat: "c1".into(),
             cosmetics: String::new(),
+            fighters: Vec::new(),
             loadout: None,
             draw: None,
             party: None,
@@ -588,7 +596,8 @@ mod tests {
 
     #[test]
     fn queue_path_follows_the_find() {
-        let path = ServerMessage::PmPath { referee: -1, ms: vec![Some(56), None], far: vec![true, false] };
+        let path =
+            ServerMessage::PmPath { referee: -1, ms: vec![Some(56), None], far: vec![true, false], server: None };
         let mut f = FakeCore::new(FakeOptions { path: Some(path.clone()), find_s: 3.0, ..FakeOptions::default() });
         join(&mut f);
         f.pump(500.0);

@@ -36,6 +36,12 @@ pub struct ModdedPerks {
 pub struct ModdedPerk {
     /// The PerkData's id.
     pub id: String,
+    /// The name of a perk the package makes itself (none: the id is a PerkData of the beta's).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A made perk's: the PerkData whose fighter and icon it takes. It goes in that fighter's list.
+    #[serde(default)]
+    pub like: Option<String>,
     /// Added to the beta's name.
     #[serde(default)]
     pub suffix: String,

@@ -118,6 +118,10 @@ pub(crate) fn spawn_buff_unspared(
     if cls.is_none() {
         return None; // a None class spawns no actor
     }
+    #[cfg(feature = "custom-fighters")]
+    if crate::package::full::capture::blocked(w, f, cls, duration, instigator) {
+        return None;
+    }
     let own = ActorRef::Fighter(f);
     let d = Def::of(buff_def(w, own, cls)); // warns for a class no fighter of the match has
     if !d.some() {
@@ -235,6 +239,13 @@ pub(crate) fn spawn_buff_unspared(
         if crate::chars::jason::undying::refuses_hold(w, f, si.get("Group").and_then(Value::as_str)) {
             return None;
         }
+        // Hold immunity rejects only the new state. The hit still lands.
+        #[cfg(feature = "custom-fighters")]
+        if si.get("Group").and_then(Value::as_str) == Some(HELD_GROUP)
+            && crate::package::full::empower::resists_holds(w, f)
+        {
+            return None;
+        }
         let (bg, kg, bb, kb) = (
             name_list(si, "BlockerGroups"),
             name_list(si, "BreakGroups"),
@@ -299,6 +310,12 @@ pub(crate) fn spawn_buff_unspared(
     }
     let class = buff(w, nb).expect("pushed").class;
     let kind = kind_of(w, class);
+    // A package grant needs its sender for the first status and loop sounds,
+    // before the class's normal BeginPlay callback.
+    #[cfg(feature = "custom-fighters")]
+    if class == BuffClass::PackageTransfer {
+        crate::package::full::status::remember(w, nb, instigator);
+    }
     buff_status_update(w, f, class, n, true, false); // BeginPlay: StatusUpdateMulticast(stacks, applied)
     let d = Def::of(buff_def(w, own, cls));
     let fire = d.get("HitDamageOnInterval").is_some() && d.num("DamageTickTime").is_some_and(|t| t > 0.0);
@@ -314,7 +331,10 @@ pub(crate) fn spawn_buff_unspared(
     if cls == name!("Buff_OnExitedArenaTeleportToAlly_C") {
         rescue_begin(w, f, nb, instigator);
     }
-    if is_hold(cls) {
+    let hold = is_hold(cls);
+    #[cfg(feature = "custom-fighters")]
+    let hold = hold || crate::package::full::capture::is_hold(w, cls);
+    if hold {
         hold_begin(w, f, cls, instigator);
     }
     if let Some(begin) = kind.and_then(|k| k.hooks.begin) {
@@ -330,7 +350,7 @@ pub(crate) fn spawn_buff_unspared(
         }
         // The actor's Instigator, kept for the class that reads it in the parent's graph; a hold has it in `hold.by`.
         if destroy_on
-            && !is_hold(cls)
+            && !hold
             && let Some(x) = buff_mut(w, nb)
         {
             x.src = Some(i);

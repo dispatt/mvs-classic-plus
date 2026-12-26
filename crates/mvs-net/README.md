@@ -21,6 +21,7 @@ the host core and the referee run, read `crates/mvs-protocol/README.md` first.
 6. `link/relay.rs`: the relay client: TCP for control, UDP for match packets, the sealed handshake. `link/relay/` holds
    `key.rs` (the player's key), `resume.rs` (a dropped connection taking its seat back) and `faults.rs` (test faults).
 7. `service/custom.rs`, `queue.rs`, `relay_host.rs`, `hosting.rs`, `refereed.rs`, `path.rs`: the session kinds.
+   `service/match_servers.rs`: the other servers a match may be played on: their round trips, the places held there.
 8. `lan/`: LAN and direct play: `direct.rs` (a lobby served by the app itself), `direct_code.rs`, `announce.rs`.
 9. `events.rs`: showing each sim event once under rollback. `codes.rs`: the lobby codes players paste.
 
@@ -106,6 +107,6 @@ All are environment variables read by tests; none is needed to run the game.
 
 ## Check your change
 - `cargo dev check -p mvs-net --tests`
-- `cargo test --release -p mvs-net --test sessions` (needs the store) for rollback; add `--test rollback_fuzz`
+- `cargo test --release -p mvs-net --test all -- sessions:: rollback_fuzz::` (needs the store) for rollback
   after a change to `session.rs`.
 - A change to the sim that is meant to leave matches alone: `cargo dev trace` (see `crates/mvs-sim-trace/README.md`).

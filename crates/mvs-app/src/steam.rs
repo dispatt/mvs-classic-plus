@@ -235,6 +235,7 @@ mod tests {
             lobby: None,
             queued: false,
             link: Some(SessionLink::Steam),
+            fighters: Default::default(),
         });
         assert_eq!(connect_of(&v), r#"mvsc:{"kind":"custom","code":"s00ab","name":"Dis"}"#);
         v.session.as_mut().unwrap().link = Some(SessionLink::Relay);

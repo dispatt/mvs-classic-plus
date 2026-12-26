@@ -4,7 +4,7 @@
 //! leave reaches the referee, and the match's record has no spectator in it. The lobby's leader as a spectator: its
 //! leave ends the match, but not once a result is in.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +73,7 @@ fn core(calls: &Calls) -> Core {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     )

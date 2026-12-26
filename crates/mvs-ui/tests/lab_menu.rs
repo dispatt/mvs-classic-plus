@@ -15,15 +15,26 @@ use mvs_ui::menu::training_config::{LabConfig, LabPlayerConfig, LabSession, LabT
 use mvs_ui::menu::{MenuScreen, MenuView, NoSound};
 use mvs_ui::text::{Fonts, GameText};
 
-struct Fake {
+#[cfg(feature = "custom-fighters")]
+use crate::fighter_grid;
+
+pub struct Fake {
+    #[cfg(feature = "custom-fighters")]
+    pub packages: Vec<mvs_ui::bundle::RosterEntry>,
     config: LabConfig,
     toggles: LabToggles,
     sent: Vec<LabConfig>,
     broadcast: Option<LabConfig>,
     clock: f64,
+    queued: bool,
 }
 
 impl LabSession for Fake {
+    #[cfg(feature = "custom-fighters")]
+    fn packages(&self) -> &[mvs_ui::bundle::RosterEntry] {
+        &self.packages
+    }
+
     fn config(&self) -> &LabConfig {
         &self.config
     }
@@ -47,7 +58,7 @@ impl LabSession for Fake {
         self.broadcast.take()
     }
     fn is_matchmaking(&self) -> bool {
-        false
+        self.queued
     }
     fn back_to_matchmaking(&mut self) {}
 }
@@ -136,26 +147,31 @@ fn fake() -> Fake {
     fake_as("shaggy")
 }
 
-fn fake_as(character: &str) -> Fake {
+pub fn fake_as(character: &str) -> Fake {
     let mut players = vec![player("me", "Me", Some(character))];
     players.extend((0..3).map(|_| LabPlayerConfig::default()));
     Fake {
+        #[cfg(feature = "custom-fighters")]
+        packages: Vec::new(),
         config: LabConfig { players, leader_account_id: "me".into(), ..LabConfig::default() },
         toggles: LabToggles::default(),
         sent: Vec::new(),
         broadcast: None,
         clock: 0.0,
+        queued: false,
     }
 }
 
-/// The character selector opened from the card focuses the card's fighter's tile first (Wonder Woman's, not the
-/// grid's first).
-#[test]
-fn the_character_selector_focuses_the_current_fighter() {
-    let Some(mut e) = env() else { return };
+fn check_selector(mut e: Env, packages: bool) {
     let mut lab = fake_as("wonderwoman");
     let view = MenuView::new(e.bundle.clone(), e.text.clone(), [1600, 900]);
     let mut s = MenuScreen::new(view, &mut e.run(&mut lab));
+    #[cfg(feature = "custom-fighters")]
+    if packages {
+        lab.packages = fighter_grid::packages(&mut s.view);
+    }
+    #[cfg(not(feature = "custom-fighters"))]
+    let _ = packages;
     let menu = s.with_cx(&mut e.run(&mut lab), |cx| {
         let w = MenuView::create(cx, "UI_LAB_PauseMenu");
         MenuView::add_to_viewport(cx, w, 0);
@@ -193,8 +209,29 @@ fn the_character_selector_focuses_the_current_fighter() {
         .unwrap()
     });
     assert_eq!(focused, ["wonderwoman"]);
+    #[cfg(feature = "custom-fighters")]
+    if packages {
+        fighter_grid::check_focus(&mut s, &mut e.run(&mut lab), m, "UI_PM_CharacterInfo_V2", 4.);
+    }
     s.with_cx(&mut e.run(&mut lab), |cx| cx.visit::<LabPauseMenu, _>(menu, |m, cx| m.hidden(cx)));
     s.remove(&mut e.run(&mut lab));
+}
+
+/// The character selector opened from the card focuses the card's fighter's tile first (Wonder Woman's, not the
+/// grid's first).
+#[test]
+fn the_character_selector_focuses_the_current_fighter() {
+    if let Some(e) = env() {
+        check_selector(e, false);
+    }
+}
+
+#[cfg(feature = "custom-fighters")]
+#[test]
+fn focusing_custom_fighters_keeps_the_lab_grid_still() {
+    if let Some(e) = env() {
+        check_selector(e, true);
+    }
 }
 
 /// The skin page opened for a Lab slot ticks the slot's skin, not the profile's saved one; with no slot skin it ticks
@@ -688,6 +725,42 @@ fn the_labs_experimental_settings_tick_mutators_into_the_config() {
     s.remove(&mut e.run(&mut lab));
 }
 
+/// (the port's own) Analysis Mode's switch says why it cannot run: in the queue, or without exactly two fighters.
+#[test]
+fn the_analysis_switch_says_where_it_cannot_run() {
+    use mvs_ui::menu::custom_text::{ANALYSIS_MODE, ANALYSIS_QUEUE, ANALYSIS_TWO};
+
+    let Some(mut e) = env() else { return };
+    let mut lab = fake();
+    let view = MenuView::new(e.bundle.clone(), e.text.clone(), [1600, 900]);
+    let mut s = MenuScreen::new(view, &mut e.run(&mut lab));
+    let menu = s.with_cx(&mut e.run(&mut lab), |cx| {
+        let w = MenuView::create(cx, "UI_LAB_PauseMenu");
+        MenuView::add_to_viewport(cx, w, 0);
+        cx.visit::<LabPauseMenu, _>(w, |m, cx| m.shown(cx));
+        w
+    });
+    let label = |s: &MenuScreen| {
+        let t = s.view.tree();
+        let panel = t.find_in(menu, "UI_LAB_Panel");
+        t.widget(t.find_in(t.find_in(panel, "toggleAnalysis"), "Label")).text.clone()
+    };
+    tick(&mut s, &mut e, &mut lab, 1.0);
+    assert_eq!(label(&s), ANALYSIS_TWO, "one fighter");
+    lab.config.players[1] = player("bot", "Bot", Some("shaggy"));
+    tick(&mut s, &mut e, &mut lab, 2.0);
+    assert_eq!(label(&s), ANALYSIS_MODE, "two");
+    lab.queued = true;
+    tick(&mut s, &mut e, &mut lab, 3.0);
+    assert_eq!(label(&s), ANALYSIS_QUEUE);
+    lab.queued = false;
+    lab.config.players[2] = player("bot2", "Bot", Some("shaggy"));
+    tick(&mut s, &mut e, &mut lab, 4.0);
+    assert_eq!(label(&s), ANALYSIS_TWO, "three");
+    s.with_cx(&mut e.run(&mut lab), |cx| cx.visit::<LabPauseMenu, _>(menu, |m, cx| m.hidden(cx)));
+    s.remove(&mut e.run(&mut lab));
+}
+
 /// (the port's own) The map tile opens the stage select screen over the Lab's maps; a card's pick goes to the Lab's
 /// config with the layout on show and closes the screen, and the Lab's match stays behind it (no backdrop asked).
 #[test]
@@ -714,6 +787,14 @@ fn the_map_tile_opens_the_stage_select_screen_and_its_pick_goes_to_the_config() 
             submit(cx, i, 0);
         });
     };
+    let hazards = {
+        let t = s.view.tree();
+        let panel = t.find_in(menu, "UI_LAB_Panel");
+        t.find_in(t.find_in(panel, "toggleHazardsEnabled"), "UI_Interactor")
+    };
+    press(&mut s, &mut e, &mut lab, hazards);
+    tick(&mut s, &mut e, &mut lab, 3.2);
+    assert!(lab.config.allow_hazards);
     let tile = s.with_cx(&mut e.run(&mut lab), |cx| {
         let lp = cx.view.tree().find_in(menu, "UI_LAB_Panel");
         let t = cx.view.tree().find_in(lp, "UI_LAB_MapInfo");
@@ -736,6 +817,7 @@ fn the_map_tile_opens_the_stage_select_screen_and_its_pick_goes_to_the_config() 
     tick(&mut s, &mut e, &mut lab, 4.0);
     assert!(s.view.manager.get_modal("mapSelector").is_none(), "a pick closes the screen");
     assert_eq!(lab.config.selected_map, want, "the pick is the Lab's map");
+    assert!(lab.config.allow_hazards, "the map pick keeps the hazards switch");
     let asked = s.view.take_scene_cmds().into_iter().any(|c| matches!(c, SceneCmd::Backdrop(Some(_))));
     assert!(asked, "the Lab's stage select asks the live backdrop");
     s.with_cx(&mut e.run(&mut lab), |cx| cx.visit::<LabPauseMenu, _>(menu, |m, cx| m.hidden(cx)));

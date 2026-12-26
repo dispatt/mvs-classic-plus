@@ -51,10 +51,11 @@ use crate::menu::widgets::controls::grid_item::GridItemState;
 use crate::menu::widgets::controls::input_label::InputLabelParams;
 use crate::menu::widgets::controls::interactor::{self, batch_set_context, set_interactable};
 use crate::menu::widgets::controls::{bind, find, wd};
+use crate::menu::widgets::lobby_fighters;
 use crate::menu::widgets::nav::{self, GlobalNav};
 use crate::menu::widgets::perks::{
-    LoadoutSelection, PMEditPerks, PerksEquipper, PerksLoadout, perk_data, perk_pictures, remembered_perks,
-    show_loadout,
+    LoadoutPick, LoadoutSelection, PMEditPerks, Perk, PerksEquipper, PerksLoadout, perk_data, perk_pictures,
+    remembered_perks, show_loadout,
 };
 use crate::menu::widgets::social::SocialPanel;
 use crate::slate::{Vis, WidgetId};
@@ -382,6 +383,8 @@ const H_CLICKABLE_FOCUS: u32 = 23;
 const H_CLICKABLE_UNFOCUS: u32 = 24;
 const H_EQ_PERK: u32 = 25;
 const H_EQ_CLEARED: u32 = 26;
+const H_ALLY_PICK: u32 = 27;
+const H_POOL: u32 = 28;
 
 const D_INIT: u32 = 100;
 const D_LOADING: u32 = 101;
@@ -411,6 +414,8 @@ const D_TIME_EXPIRED: u32 = 123;
 /// (the port's own big matches) The cards' entrance has darkened the fighter select: the scene's cut
 /// (`big_face_off_cut`).
 const D_CARDS_CUT: u32 = 124;
+/// A clicked team-mate perk equips (`H_ALLY_PICK`).
+const D_ALLY_PICK: u32 = 125;
 /// A delay of a player: the id plus its index in `sels`.
 const D_BOT_LOCK_A: u32 = 0x200;
 const D_BOT_LOCK_B: u32 = 0x300;
@@ -573,6 +578,7 @@ fn stand_in(cx: &Cx<'_>) -> PreMatchSetup {
         arcade: None,
         net: None,
         solo: None,
+        fighters: Vec::new(),
     }
 }
 
@@ -650,6 +656,8 @@ pub struct PreMatch {
     /// ShowPerksNow's fade in of the header (PM@65284): its start time.
     header_fade_start: f64,
     equipper_bound: bool,
+    /// The ally preview's perk clicked, and its tile, until D_ALLY_PICK equips it.
+    ally_pick: Option<(Perk, WidgetId)>,
     /// Which of the loadouts (P0-P3, the ally preview) were used.
     loadout_built: [bool; 5],
     backstop_pending: bool,
@@ -716,6 +724,7 @@ impl PreMatch {
             reveal_start: -1.0,
             enter_start: -1.0,
             equipper_bound: false,
+            ally_pick: None,
             loadout_built: [false; 5],
             backstop_pending: false,
             nav: None,
@@ -947,6 +956,12 @@ impl PreMatch {
     /// Loadout `i` (0-3) or the ally preview (4), used from here on.
     fn loadout(&mut self, cx: &mut Cx<'_>, i: usize) -> WidgetId {
         let lo = find(cx, if i < 4 { LOADOUTS[i] } else { ALLY_PREVIEW });
+        if i == 4 && !self.loadout_built[i] {
+            let me = cx.w;
+            cx.visit::<PerksLoadout, _>(lo, |l, _| {
+                l.perk_selected_event.add(Handler { owner: me, id: H_ALLY_PICK });
+            });
+        }
         self.loadout_built[i] = true;
         if i == 0 {
             cx.visit::<PerksLoadout, _>(lo, |l, _| l.remember = true);
@@ -1003,6 +1018,10 @@ impl PreMatch {
         let h = |id| Handler { owner: me, id };
         let si = Self::state_info(cx);
         cx.visit::<PMStateInfo, _>(si, |s, _| s.on_time_expired.add(h(H_TIME_EXPIRED)));
+        if self.queue() {
+            let b = cx.view.tree().find_in(si, "Button_ChangeQueue");
+            cx.visit::<ButtonSecondary, _>(b, |b, _| b.on_click.add(h(H_POOL)));
+        }
         let grid = Self::grid(cx);
         cx.visit::<GridItemList, _>(grid, |g, _| {
             g.focused_event.add(h(H_GRID_FOCUSED));
@@ -1136,7 +1155,8 @@ impl PreMatch {
     /// MapPlayersToWidgets with the local selection to carry over (the queue's found players, PM@114147).
     fn map_players_keep(&mut self, cx: &mut Cx<'_>, show_enemies: bool, keep: Option<Sel>) {
         if self.sels.is_empty() {
-            let roster = cx.view.roster().to_vec();
+            // A queue's remote picks may be custom fighters. Keep offline bot rolls on the beta roster.
+            let roster = if self.queue() { self.selectable(cx) } else { cx.view.roster().to_vec() };
             let mut random = || cx.view.manager.random();
             self.sels = build_sels_keep(&self.setup, &roster, &mut random, keep.as_ref());
         }
@@ -1308,9 +1328,12 @@ impl PreMatch {
                     s.set_info_struct(cx, &row);
                 });
                 self.grid_bound = true;
-                let roster: Vec<TileData> = cx.view.roster().iter().cloned().map(TileData::Roster).collect();
+                let roster: Vec<TileData> = self.selectable(cx).into_iter().map(TileData::Roster).collect();
                 let grid = Self::grid(cx);
-                cx.visit::<GridItemList, _>(grid, |g, cx| g.populate(cx, roster));
+                cx.visit::<GridItemList, _>(grid, |g, cx| {
+                    g.taller = 0.3;
+                    g.populate(cx, roster);
+                });
                 wd(cx, grid).vis = Vis::SelfHitTestInvisible;
                 self.set_grid_interactable(cx, true);
             }
@@ -1572,10 +1595,14 @@ impl PreMatch {
         // the big match's cards' too, take the local player's cursor and focus (player 0), so hovering anyone's perks
         // shows their tooltips as the local loadout's do. The build gives each loadout its own Player Index, whose
         // cursor is not this machine's.
+        // The ally preview's do from the perk page on: a click on one equips it (H_ALLY_PICK).
         let reveal = (REVEALING_PERKS..=READY).contains(&self.state);
+        let picking = (CHOOSING_PERKS..=PERKS_CONFIRMED).contains(&self.state);
+        let ally = find(cx, ALLY_PREVIEW);
         for lo in self.built_loadouts(cx) {
+            let local = reveal || (picking && lo == ally);
             cx.visit::<PerksLoadout, _>(lo, |l, cx| {
-                let p = if reveal { 0 } else { l.player_index };
+                let p = if local { 0 } else { l.player_index };
                 l.update_context(cx, guid, p);
             });
         }
@@ -1679,10 +1706,33 @@ impl PreMatch {
 
     // ---------- the grid ----------
 
+    /// The beta roster plus, online, only fighters in the exact set used for this lobby or queue.
+    fn selectable(&self, cx: &Cx<'_>) -> Vec<RosterEntry> {
+        if self.server() {
+            if self.setup.fighters.is_empty() {
+                return cx.view.roster().to_vec();
+            }
+            let offered = |r: &&RosterEntry| {
+                r.fighter.as_ref().is_none_or(|k| !mvs_data::is_package_key(k) || self.setup.fighters.contains(k))
+            };
+            return cx.view.local_roster().iter().filter(offered).cloned().collect();
+        }
+        if self.setup.leader && self.setup.solo.is_none() && self.setup.arcade.is_none() {
+            cx.view.local_roster().to_vec()
+        } else {
+            cx.view.roster().to_vec()
+        }
+    }
+
+    /// The offered fighter with the key `character` (another player's pick).
+    fn roster_of(&self, cx: &Cx<'_>, character: &str) -> Option<RosterEntry> {
+        self.selectable(cx).into_iter().find(|r| r.fighter.as_deref() == Some(character))
+    }
+
     /// GetLastChosenCharacter(0): the save slot's character, else Get Characters(true, false)[0].
     fn last_chosen_character(&self, cx: &Cx<'_>) -> Option<RosterEntry> {
         let last = last_chosen(cx.prefs);
-        let roster = cx.view.roster();
+        let roster = self.selectable(cx);
         roster.iter().find(|r| last.as_deref().is_some_and(|l| r.slug == l)).or_else(|| roster.first()).cloned()
     }
 
@@ -1912,9 +1962,7 @@ impl PreMatch {
             _ => return,
         };
         let Some(fighter) = fighter else { return };
-        let Some(c) = cx.view.roster().iter().find(|r| r.fighter.as_deref() == Some(fighter.as_str())).cloned() else {
-            return;
-        };
+        let Some(c) = self.roster_of(cx, &fighter) else { return };
         self.lock(cx, at, &c, &skin);
         self.update_confirm_button_state(cx);
         if self.sels[at].widget == 2 {
@@ -1997,7 +2045,7 @@ impl PreMatch {
 
     /// UICancel's step back (PM@68602-69398): the Wwise event, then the StepBack body PM@69718. A dialog or modal
     /// keeps it (PM@68755, PM@68891), and WaitingForPerksPanel? stops it (PM@69043): the perk page takes UICancel
-    /// itself. (Not ported here: StepBackDelayActive PM@68602 and the social panel's IsOpen? PM@69398.)
+    /// itself, as the open social panel does (IsOpen? PM@69398). (Not ported here: StepBackDelayActive PM@68602.)
     fn on_cancel(&mut self, cx: &mut Cx<'_>, player: i32) {
         let me = cx.w;
         if player != 0
@@ -2007,7 +2055,7 @@ impl PreMatch {
         {
             return;
         }
-        if self.waiting_for_perks_panel(cx) {
+        if self.waiting_for_perks_panel(cx) || self.social_open(cx) {
             return;
         }
         cx.post("ui_menu_step_back");
@@ -2085,7 +2133,8 @@ impl PreMatch {
     /// new one, added to CanvasPanel_ PM@99181 (AutoSize false, ZOrder 1, anchors (0,0)-(0,1), offsets 0); then
     /// UI_MyProfileIcon.ShowXPBar(true) PM@98943 and Delay(0) PM@99024 -> PM@22696: UpdateGlobalNavExitButton, and
     /// in a rematch ToggleSettingsOnly PM@22788. The social panel: FindOrCreateSocialPanel(true); a new one is added
-    /// only when not bIsRematch, else it is never shown.
+    /// only when not bIsRematch (a queue's search), to CanvasPanel_ PM@99674 (ZOrder 2, anchors (0,0)-(1,1)); in a
+    /// rematch it is never shown.
     /// Unverified: the new nav's slot is 0 wide (Right offset 0 with equal X anchors), read as the data says.
     fn find_or_create_global_nav_and_social_panel(&mut self, cx: &mut Cx<'_>, want_nav: bool, want_social: bool) {
         let me = cx.w;
@@ -2108,8 +2157,18 @@ impl PreMatch {
             let found = nav::live(cx, "UI_SocialPanel").into_iter().rev().find(|&p| cx.view.visible_in_hierarchy(p));
             if found.is_some() {
                 self.social = found;
+            } else if self.queue() && self.social.is_none_or(|w| cx.view.is_destroyed(w)) {
+                let w = MenuView::create(cx, "UI_SocialPanel");
+                self.add_to_canvas(cx, w, 2, [0.0, 0.0, 1.0, 1.0]);
+                self.social = Some(w);
             }
         }
+    }
+
+    /// The social panel's IsOpen? (false with none up).
+    fn social_open(&self, cx: &mut Cx<'_>) -> bool {
+        let Some(sp) = self.social.filter(|&w| !cx.view.is_destroyed(w)) else { return false };
+        cx.visit::<SocialPanel, _>(sp, |p, cx| p.is_open(cx)).unwrap_or(false)
     }
 
     /// UI_Functions AddWidgetToCanvas(CanvasPanel_, w, AutoSize false, ZOrder, anchors, offsets 0).
@@ -2244,7 +2303,7 @@ impl PreMatch {
         // chosen one, the first ported fighter. The skin: the previewed one (HandleSkinFocused), the last valid one
         // with the last valid character, else the pick's stored one.
         let last = self.last_chosen_character(cx);
-        let roster = cx.view.roster().to_vec();
+        let roster = self.selectable(cx);
         let pick = [self.previewed.clone(), self.last_valid.clone(), last]
             .into_iter()
             .flatten()
@@ -2316,6 +2375,26 @@ impl Controller for PreMatch {
     fn tick(&mut self, cx: &mut Cx<'_>, _dt: f64) {
         self.fill(cx);
         self.take_online(cx);
+        if self.queue() {
+            let si = Self::state_info(cx);
+            let sw = cx.view.tree().find_in(si, "Switcher_ChangeQueue");
+            let show = !self.kicked
+                && !self.match_found
+                && matches!(
+                    self.state,
+                    CHOOSING_CHARACTER
+                        | CHOOSING_SKIN
+                        | CONFIRMING_CHARACTER
+                        | CHARACTER_CONFIRMED
+                        | MATCHMAKING
+                        | STARTING_MATCHMAKING
+                );
+            wd(cx, sw).vis = if show { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
+            if show {
+                let b = cx.view.tree().find_in(si, "Button_ChangeQueue");
+                lobby_fighters::update_pool_button(cx, b);
+            }
+        }
         // the points the level sent are placed once the program has projected them
         if self.checkmarks_dirty {
             self.apply_player_info_locations(cx);
@@ -2394,6 +2473,7 @@ impl Controller for PreMatch {
             H_BACK_TO_LOBBY => self.back_to_lobby(cx),
             H_EDIT_PERKS => self.on_perks_button(cx),
             H_MOVE_LIST => self.show_move_list(cx),
+            H_POOL if self.queue() && !self.match_found => lobby_fighters::show_pool(cx),
             H_CANCEL_MM => {
                 // CancelMM_Ghost OnClick -> StepBack(0) PM@93374: the step-back sound PM@69663, then its body
                 if !self.can_back || self.kicked {
@@ -2455,6 +2535,16 @@ impl Controller for PreMatch {
                 self.handle_perks_selected(cx);
                 self.refresh_loadout_stacks(cx);
             }
+            // (the port's own, a player's request) a team-mate's perk clicked while picking: equipped on the page once
+            // the click is over (its loadout is busy until then, and the stacks' refresh reads it)
+            H_ALLY_PICK => {
+                let Some((Some(perk), _, item)) = arg.downcast_ref::<LoadoutPick>() else { return };
+                if self.state == CHOOSING_PERKS && !self.kicked {
+                    self.ally_pick = Some((perk.clone(), *item));
+                    let me = cx.w;
+                    cx.view.delay(0.0, Handler { owner: me, id: D_ALLY_PICK });
+                }
+            }
             // PerksEquipperExited PM@116354: perksBGDimmer Collapsed, GameModeInfo SelfHitTestInvisible, and
             // UI_Perks_AllyUnlockedInfo's Hide when it is visible PM@116297 -> PM@116053
             H_EQ_EXITED => {
@@ -2508,6 +2598,13 @@ impl Controller for PreMatch {
                 self.on_character_focused(cx, c.as_ref());
                 self.set_state(cx, CHOOSING_CHARACTER);
                 self.setup_arcade_rivals(cx);
+            }
+            D_ALLY_PICK => {
+                let Some((perk, item)) = self.ally_pick.take() else { return };
+                if self.state == CHOOSING_PERKS && !self.kicked && !self.me().perks_locked {
+                    let eq = self.equipper(cx);
+                    cx.visit::<PerksEquipper, _>(eq, |e, cx| e.equip_ally_perk(cx, &perk, item));
+                }
             }
             D_CLICK_VO => {
                 self.click_vo_pending = false;
@@ -2750,6 +2847,30 @@ mod tests {
         let ffa = setup(2, (0..8).map(|i| player(&format!("p{i}"), i, i != 0, None)).collect());
         let order = face_off::card_order(&ffa, &build_sels(&ffa, &[], &mut || 0.5));
         assert_eq!(order, (0..8).map(|a| (a, false)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn three_against_one_shows_four_cards_from_either_side() {
+        for teams in [[0, 1, 0, 0], [1, 0, 1, 1]] {
+            for me in 0..4 {
+                let mut players: Vec<_> =
+                    teams.iter().enumerate().map(|(i, &t)| player(&format!("p{i}"), t, i != me, None)).collect();
+                players.push(player("spec", SPECTATOR_TEAM, false, None));
+                let mut s = setup(1, players);
+                s.me = me;
+                assert!(is_big(&s) && !many_teams(&s));
+                let sels = build_sels(&s, &[entry("a", Some("a"))], &mut || 0.5);
+                for (i, sel) in sels.iter().enumerate() {
+                    assert_eq!(sel.widget, if i == me { 0 } else { -1 });
+                }
+                let expected = if me == 1 {
+                    [(1, true), (0, false), (2, false), (3, false)]
+                } else {
+                    [(0, false), (2, false), (3, true), (1, false)]
+                };
+                assert_eq!(face_off::card_order(&s, &sels), expected);
+            }
+        }
     }
 
     /// A custom Versus lobby's 2v1: three players, team = slot % 2.

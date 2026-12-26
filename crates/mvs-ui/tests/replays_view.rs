@@ -1,8 +1,8 @@
 //! The Replays screen on the menu bundle: the list asked for and drawn (a replay of another version greyed and
-//! tagged), a click picking a row and a second playing it, a big match's portraits and players, the empty list's
-//! line, its disabled buttons taking no hover, OPEN
-//! FOLDER's ask, no BACK, the cancel leaving and the screen again at once back from a watched replay. Needs the dev
-//! store; without one each test says so and passes.
+//! tagged), clicks picking a row and WATCH alone playing it, with the mouse and the keys, a big match's portraits and
+//! players, the empty list's line, its disabled buttons taking no hover, SHOW IN FOLDER's ask, no BACK, the cancel
+//! leaving and the screen again at once back from a watched replay. Needs the dev store; without one each test says so
+//! and passes.
 
 use std::sync::Arc;
 
@@ -89,6 +89,7 @@ fn row(path: &str, playable: bool) -> ReplayRow {
         winners: vec![0],
         teams: Vec::new(),
         playable,
+        map_gone: false,
         version: "0.1.12".to_owned(),
     }
 }
@@ -114,34 +115,37 @@ fn the_list_is_asked_for_and_drawn() {
     assert_eq!(showing(&s, w, custom_text::REPLAYS_EMPTY), 1, "an empty folder: the empty line");
     // (b's file does not read; c was made on another version: it plays, untagged)
     let c = ReplayRow { version: "0.0.1".to_owned(), ..row("c", true) };
-    s.view.session.replays.set_rows(vec![row("a", true), row("b", false), c]);
+    let d = ReplayRow { map: Some("map_custom_rising".to_owned()), map_gone: true, ..row("d", false) };
+    s.view.session.replays.set_rows(vec![row("a", true), row("b", false), c, d]);
     for f in 0..4 {
         s.frame(&mut e.run(), &[], 1.1 + f64::from(f) / 60.0, &mut out);
     }
     let (rows, selected) =
         s.with_cx(&mut e.run(), |cx| cx.visit::<ReplaysBrowser, _>(w, |b, _| (b.rows(), b.selected()))).unwrap();
     let paths: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(paths, ["a", "b", "c"]);
+    assert_eq!(paths, ["a", "b", "c", "d"]);
     // (the first row, or the row under the test's cursor: the hover focuses it)
     assert!(selected.is_some(), "a row is selected");
     assert_eq!(showing(&s, w, custom_text::REPLAYS_EMPTY), 0);
-    assert_eq!(showing(&s, w, &custom_text::replays_count(3)), 1, "the header's count");
+    assert_eq!(showing(&s, w, &custom_text::replays_count(4)), 1, "the header's count");
     let t = s.view.tree();
     let entries: Vec<WidgetId> =
         t.post_order(w).into_iter().filter(|&n| t.user_class(n) == Some("UI_MatchHistoryEntry")).collect();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
     let tags = |text| entries.iter().map(|&n| showing(&s, n, text)).collect::<Vec<_>>();
-    assert_eq!(tags(custom_text::REPLAY_OTHER_VERSION), [0, 1, 0]);
+    assert_eq!(tags(custom_text::REPLAY_OTHER_VERSION), [0, 1, 0, 0]);
+    assert_eq!(tags(custom_text::REPLAY_MAP_GONE), [0, 0, 0, 1]);
+    assert_eq!(tags("Rising"), [0, 0, 0, 1], "a gone map by its key");
     let versions = ["0.1.12", "0.0.1"].map(|v| showing(&s, w, &custom_text::replay_version(v)));
     assert_eq!(versions.iter().sum::<usize>(), 1, "the panel's version line, the picked replay's");
     let faded: Vec<bool> = entries.iter().map(|&n| t.widget(n).opacity < 1.0).collect();
-    assert_eq!(faded, [false, true, false], "an unread file's row alone is greyed");
+    assert_eq!(faded, [false, true, false, true], "the rows that do not play are greyed");
 }
 
-/// The pointer over a row picks none: a click picks it, and a click on the picked row plays it (the menus leave
-/// for the replay).
+/// The pointer over a row picks none: a click picks it, more clicks on it play nothing, and WATCH plays it (the menus
+/// leave for the replay).
 #[test]
-fn a_click_picks_a_row_and_a_second_plays_it() {
+fn clicks_pick_a_row_and_watch_alone_plays_it() {
     let Some(mut e) = env() else { return };
     let mut s = e.screen();
     s.with_cx(&mut e.run(), replays::open);
@@ -178,7 +182,54 @@ fn a_click_picks_a_row_and_a_second_plays_it() {
     assert_eq!(selected(&mut e, &mut s), Some(2), "a click picks the row");
     assert!(!s.view.session.replays.reopen, "and plays nothing");
     click(&mut e, &mut s, &mut t);
-    assert!(s.view.session.replays.reopen, "a click on the picked row plays it");
+    assert_eq!(selected(&mut e, &mut s), Some(2), "a second click keeps the pick");
+    assert!(!s.view.session.replays.reopen, "and plays nothing");
+    let watch = s.view.tree().find_in(w, "Btn_StartMatch");
+    let [x, y] = centre(&s, watch);
+    for dx in [3.0, 0.0, 0.0, 0.0] {
+        step(&mut e, &mut s, &[MenuInput::MouseMove { x: x - dx, y }], &mut t);
+    }
+    click(&mut e, &mut s, &mut t);
+    assert!(s.view.session.replays.reopen, "WATCH plays the picked row");
+}
+
+/// The keys' confirm on a row goes on to WATCH, which plays it at the next confirm; a row that cannot play keeps the
+/// focus.
+#[test]
+fn a_confirm_on_a_row_goes_to_watch() {
+    let Some(mut e) = env() else { return };
+    let mut s = e.screen();
+    s.with_cx(&mut e.run(), replays::open);
+    let w = s.view.manager.get_modal(replays::MODAL_ID).expect("the Replays screen is shown");
+    let press = |e: &mut Env, s: &mut MenuScreen, key: &'static str, t: &mut f64| {
+        for down in [true, false] {
+            step(e, s, &[MenuInput::Key { key, down, repeat: false, player: 0, keyboard: 0 }], t);
+            for _ in 0..20 {
+                step(e, s, &[], t);
+            }
+        }
+    };
+    let mut t = 1.0;
+    s.view.session.replays.set_rows(vec![row("a", true), row("b", false)]);
+    // (the rows' places, which the keys move by, are read now and then)
+    for _ in 0..120 {
+        step(&mut e, &mut s, &[], &mut t);
+    }
+    let selected = |e: &mut Env, s: &mut MenuScreen| {
+        s.with_cx(&mut e.run(), |cx| cx.visit::<ReplaysBrowser, _>(w, |b, _| b.selected())).flatten()
+    };
+    let watch = s.view.tree().find_in(s.view.tree().find_in(w, "Btn_StartMatch"), "UI_Interactor");
+    let on_watch = |s: &MenuScreen| s.view.manager.interactor(watch).unwrap().is_focused;
+    press(&mut e, &mut s, "Down", &mut t);
+    assert_eq!(selected(&mut e, &mut s), Some(1), "the key picks the row it goes to");
+    press(&mut e, &mut s, "Enter", &mut t);
+    assert!(!on_watch(&s), "a row that cannot play keeps the focus");
+    press(&mut e, &mut s, "Up", &mut t);
+    press(&mut e, &mut s, "Enter", &mut t);
+    assert!(on_watch(&s), "the confirm goes to WATCH");
+    assert!(!s.view.session.replays.reopen, "and plays nothing");
+    press(&mut e, &mut s, "Enter", &mut t);
+    assert!(s.view.session.replays.reopen, "WATCH plays the picked row");
 }
 
 /// The centre of `w` as last painted, in window pixels.
@@ -195,6 +246,37 @@ fn step(e: &mut Env, s: &mut MenuScreen, input: &[MenuInput], t: &mut f64) {
     e.pointer.begin_frame();
     e.pointer.window_moves(input);
     s.frame(&mut e.run(), input, *t, &mut ElementList::default());
+}
+
+#[test]
+fn delete_explains_what_happens_before_removing_the_replay() {
+    let Some(mut e) = env() else { return };
+    let mut s = e.screen();
+    s.with_cx(&mut e.run(), replays::open);
+    let w = s.view.manager.get_modal(replays::MODAL_ID).unwrap();
+    s.view.session.replays.set_rows(vec![row("a", true)]);
+    let mut t = 1.0;
+    for _ in 0..15 {
+        step(&mut e, &mut s, &[], &mut t);
+    }
+    let [x, y] = centre(&s, s.view.tree().find_in(w, "buttonDelete"));
+    for dx in [3.0, 0.0, 0.0, 0.0] {
+        step(&mut e, &mut s, &[MenuInput::MouseMove { x: x - dx, y }], &mut t);
+    }
+    for down in [true, false] {
+        step(&mut e, &mut s, &[MenuInput::MouseButton { button: 0, down }], &mut t);
+    }
+    for _ in 0..32 {
+        step(&mut e, &mut s, &[], &mut t);
+    }
+    let dialog = s.view.manager.dialog_stack.last().expect("delete asks for confirmation");
+    assert!(showing(&s, dialog.0, custom_text::REPLAY_DELETE_BODY) > 0);
+    if cfg!(windows) {
+        assert!(custom_text::REPLAY_DELETE_BODY.contains("Recycle Bin"));
+    } else {
+        assert!(custom_text::REPLAY_DELETE_BODY.contains("permanent"));
+    }
+    assert!(s.view.session.replays.cmds.is_empty());
 }
 
 #[test]
@@ -369,8 +451,14 @@ fn an_empty_list_says_so_and_its_buttons_take_no_hover() {
     }
     assert_eq!(showing(&s, w, custom_text::REPLAYS_EMPTY), 1, "the empty list's line");
     assert_eq!(showing(&s, w, custom_text::REPLAYS_EMPTY_HINT), 1, "and its hint");
-    // DELETE and WATCH: disabled, and the mouse over each, then away, leaves them so
     let t0 = s.view.tree();
+    let title = t0.painted(t0.find_in(w, "ErrorInfoText")).expect("the empty list title");
+    let hint = t0.find_in(w, "ReplaysEmptyHint");
+    let text = t0.painted(hint).expect("the recording rules");
+    let bottom = title.transform[5] + title.transform[3] * title.size[1];
+    assert!(text.transform[5] >= bottom, "the recording rules start below the title");
+    assert!(text.size[0] + 0.5 >= t0.desired_size(hint)[0], "the recording rules fit the list");
+    // DELETE and WATCH: disabled, and the mouse over each, then away, leaves them so
     let buttons = [t0.find_in(w, "buttonDelete"), t0.find_in(w, "Btn_StartMatch")];
     let parts: Vec<(WidgetId, WidgetId)> =
         buttons.iter().map(|&b| (t0.find_in(b, "UI_Interactor"), t0.find_in(b, "label"))).collect();

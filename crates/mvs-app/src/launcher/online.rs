@@ -36,12 +36,15 @@ use mvs_ui::menu::online::{OfflineWhy, OnlineLine};
 use mvs_ui::menu::online_line::{self, LineTone};
 use mvs_ui::menu::online_text::{host_start_why_text, off_why_text};
 
+use mvs_protocol::match_server::SERVERS_MAX;
 use mvs_protocol::relay_wire::{KnownRelay, RELAY_PORT, parse_address};
+use mvs_protocol::version::MATCH_FORMAT;
 use mvs_protocol::version::PROTOCOL;
 use mvs_settings::online::{
-    LAN_DISCOVERY_PORT, OnlineConfig, OnlineSetting, effective_online, read_online_presets, relay_address, same_address,
+    LAN_DISCOVERY_PORT, ListedServer, MatchServer, OnlineConfig, OnlineSetting, effective_online, match_server_list,
+    read_online_config, relay_address, same_address,
 };
-use mvs_ui::launcher::{Note, OnlineSettingsView, OnlineSummary, SavedRelay, Tone, Way, words as w};
+use mvs_ui::launcher::{Note, OnlineSettingsView, OnlineSummary, Ping, SavedRelay, ServerRow, Tone, Way, words as w};
 
 use super::game::GameArgs;
 use super::net_test::{self, LanPort, TestResult, TestUses};
@@ -84,8 +87,24 @@ struct Regions {
     choose: bool,
 }
 
+/// A match server is probed again this often while the page is open.
+const PING_EVERY: Duration = Duration::from_secs(30);
+
+/// A match server's ping: the last one shown, the probe under way and when it began.
+#[derive(Debug)]
+struct Pinged {
+    address: String,
+    ping: Ping,
+    asked: Instant,
+    pending: Option<Receiver<RelayProbe>>,
+}
+
 #[derive(Debug)]
 pub struct OnlineTab {
+    pings: Vec<Pinged>,
+    /// Why the address typed was not added; how many were.
+    add_note: Note,
+    added: u32,
     /// online.json's values.
     file: OnlineConfig,
     /// (the fork's own) The player's list of relays.
@@ -159,9 +178,14 @@ fn port_of(text: &str) -> Option<u16> {
 
 impl OnlineTab {
     pub fn new(file: &Path) -> OnlineTab {
-        let (file, relay_na) = read_online_presets(file, &mut |_| {});
+        let file = read_online_config(file, &mut |_| {});
+        // (0.5.0 picks the nearest match server itself: no second relay to offer)
+        let relay_na = None;
         OnlineTab {
             file,
+            pings: Vec::new(),
+            add_note: Note::default(),
+            added: 0,
             relay_na,
             regions: Regions::default(),
             saved: crate::online::saved_relays::SavedRelays::default(),
@@ -186,6 +210,107 @@ impl OnlineTab {
             other_key: None,
             relay_seen: None,
         }
+    }
+
+    /// The match servers the player sees: none without a relay, which arranges every match.
+    fn listed(&self, s: &OnlineSetting) -> Vec<ListedServer> {
+        match_server_list(&OnlineConfig { relay: self.effective(s).relay, ..self.file.clone() }, s)
+    }
+
+    fn ping_of(&self, address: &str) -> Ping {
+        self.pings.iter().find(|p| same_address(&p.address, address)).map_or(Ping::Checking, |p| p.ping)
+    }
+
+    /// How many ways to play a match are on: the match servers and Epic.
+    fn ways_on(&self, s: &OnlineSetting) -> usize {
+        self.listed(s).iter().filter(|l| l.on).count() + usize::from(self.effective(s).eos)
+    }
+
+    /// Probes each match server whose last probe began PING_EVERY ago, or that has none (the page's while it is open).
+    pub fn check_servers(&mut self, s: &OnlineSetting) {
+        let listed = self.listed(s);
+        self.pings.retain(|p| listed.iter().any(|l| same_address(&l.server.address, &p.address)));
+        for l in listed {
+            let had = self.pings.iter().position(|p| same_address(&p.address, &l.server.address));
+            if had.is_some_and(|i| self.pings[i].pending.is_some() || self.pings[i].asked.elapsed() < PING_EVERY) {
+                continue;
+            }
+            let (tx, rx) = mpsc::channel();
+            let address = l.server.address.clone();
+            std::thread::spawn(move || {
+                let app = format!("{} {}", crate::online::glue::PRODUCT, mvs_version::VERSION);
+                let _ = tx.send(probe_relay(&address, &ClientOptions::new(&app, Instant::now())));
+            });
+            // (the ping before stays shown while it is measured again)
+            let ping = had.map_or(Ping::Checking, |i| self.pings[i].ping);
+            let p = Pinged { address: l.server.address, ping, asked: Instant::now(), pending: Some(rx) };
+            match had {
+                Some(i) => self.pings[i] = p,
+                None => self.pings.push(p),
+            }
+        }
+    }
+
+    /// The probes' answers that came.
+    pub fn poll_servers(&mut self) {
+        for p in &mut self.pings {
+            let Some(rx) = &p.pending else { continue };
+            p.ping = match rx.try_recv() {
+                Ok(r) => ping_of_probe(&r),
+                Err(mpsc::TryRecvError::Empty) => continue,
+                Err(mpsc::TryRecvError::Disconnected) => Ping::NoAnswer,
+            };
+            p.pending = None;
+        }
+    }
+
+    /// The box's address as a match server of the player's own, turned on; the log line, or None with why it was not
+    /// taken in `add_note`.
+    pub fn add_server(&mut self, s: &mut OnlineSetting, text: &str) -> Option<String> {
+        let address = text.trim();
+        let listed = self.listed(s);
+        let why = if parse_address(address).is_none() {
+            w::NOT_AN_ADDRESS
+        } else if listed.iter().any(|l| same_address(&l.server.address, address)) {
+            w::SERVER_LISTED
+        } else if listed.len() >= SERVERS_MAX {
+            w::SERVERS_FULL
+        } else {
+            self.add_note = Note::default();
+            self.added += 1;
+            s.match_servers.push(MatchServer { address: address.to_owned(), on: true });
+            return Some(w::server_added(address));
+        };
+        self.add_note = Note::new(why, Tone::Bad);
+        None
+    }
+
+    /// The player's own server at `address` taken off the list; the log line when it changed.
+    pub fn remove_server(&mut self, s: &mut OnlineSetting, address: &str) -> Option<String> {
+        let l = self.listed(s).into_iter().find(|l| same_address(&l.server.address, address))?;
+        if !l.added || l.on && self.ways_on(s) == 1 {
+            return None;
+        }
+        s.match_servers.retain(|m| !same_address(&m.address, address));
+        Some(w::server_removed(address))
+    }
+
+    /// A match server's switch; the log line when it changed (the last way to play a match stays on).
+    pub fn toggle_server(&mut self, s: &mut OnlineSetting, address: &str) -> Option<String> {
+        let l = self.listed(s).into_iter().find(|l| same_address(&l.server.address, address))?;
+        if l.on && self.ways_on(s) == 1 {
+            return None;
+        }
+        let on = !l.on;
+        s.match_servers.retain(|m| l.added || !same_address(&m.address, address));
+        // (one of online.json's follows the file while it is on)
+        match s.match_servers.iter_mut().find(|m| same_address(&m.address, address)) {
+            Some(m) => m.on = on,
+            None if on => {}
+            None => s.match_servers.push(MatchServer { address: l.server.address.clone(), on }),
+        }
+        let name = if l.server.name.is_empty() { &l.server.address } else { &l.server.name };
+        Some(w::server_switched(name, on))
     }
 
     /// The game's net state from `data`, at most every STATE_EVERY; `since` the game's start (None: no game runs).
@@ -297,7 +422,7 @@ impl OnlineTab {
             Note::new(w::RELAY_NO_ADDRESS, Tone::Plain)
         };
         let default = self.file.relay.clone().unwrap_or_default();
-        let region = self.file.relay_region.clone().unwrap_or_default();
+        let region = String::new();
         // (what the region means, while the default relay is on: another relay's region is not known)
         let far = !region.is_empty() && c.relay.as_deref().is_some_and(|r| same_address(r, &default));
         let lan_now = if c.lan.is_none() {
@@ -339,7 +464,21 @@ impl OnlineTab {
             address: r.address.clone(),
             on: on(&r.address),
         };
+        let listed = self.listed(s);
         OnlineSettingsView {
+            servers_full: listed.len() >= SERVERS_MAX,
+            servers: listed
+                .into_iter()
+                .map(|l| ServerRow {
+                    ping: self.ping_of(&l.server.address),
+                    address: l.server.address,
+                    name: l.server.name,
+                    on: l.on,
+                    added: l.added,
+                })
+                .collect(),
+            add_note: self.add_note.clone(),
+            added: self.added,
             saved: self.saved.list.iter().map(saved).collect(),
             live: self.net.is_some(),
             tested_routes: self.tested.as_ref().and_then(|r| r.as_ref().ok()).map(summary_of_test).map(to_steam),
@@ -761,7 +900,7 @@ impl OnlineTab {
                 self.status = Note::new(w::not_reached(&why, saved), Tone::Bad);
                 None
             }
-            RelayProbe::Found { version, relay, ms, udp, proto } => {
+            RelayProbe::Found { version, relay, ms, udp, proto, .. } => {
                 let address = text.trim();
                 match self.expected(s, address) {
                     Some((want, true)) if want != relay => {
@@ -1005,6 +1144,13 @@ fn wait_child(child: &Arc<Mutex<Child>>, stdout: Option<std::process::ChildStdou
     }
     Ok(reader.join().unwrap_or_default())
 }
+fn ping_of_probe(r: &RelayProbe) -> Ping {
+    match r {
+        RelayProbe::Found { ms, matches: Some(MATCH_FORMAT), .. } => Ping::Ms(*ms),
+        RelayProbe::Found { .. } => Ping::OtherVersion,
+        RelayProbe::Failed(_) => Ping::NoAnswer,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1062,7 +1208,7 @@ mod tests {
     const ID_B: &str = "rfedcba9876543210fedcba9876543210";
 
     fn found(id: &str) -> Look {
-        RelayProbe::Found { version: 7, relay: id.into(), ms: 20, udp: true, proto: Some(PROTOCOL) }
+        RelayProbe::Found { version: 7, relay: id.into(), ms: 20, udp: true, proto: Some(PROTOCOL), matches: None }
     }
 
     /// A tab over an online.json whose relay is `relay.example` pinned to ID_A.
@@ -1222,7 +1368,14 @@ mod tests {
     fn a_look_at_a_relay_of_another_version_warns() {
         let mut tab = default_tab();
         let mut s = OnlineSetting::default();
-        let other = RelayProbe::Found { version: 7, relay: ID_A.into(), ms: 20, udp: true, proto: Some(PROTOCOL - 1) };
+        let other = RelayProbe::Found {
+            version: 7,
+            relay: ID_A.into(),
+            ms: 20,
+            udp: true,
+            proto: Some(PROTOCOL - 1),
+            matches: None,
+        };
         assert_eq!(
             look_answer(&mut tab, &mut s, "mine.example:9000", other.clone()),
             Some(w::relay_saved("mine.example:9000"))
@@ -1238,7 +1391,7 @@ mod tests {
         assert_eq!(tab.view(&s).summary, summary(Way::Relay, Way::Relay));
         // (none said, an older relay: as before; this game's: the relay)
         for proto in [None, Some(PROTOCOL)] {
-            let r = RelayProbe::Found { version: 7, relay: ID_A.into(), ms: 20, udp: true, proto };
+            let r = RelayProbe::Found { version: 7, relay: ID_A.into(), ms: 20, udp: true, proto, matches: None };
             look_answer(&mut tab, &mut s, "mine.example:9000", r);
             assert_eq!(tab.status, Note::new(w::reached(20, 7, true), Tone::Ok));
             assert_eq!(tab.view(&s).summary, summary(Way::Relay, Way::Relay));
@@ -1316,11 +1469,7 @@ mod tests {
     /// A tab over an online.json whose relay is `relay.example` in Europe.
     fn default_tab() -> OnlineTab {
         let mut tab = OnlineTab::new(Path::new("no such online.json"));
-        tab.file = OnlineConfig {
-            relay: Some("relay.example".into()),
-            relay_region: Some("Europe".into()),
-            ..tab.file.clone()
-        };
+        tab.file = OnlineConfig { relay: Some("relay.example".into()), ..tab.file.clone() };
         tab
     }
 
@@ -1332,8 +1481,7 @@ mod tests {
         let mut s = OnlineSetting::default();
         let v = tab.view(&s);
         assert_eq!((v.relay.as_str(), v.relay_on), ("relay.example", true));
-        assert_eq!((v.relay_default.as_str(), v.relay_region.as_str()), ("relay.example", "Europe"));
-        assert_eq!(v.relay_far, w::relay_region("Europe"));
+        assert_eq!(v.relay_default.as_str(), "relay.example");
         assert_eq!(v.summary, summary(Way::Relay, Way::Relay));
         // another address: no region line
         assert_eq!(tab.set_relay(&mut s, "mine.example:9000"), Some(w::relay_saved("mine.example:9000")));

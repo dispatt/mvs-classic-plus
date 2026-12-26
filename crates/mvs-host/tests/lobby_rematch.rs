@@ -4,7 +4,7 @@
 //! maps, a decline or the vote's time ends it and the lobby is free again. A match with an older game in it has no
 //! vote: its record ends at match.start as before.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -81,6 +81,7 @@ fn lobby(rematch: bool, old_b: bool) -> Lobby {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     );
@@ -300,6 +301,7 @@ fn a_spectator_who_comes_up_in_the_pre_match_watches_the_match() {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     );

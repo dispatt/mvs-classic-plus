@@ -18,7 +18,7 @@
 //! `vectors::read_tape` moves the tape's to this build's (1v1 and 2v2 are Versus). A host whose lobby the port's
 //! Versus answers otherwise (`VERSUS_DEPARTS`) is replayed up to the first input it answers otherwise.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -323,6 +323,7 @@ fn run_host(h: &Value, away_back: bool) -> HostRun {
         rand: Box::new(TapeRand { draws, at: 0, sink: Arc::clone(&sink) }),
         log: Some(Box::new(move |line: &str| push(&log_sink, json!({ "ev": "log", "text": line })))),
         paths: false,
+        server: String::new(),
     };
     let flag = |k: &str| o[k] == true;
     let mut core = Core::new(opts, start);

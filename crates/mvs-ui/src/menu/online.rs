@@ -106,6 +106,8 @@ pub struct SessionView {
     pub queued: bool,
     /// (the port's own) What it is connected through, as the lobby's connection line says it (None: not open yet).
     pub link: Option<SessionLink>,
+    /// The gameplay packages every member of this lobby has enabled.
+    pub fighters: Vec<mvs_protocol::fighters::LobbyFighter>,
 }
 
 impl SessionView {
@@ -210,6 +212,8 @@ pub enum OfflineWhy {
 pub enum OnlineEvent {
     /// A message of the session's host core (each `c.on(..)` of the screens).
     Server(Box<ServerMessage>),
+    /// A lobby could not be entered because the local fighter library failed validation.
+    FighterFiles(String),
     /// The session is open (onSession).
     Opened,
     /// The session is over (onClosed).
@@ -235,9 +239,20 @@ pub enum OnlineEvent {
     PreMatch(PreMatchEvent),
 }
 
+/// The local roster checked for a join. An empty, verified roster is the original queue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FighterPool {
+    #[default]
+    Checking,
+    Ready(Vec<mvs_protocol::fighters::FighterRow>),
+    Invalid(String),
+}
+
 /// What the menus see of online play this frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnlineView {
+    /// A search keeps the roster it sent, even if the launcher changes meanwhile.
+    pub fighter_pool: FighterPool,
     /// Online play's clock, ms: it runs on through the matches and is never set back, where a menu's own clock
     /// starts again with each menu. What lasts longer than a menu (a lobby kept across its matches) is timed by it.
     pub now: f64,
@@ -434,6 +449,14 @@ pub enum KickNote {
     LeftNamed(String),
     /// COMPAT_MISSING_NOTE (protocol/online.ts): the join carried no compatibility id.
     CompatMissing,
+    /// The host refused the roster sent with a join.
+    Fighters,
+    /// This game could not verify its own fighter files before sending the join.
+    FighterFiles(String),
+    /// (the port's own) No match server the player has on can be used, and Epic neither.
+    NoServer,
+    /// (the port's own) The party's members share no match server, and are not all on Epic.
+    PartyNoServer,
     /// CUSTOM_TEXT.partyRefused: the server refused the party's join.
     PartyRefused,
     /// CUSTOM_TEXT.partySearchEnded: the party's ticket ended under this page.

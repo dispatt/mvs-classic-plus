@@ -99,6 +99,8 @@ pub struct QueueSession {
     pub compat: String,
     /// (the fork's own) The id of this game's added taunts and ring-outs (`mvs_protocol::mods`), sent with each join.
     pub cosmetics: String,
+    /// The last join's draw: the server's queue.found gives back that of the join it answers.
+    draw: Option<u32>,
     cancelling: bool,
     cancels_out: u32,
     joined_since_cancel: bool,
@@ -154,6 +156,7 @@ impl QueueSession {
             loadout: None,
             compat,
             cosmetics,
+            draw: None,
             cancelling: false,
             cancels_out: 0,
             joined_since_cancel: false,
@@ -195,23 +198,40 @@ impl QueueSession {
         }
         let Some(m) = self.mine.clone() else { return };
         self.listening = true;
+        // Bound the wait for the queue session to open. Once admitted, the join gets its own answer window.
         self.join_due = Some(now + JOIN_ANSWER_MS);
         self.q_found = false;
         self.q_match = false;
         self.q_ended = None;
+        self.draw = Some(fresh_draw());
         out.push(QOut::Send(ClientMessage::QueueJoin {
             modes: self.modes.clone(),
             character: m.character,
             skin: m.skin,
             compat: self.compat.clone(),
             cosmetics: self.cosmetics.clone(),
+            fighters: Vec::new(),
             loadout: self.loadout.clone(),
             // this game's share of the found match's random draws (the host core combines every human's)
-            draw: Some(fresh_draw()),
+            draw: self.draw,
             party: self.party.as_ref().map(|p| p.list.clone()),
             // (the net service puts in the relay's round trip: the game does not know it)
             rtt: None,
         }));
+    }
+
+    /// A local roster check can outlast the server's answer window. No join has gone out yet.
+    pub(super) fn checking_fighters(&mut self) {
+        self.join_due = None;
+    }
+
+    /// The host can answer now. Only now should the other member start their half of the party ticket.
+    pub(super) fn join_sent(&mut self, now: f64) -> Option<PartySay> {
+        if !self.searching || self.cancelling {
+            return None;
+        }
+        self.join_due = Some(now + JOIN_ANSWER_MS);
+        self.party.as_ref().filter(|p| p.leader).map(|_| PartySay::Queue { modes: self.modes.clone() })
     }
 
     fn q_end(&mut self, why: QueueWhy) {
@@ -229,10 +249,29 @@ impl QueueSession {
         self.q_end(QueueWhy::Left);
     }
 
+    /// (the port's own) Whether a found match answers an earlier search than the one under way: that one was cancelled
+    /// as the match was found, and its fighters may have changed since. The server took this game out of it at the
+    /// later join.
+    pub fn stale(&self, m: &ServerMessage) -> bool {
+        matches!(m, ServerMessage::QueueFound(f) if f.draw.is_some() && f.draw != self.draw)
+    }
+
     /// A message of the queue session.
     pub fn take(&mut self, m: &ServerMessage, tables: &Tables, me: (&str, &str), now: f64, out: &mut Vec<QOut>) {
         if !self.listening {
             return;
+        }
+        // Discard an earlier cancel before it can clear the retry's timer or stop listening for its answer.
+        if matches!(m, ServerMessage::QueueState { on: false, why: Some(QueueWhy::Cancel), .. }) && self.cancels_out > 0
+        {
+            self.cancels_out -= 1;
+            let stale = self.joined_since_cancel;
+            if self.cancels_out == 0 {
+                self.joined_since_cancel = false;
+            }
+            if stale {
+                return;
+            }
         }
         if matches!(m, ServerMessage::QueueState { .. } | ServerMessage::QueueFound(_)) {
             self.join_due = None;
@@ -306,6 +345,12 @@ impl QueueSession {
         self.on_state(false, Some(QueueWhy::Error), None, now, out);
     }
 
+    /// A local fighter check failed before the join went out. No answer or timeout can follow it.
+    pub(super) fn admission_failed(&mut self, note: KickNote, out: &mut Vec<QOut>) {
+        self.q_end(QueueWhy::Fighters);
+        self.kick(note, out);
+    }
+
     /// (the port's own) The screen is up: a search that ended while it was not is its kick to the main menu (the
     /// screen would wait in it for an answer that cannot come).
     pub fn screen_up(&mut self, out: &mut Vec<QOut>) {
@@ -328,17 +373,6 @@ impl QueueSession {
     // ---------- the queue run's state and found handlers ----------
 
     fn on_state(&mut self, on: bool, why: Option<QueueWhy>, name: Option<&str>, now: f64, out: &mut Vec<QOut>) {
-        // an older cancel's answer, after a newer join: let go (the newer join's search goes on)
-        if !on && why == Some(QueueWhy::Cancel) && self.cancels_out > 0 {
-            self.cancels_out -= 1;
-            let stale = self.joined_since_cancel;
-            if self.cancels_out == 0 {
-                self.joined_since_cancel = false;
-            }
-            if stale {
-                return;
-            }
-        }
         if !on {
             self.cancelling = false;
         } else {
@@ -383,6 +417,9 @@ impl QueueSession {
         let ended = match why {
             Some(QueueWhy::Left) => self.left.clone(),
             Some(QueueWhy::Compat) => KickNote::CompatMissing,
+            Some(QueueWhy::Fighters) => KickNote::Fighters,
+            Some(QueueWhy::NoServer) if self.party.is_some() => KickNote::PartyNoServer,
+            Some(QueueWhy::NoServer) => KickNote::NoServer,
             _ if refused => self.party_note(KickNote::PartyRefused),
             _ => KickNote::Error,
         };
@@ -456,6 +493,7 @@ impl QueueSession {
             return self.kick(KickNote::Error, out);
         }
         self.searching = true;
+        self.cancelling = false;
         self.joined = false;
         if self.cancels_out > 0 {
             self.joined_since_cancel = true;
@@ -535,8 +573,7 @@ impl QueueSession {
 
     // ---------- the party ----------
 
-    /// The leader's search, once both picks are locked (its own and the member's 'ready'): state 11, its join, and
-    /// the 'queue' the member's join waits for (the two within the server's PARTY_WAIT_MS).
+    /// Both picks are locked. The leader enters state 11 and asks to join. The member waits for join_sent.
     fn party_go(&mut self, now: f64, out: &mut Vec<QOut>) {
         if !self.party.as_ref().is_some_and(|p| p.leader)
             || !self.ready
@@ -552,7 +589,6 @@ impl QueueSession {
             out.push(QOut::Screen(PreMatchEvent::PartyStarted));
         }
         self.rejoin(now, out);
-        out.push(QOut::Say(PartySay::Queue { modes: self.modes.clone() }));
     }
 
     /// The search stopped by the other member: the screen back to state 4 with its lock.
@@ -562,19 +598,28 @@ impl QueueSession {
         }
     }
 
+    /// A teammate joined, left or changed after this screen opened. The hub closes the old queue session but
+    /// keeps the screen's note until it is seen, including on return from the Lab. A found match stands.
+    pub(super) fn party_changed(&mut self, current: Option<&PartyQueue>, out: &mut Vec<QOut>) -> bool {
+        if self.gone || self.found.is_some() || self.party.as_ref() == current {
+            return false;
+        }
+        self.gone = true;
+        self.lost = None;
+        // The old queue's Home must not reach the new party when the screen closes.
+        self.party = None;
+        self.q_leave(out);
+        self.kick(self.party_note(KickNote::PartySearchEnded), out);
+        true
+    }
+
     /// The party's search ends under this game (the other page left it, the party ended): the main menu with the
     /// note, as the queue's errors go (BPI_KickBackToMainMenu).
     pub fn party_ended(&mut self, note: KickNote, out: &mut Vec<QOut>) {
         if self.party.is_none() || self.found.is_some() {
             return;
         }
-        let note = self.party_note(note);
-        if self.live {
-            out.push(QOut::Screen(PreMatchEvent::Kick(note)));
-            return;
-        }
-        self.ended = Some(note);
-        self.searching = false;
+        self.kick(self.party_note(note), out);
     }
 
     /// (the port's own) A party's failed search while the queue is on Epic for the relay's version: the note names
@@ -777,7 +822,10 @@ mod tests {
         q.start_matchmaking(1.0, &mut out);
         out.clear();
         q.take(&msg(json!({ "t": "queue.state", "on": false, "why": "cancel" })), &t, ("me", ""), 2.0, &mut out);
-        assert!(out.is_empty() && q.searching);
+        assert!(out.is_empty() && q.searching && q.next_due() == Some(1.0 + JOIN_ANSWER_MS));
+        q.take(&msg(json!({ "t": "queue.state", "on": true })), &t, ("me", ""), 3.0, &mut out);
+        assert_eq!(out, [QOut::Screen(PreMatchEvent::MatchmakingStarted)]);
+        assert!(q.next_due().is_none());
         // the session lost under a new search: it ends as at a refused join
         let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
         q.live = true;
@@ -786,6 +834,32 @@ mod tests {
         out.clear();
         q.connection_lost(3.0, &mut out);
         assert_eq!(out, [QOut::Screen(PreMatchEvent::Kick(KickNote::Error))]);
+    }
+
+    #[test]
+    fn a_match_found_for_a_cancelled_search_is_stale() {
+        let mut q = QueueSession::new(vec![QueueMode::OneVOne], None, "c1".into(), String::new());
+        q.live = true;
+        let mut out = Vec::new();
+        q.local_locked(pick());
+        q.start_matchmaking(0.0, &mut out);
+        let found = |draw: Option<u32>| {
+            let mut m =
+                json!({ "t": "queue.found", "match": "m1", "mode": "1v1", "mapPick": 0, "me": 0, "players": [] });
+            if let Some(d) = draw {
+                m["draw"] = json!(d);
+            }
+            msg(m)
+        };
+        let first = found(q.draw);
+        assert!(!q.stale(&first) && !q.stale(&found(None)));
+        q.cancel_matchmaking(&mut out);
+        q.start_matchmaking(1.0, &mut out);
+        assert!(q.stale(&first) && !q.stale(&found(q.draw)));
+        // the new search can be cancelled too
+        out.clear();
+        q.cancel_matchmaking(&mut out);
+        assert_eq!(sends(&out), [r#"{"t":"queue.cancel"}"#]);
     }
 
     #[test]
@@ -861,7 +935,8 @@ mod tests {
         assert!(q.party_say(&PartySay::Ready, "Two", 0.0, &mut out));
         assert!(matches!(out[0], QOut::Screen(PreMatchEvent::PartyStarted)));
         assert!(sends(&out)[0].contains(r#""party":{"members":["me","p2"]}"#));
-        assert_eq!(out.last(), Some(&QOut::Say(PartySay::Queue { modes: vec![QueueMode::TwoVTwo] })));
+        assert!(matches!(out.last(), Some(QOut::Send(ClientMessage::QueueJoin { .. }))));
+        assert_eq!(q.join_sent(0.0), Some(PartySay::Queue { modes: vec![QueueMode::TwoVTwo] }));
         out.clear();
         // an unasked off 'party': the other's cancel is waited for, else the search ends
         q.take(&msg(json!({ "t": "queue.state", "on": true })), &t, ("me", ""), 1.0, &mut out);

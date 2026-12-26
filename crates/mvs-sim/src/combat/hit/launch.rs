@@ -268,7 +268,7 @@ pub fn step_hitstun(w: &mut World, f: FighterId) {
             for s in 0..2 {
                 let x = w.fighter(f);
                 let vy0 = x.body.vy;
-                let vy1 = vy0 - GRAVITY_Z * x.moves.gravity_scale * h;
+                let vy1 = vy0 - GRAVITY_Z * crate::fighter::moves::gravity_scale(w, f) * h;
                 let vy1 = cap_fall(w, f, vy1);
                 let x = w.fighter_mut(f);
                 x.body.vy = vy1;
@@ -497,7 +497,7 @@ impl Flight {
 /// `kb_slide`).
 pub fn phys_knockback(w: &mut World, f: FighterId, dt: Real, ax: Real, hitstun: bool) -> Real {
     let x = w.fighter(f);
-    let drag = Flight::new(dt, x.moves.gravity_scale);
+    let drag = Flight::new(dt, crate::fighter::moves::gravity_scale(w, f));
     let (h, brake) = (drag.h, drag.brake);
     let a = ax * max_accel(w, f);
     let maxv = crate::math::narrow(def_of(w, x.ch).max_custom_speed) * min(ax.abs(), 1.0);
@@ -573,6 +573,11 @@ fn wall_bounce_forced_vert_min_amount(w: &World, f: FighterId) -> Real {
     w.fighter(f).hit.wall_bounce_forced_vert_min_amount.unwrap_or_else(|| {
         crate::math::narrow(cdo(w, f, "WallBounceForcedVertMinAmount").and_then(Value::as_f64).unwrap_or(0.0))
     })
+}
+
+/// BaseFighter CeilingBounceMultiplier (CDO 1, Iron Giant's 0.5): read by BFBounce @3726 alone, never written.
+fn ceiling_bounce_mult(w: &World, f: FighterId) -> Real {
+    crate::math::narrow(cdo(w, f, "CeilingBounceMultiplier").and_then(Value::as_f64).unwrap_or(1.0))
 }
 
 /// BPI_SetWallBounceVerticalMin(FoceMin, MinAmount) (callers JakeSpitCharacterHitBox, ProjectileAimer_SpitJake).
@@ -657,6 +662,8 @@ pub fn try_bounce(w: &mut World, f: FighterId, nx: Real, ny: Real, landing: bool
     let ceiling = ny < 0.0 && nx.abs() < 0.1;
     if ny > 0.1 {
         by = max(by, BOUNCE_MIN_FLOOR_VEL);
+    } else if ceiling {
+        by *= ceiling_bounce_mult(w, f); // @3726-3873, bounce types 5 and 6
     }
     if hit_mult != 1.0 {
         bx *= hit_mult; // @3983, behind the floor minimum

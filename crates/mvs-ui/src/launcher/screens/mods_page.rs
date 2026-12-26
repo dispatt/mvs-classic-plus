@@ -113,6 +113,7 @@ fn kind_look(k: ModKind) -> (&'static str, Rgba, Icon) {
         ModKind::Perks => (w::KIND_PERKS, PICKED, ICON_FEATURE),
         ModKind::Look => (w::KIND_LOOKS, PICKED, ICON_LOOK),
         ModKind::Cosmetic => (w::KIND_COSMETICS, PICKED, ICON_LOOK),
+        ModKind::Fighter => (w::KIND_CHARACTER, PICKED, ICON_CHARACTER),
     }
 }
 
@@ -229,7 +230,13 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
     let shown: Vec<&GameplayMod> = v
         .gameplay
         .iter()
-        .filter(|g| kind.is_none_or(|k| g.kind == k || (k == ModKind::Feature && g.kind == ModKind::Perks)))
+        .filter(|g| {
+            kind.is_none_or(|k| {
+                g.kind == k
+                    || (k == ModKind::Feature && g.kind == ModKind::Perks)
+                    || (k == ModKind::Character && g.kind == ModKind::Fighter)
+            })
+        })
         .collect();
     let looks: &[ModRow] = if kind.is_none_or(|k| k == ModKind::Look) { &v.rows } else { &[] };
     let keys = || shown.iter().map(|g| gameplay_key(g)).chain(looks.iter().map(|r| r.file.clone()));
@@ -244,6 +251,10 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
     let mut scroll = st.mods_scroll;
     body(c, pane, &mut scroll, |c, top| {
         let mut y = notes(c, &v.notes, x, pane[2], top);
+        #[cfg(feature = "custom-fighters")]
+        {
+            y = fighter_news(c, &m.fighters, x, pane[2], y, out);
+        }
         for g in &shown {
             let key = gameplay_key(g);
             let r = [x, y, pane[2], ROW_H];
@@ -271,6 +282,13 @@ pub(super) fn window(c: &mut Canvas, m: &Model, st: &mut PageState, out: &mut Ve
     let side = [x + wd - SIDE_W, top, SIDE_W, h];
     c.solid(side, rgba(0, 0, 0, 0.05), RADIUS);
     if let Some(g) = shown.iter().find(|g| picked.as_ref() == Some(&gameplay_key(g))) {
+        #[cfg(feature = "custom-fighters")]
+        if g.kind == ModKind::Fighter {
+            fighter_side(c, m, g, st, side, out);
+        } else {
+            gameplay_side(c, g, st, side, out);
+        }
+        #[cfg(not(feature = "custom-fighters"))]
         gameplay_side(c, g, st, side, out);
     } else if let Some(at) = looks.iter().position(|r| picked.as_ref() == Some(&r.file)) {
         look_side(c, v, at, st, side, out);
@@ -371,6 +389,8 @@ fn gameplay_row(
         (None, ModKind::Feature) => (w::FEATURE_LINE, SOFT),
         (None, ModKind::Perks) => (w::PERKS_LINE, SOFT),
         (None, ModKind::Cosmetic) => (g.adds.as_str(), SOFT),
+        #[cfg(feature = "custom-fighters")]
+        (None, ModKind::Fighter) => (w::fighters::TITLE, SOFT),
         (None, _) => (w::CHARACTER_LINE, SOFT),
     };
     row_face(c, r, g.kind, &g.name, line, picked);
@@ -380,6 +400,11 @@ fn gameplay_row(
         let held = cosmetic && (!use_mods || g.refused.is_some());
         if toggle(c, t[0], t[1], g.on && !held, held) {
             let key = key.clone();
+            #[cfg(feature = "custom-fighters")]
+            if g.kind == ModKind::Fighter {
+                out.push(Action::Fighters(fighter_toggle(&key)));
+                return false;
+            }
             out.push(if cosmetic { Action::ToggleCosmetics(key) } else { Action::TogglePackage(key) });
             return false;
         }
@@ -541,6 +566,78 @@ fn gameplay_side(c: &mut Canvas, g: &GameplayMod, st: &mut PageState, side: [f32
         let key = key.clone();
         let cosmetic = g.kind == ModKind::Cosmetic;
         out.push(if cosmetic { Action::RemoveCosmetics(key) } else { Action::RemovePackage(key) });
+    }
+}
+
+#[cfg(feature = "custom-fighters")]
+fn fighter_toggle(key: &str) -> crate::launcher::FighterAction {
+    use crate::launcher::FighterAction as A;
+    key.split_once(':').map_or(A::Master, |(_, id)| A::Toggle(id.to_owned()))
+}
+
+/// What the fighter checker says, and its question when an installed fighter has the same id; the y after them.
+#[cfg(feature = "custom-fighters")]
+fn fighter_news(
+    c: &mut Canvas,
+    v: &crate::launcher::FighterView,
+    x: f32,
+    wd: f32,
+    mut y: f32,
+    out: &mut Vec<Action>,
+) -> f32 {
+    use crate::launcher::{FighterAction as A, words::fighters as text};
+    if !v.note.is_empty() {
+        y += c.para(Face::Body, 15.0, 22.0, x, y, wd, &v.note, SOFT) + 8.0;
+    }
+    if let Some(swap) = &v.replace {
+        for (label, fighter) in [(text::INSTALLED, &swap.old), (text::NEW, &swap.new)] {
+            y += c.para(Face::Semi, 15.0, 22.0, x, y, wd, &text::named(label, fighter), WHITE);
+        }
+        y += 6.0;
+        if flat(c, x, y, text::REPLACE, APPLY, false) {
+            out.push(Action::Fighters(A::Confirm));
+        }
+        let cancel_x = x + btn_w(c, text::REPLACE) + 8.0;
+        if flat(c, cancel_x, y, text::CANCEL, OUTLINE, false) {
+            out.push(Action::Fighters(A::Cancel));
+        }
+        y += BTN_H + ROW_GAP;
+    }
+    y
+}
+
+#[cfg(feature = "custom-fighters")]
+fn fighter_side(c: &mut Canvas, m: &Model, g: &GameplayMod, st: &mut PageState, side: [f32; 4], out: &mut Vec<Action>) {
+    use crate::launcher::{FighterAction as A, words::fighters as text};
+    let key = g.key.clone().unwrap_or_default();
+    let row = key.split_once(':').and_then(|(_, id)| m.fighters.rows.iter().find(|r| r.id == id));
+    let pane = side_pane(side);
+    let (x, wd) = (pane[0], pane[2]);
+    let mut scroll = st.mod_side_scroll;
+    body(c, pane, &mut scroll, |c, top| {
+        let mut y = side_head(c, x, wd, top, &g.name, g.kind, text::WHERE);
+        if let Some(r) = row {
+            y = fact(c, x, wd, y, w::VERSION, &g.version);
+            if !r.creator.is_empty() {
+                y = fact(c, x, wd, y, "By", &r.creator);
+            }
+        } else {
+            y += c.para(Face::Body, 13.0, 18.0, x, y, wd, text::TIP, SOFT) + 9.0;
+        }
+        y - top
+    });
+    st.mod_side_scroll = scroll;
+    let Some(r) = row else { return };
+    // (deleting a fighter's files takes a second click)
+    let sure = st.delete_fighter.as_deref() == Some(r.id.as_str());
+    let label = if sure { text::DELETE } else { w::REMOVE_MOD };
+    if flat(c, side[0] + SIDE_PAD, side[1] + side[3] - SIDE_PAD - BTN_H, label, REMOVE, !r.managed) {
+        if sure {
+            st.delete_fighter = None;
+            out.push(Action::Fighters(A::Remove(r.id.clone())));
+        } else {
+            st.delete_fighter = Some(r.id.clone());
+        }
     }
 }
 

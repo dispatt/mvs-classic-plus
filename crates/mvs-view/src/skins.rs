@@ -9,6 +9,11 @@ use mvs_sim::setup::{MatchPlayer, MatchSetup, TeamStyle, player_team};
 
 use crate::{Error, Result};
 
+#[cfg(feature = "custom-fighters")]
+mod model;
+#[cfg(feature = "custom-fighters")]
+pub use model::Model;
+
 /// SkinVariant: the material set a fighter's body takes (SelectMaterialColor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
@@ -62,7 +67,7 @@ pub struct ViewPrefs {
     pub team_skins: bool,
     pub outlines: OutlinePrefs,
     /// colorAlly, colorEnemy, colorMe, colorTeam3, colorTeam4: the CentralPalette row each GLOBAL PaletteEntryType
-    /// resolves to.
+    /// resolves to, or a colour of the player's own (`custom_colour`).
     pub colors: [String; 5],
 }
 
@@ -100,6 +105,23 @@ const COLOR_ROWS: [&str; 5] = ["Blue1", "Red1", "Yellow1", "Green1", "Purple1"];
 /// An RGBA colour of the central palette.
 pub type Rgba = [f64; 4];
 
+/// (the port's own) The colour a binding of the player's own writes: "#RRGGBB", sRGB; None: a row's name.
+pub fn custom_colour(name: &str) -> Option<Rgba> {
+    let hex = name.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    let linear = |shift: u32| {
+        let c = f64::from((rgb >> shift) & 0xFF) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    Some([linear(16), linear(8), linear(0), 1.0])
+}
+
+/// The colour binding `name` in one column of the palette (`rows`): its row's, or the player's own, which is the
+/// same in every column.
+pub fn bound_colour(rows: &IndexMap<String, Rgba>, name: &str) -> Option<Rgba> {
+    rows.get(name).copied().or_else(|| custom_colour(name))
+}
+
 /// UI_Functions PaletteForIndex(index).UI (@11-147, @2228): a palette index's PaletteEntryType (Ally, Enemy, Team3,
 /// Team4, Me), its CentralPalette row (`rows`) through the colour bindings; an index outside 0..4 gets the zero
 /// entry, a binding that names no row GetPaletteEntry's (1, 0, 1, 1) (@766-1034).
@@ -111,7 +133,7 @@ pub fn palette_for_index(rows: &IndexMap<String, Rgba>, index: usize) -> Rgba {
 pub fn palette_for_index_in(rows: &IndexMap<String, Rgba>, index: usize, bound: [&str; 5]) -> Rgba {
     const TYPES: [usize; 5] = [0, 1, 3, 4, 2];
     let Some(&ty) = TYPES.get(index) else { return [0.0; 4] };
-    rows.get(bound[ty]).copied().unwrap_or([1.0, 0.0, 1.0, 1.0])
+    bound_colour(rows, bound[ty]).unwrap_or([1.0, 0.0, 1.0, 1.0])
 }
 
 /// MPC TutorialEnvironmentDesat's object path: its one
@@ -141,7 +163,7 @@ pub fn central_palette(
         .iter()
         .map(|n| {
             let ty = MPC_BINDINGS.iter().position(|b| b == n);
-            match ty.and_then(|t| game.get(bound[t])) {
+            match ty.and_then(|t| bound_colour(game, bound[t])) {
                 #[allow(clippy::cast_possible_truncation, reason = "the collection's buffer holds float32")]
                 Some(c) => c.map(|x| x as f32),
                 None => defaults.get(*n).copied().unwrap_or([0.0; 4]),
@@ -204,7 +226,7 @@ impl PaletteRows {
 
     /// `color_me` through the colour bindings `bound` (by GLOBAL PaletteEntryType 0..4).
     pub fn color_me_in(&self, bound: [&str; 5]) -> Option<Rgba> {
-        self.game.get(bound[2]).copied()
+        bound_colour(&self.game, bound[2])
     }
 }
 
@@ -573,6 +595,8 @@ pub struct FighterDraws {
     materials: std::sync::Arc<mvs_store::Pack>,
     /// (the fork's own) The skins the cosmetics added.
     added: std::collections::HashSet<String>,
+    #[cfg(feature = "custom-fighters")]
+    parameters: Map<crate::frame::MaterialRef>,
 }
 
 /// (the fork's own) The base skin whose name the fighter `key`'s props keyed by skin start with; None for a fighter
@@ -612,7 +636,7 @@ impl FighterDraws {
 
     /// (the fork's own) The skin `v` of the cosmetics `label` added to the fighter `key`; a skin of its name stays as
     /// it is.
-    fn add_skin(&mut self, key: &str, label: &str, v: &mvs_store::cosmetics::SkinVariant) {
+    fn add_skin(&mut self, key: &str, label: &str, v: &mvs_store::community::SkinVariant) {
         if self.looks.contains_key(&v.name) {
             return;
         }
@@ -650,19 +674,59 @@ impl FighterDraws {
         store.cached(&format!("fighterdraws:{key}"), || FighterDraws::load(store, key), |_| 0)
     }
 
+    /// Two revisions of a package can be alive together. Use the same digest as the meshes,
+    /// never a roster lookup by the name of the package.
+    fn package_path(d: &mvs_data::CharData) -> Result<Option<String>> {
+        if !mvs_data::is_package_key(&d.key) {
+            return Ok(None);
+        }
+        let Some(mesh) = d.fighter.paths.meshes.values().next() else { return Ok(None) };
+        mvs_store::Cosmetics::draws_path(&d.key, mesh).map(Some).ok_or_else(|| Error::Format {
+            what: d.key.clone(),
+            why: "model belongs to another package or has no content digest".into(),
+        })
+    }
+
+    pub fn shared_for(store: &mvs_store::Store, d: &mvs_data::CharData) -> Result<std::sync::Arc<FighterDraws>> {
+        let Some(path) = Self::package_path(d)? else { return Self::shared(store, &d.key) };
+        let pack = store.kind("fighter")?;
+        // Generated entries have no pack index row. Charge the bound JSON bytes so an
+        // unheld revision goes away with the match's other assets at the next trim.
+        let size = pack
+            .byte_size(&path)
+            .ok_or_else(|| Error::Format { what: path.clone(), why: "package draws are not bound".into() })?;
+        store.cached(&format!("fighterdraws:{path}"), || Self::entry(&pack, store.kind("material")?, &path), |_| size)
+    }
+
+    pub fn read_for(
+        pack: &mvs_store::Pack,
+        materials: std::sync::Arc<mvs_store::Pack>,
+        d: &mvs_data::CharData,
+    ) -> Result<FighterDraws> {
+        match Self::package_path(d)? {
+            Some(path) => Self::entry(pack, materials, &path),
+            None => Self::read(pack, materials, &d.key),
+        }
+    }
+
     /// `load` from the fighter kind's pack, `materials` the material kind's.
     pub fn read(pack: &mvs_store::Pack, materials: std::sync::Arc<mvs_store::Pack>, key: &str) -> Result<FighterDraws> {
+        // Effects warm every key in the match. Procedural Lab bodies have no store meshes or actors.
+        #[cfg(feature = "custom-fighters")]
+        if mvs_data::is_package_key(key) {
+            return Ok(Self::of_actors(serde_json::Value::Null, materials));
+        }
         let tail = format!("/{key}.{key}").to_lowercase();
-        let path = pack
-            .paths()
-            .find(|p| p.to_lowercase().ends_with(&tail))
-            .ok_or_else(|| Error::Format {
-                what: format!("fighter {key}"),
-                why: "no entry in the fighter kind".into(),
-            })?
-            .to_owned();
-        let v: serde_json::Value = serde_json::from_slice(&pack.bytes(&path)?)
-            .map_err(|e| Error::Format { what: path.clone(), why: e.to_string() })?;
+        let path = pack.paths().find(|p| p.to_lowercase().ends_with(&tail)).ok_or_else(|| Error::Format {
+            what: format!("fighter {key}"),
+            why: "no entry in the fighter kind".into(),
+        })?;
+        Self::entry(pack, materials, path)
+    }
+
+    fn entry(pack: &mvs_store::Pack, materials: std::sync::Arc<mvs_store::Pack>, path: &str) -> Result<FighterDraws> {
+        let v: serde_json::Value = serde_json::from_slice(&pack.bytes(path)?)
+            .map_err(|e| Error::Format { what: path.to_owned(), why: e.to_string() })?;
         let looks = match v.get("looks") {
             Some(l) => serde_json::from_value(l.clone())
                 .map_err(|e| Error::Format { what: format!("{path} looks"), why: e.to_string() })?,
@@ -674,6 +738,12 @@ impl FighterDraws {
             actors: v.get("actors").cloned().unwrap_or_default(),
             materials,
             added: Default::default(),
+            #[cfg(feature = "custom-fighters")]
+            parameters: if path.starts_with("/UserModel/") {
+                model::parameters(&v).map_err(|why| Error::Format { what: path.into(), why })?
+            } else {
+                Map::new()
+            },
         })
     }
 
@@ -685,7 +755,19 @@ impl FighterDraws {
             actors,
             materials,
             added: Default::default(),
+            #[cfg(feature = "custom-fighters")]
+            parameters: Map::new(),
         }
+    }
+
+    /// The initial material instance. The view can still update its team, flash and other
+    /// dynamic parameters independently on every mesh.
+    pub fn material(&self, path: &str) -> crate::frame::MaterialRef {
+        #[cfg(feature = "custom-fighters")]
+        if let Some(m) = self.parameters.get(path) {
+            return m.clone();
+        }
+        crate::pose::material(path)
     }
 
     /// The meshes of skin `name` (a SkinData asset name the picker offers).
@@ -756,6 +838,12 @@ impl FighterDraws {
         Some((a.get("mesh")?.as_str()?.to_owned(), self.drawn(l)))
     }
 
+    /// A package attachment can change meshes and materials with its owner's skin.
+    #[cfg(feature = "custom-fighters")]
+    pub fn skin_actor(&self, skin: &str, cls: &str, variant: Option<&str>) -> Option<(String, Vec<Option<String>>)> {
+        self.actor(&format!("{skin}.{cls}"), variant).or_else(|| self.actor(cls, variant))
+    }
+
     /// Every actor's and prop's mesh path (RenderChar.actorMeshes' keys' meshes).
     pub fn actor_meshes(&self) -> Vec<String> {
         let Some(a) = self.actors.as_object() else { return Vec::new() };
@@ -818,6 +906,25 @@ mod tests {
         // (Ally bound to Blue1, Team3 to Green1; the others name no row and keep their defaults)
         let rows = central_palette(&defaults, &game, ["Blue1", "None", "None", "Green1", ""]);
         assert_eq!(rows, [[0.0; 4], [0.0, 0.0, 1.0, 1.0], [2.0; 4], [0.0, 1.0, 0.5, 1.0], [4.0; 4]]);
+    }
+
+    /// A colour of the player's own reaches the UI's and the Game's column alike; a name that is neither keeps the
+    /// build's answer for a missing row.
+    #[test]
+    fn a_custom_colour_stands_for_a_row() {
+        assert_eq!(custom_colour("#FF0000"), Some([1.0, 0.0, 0.0, 1.0]));
+        let grey = custom_colour("#808080").unwrap()[1];
+        assert!((grey - 0.215_86).abs() < 1e-4, "{grey}");
+        for bad in ["", "#", "FF0000", "#FF00", "#FF00000", "#GG0000", "#+F0000", "Blue1", "#\u{e9}\u{e9}\u{e9}"] {
+            assert_eq!(custom_colour(bad), None, "{bad}");
+        }
+        let rows = PaletteRows::default();
+        let bound = ["#0000FF", "#nope", "#00FF00", "", ""];
+        assert_eq!(palette_for_index_in(&rows.ui, 0, bound), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(palette_for_index_in(&rows.ui, 1, bound), [1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(rows.color_me_in(bound), Some([0.0, 1.0, 0.0, 1.0]));
+        let mpc = central_palette(&rows.defaults, &rows.game, bound);
+        assert_eq!(mpc[..3], [[0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0; 4]]);
     }
 
     /// Big matches: no opponent takes the player's own palette or outline; the build's teams keep theirs.

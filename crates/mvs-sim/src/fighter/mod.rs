@@ -629,6 +629,10 @@ pub fn max_walk(w: &World, f: FighterId) -> Real {
     let fm = w.fighter(f);
     let def = &common::data_of(w, f).def;
     let mut v = fm.moves.speed_override.unwrap_or(crate::math::narrow(def.max_walk * f64::from(fm.buffs.speed_mod)));
+    #[cfg(feature = "custom-fighters")]
+    if fm.moves.speed_override.is_none() {
+        v *= crate::package::script::speed(w, f);
+    }
     let mut gliding = false;
     if crate::chars::iron_giant::giant_of(w, f).is_some() {
         if crate::chars::iron_giant::giant_blocking(w, f) {
@@ -846,8 +850,8 @@ pub fn pending_launch(w: &World, f: FighterId) -> Option<(Real, Real)> {
     w.fighter(f).hit.launch.as_ref().filter(|l| !l.di).map(|l| (l.vx, l.vy))
 }
 
-/// `isMontagePlaying` (MontagePlayingCount): `montage` or the dash montage, not blending out, without a track in
-/// a DontStopNavMontageSlots slot.
+/// `isMontagePlaying` (MontagePlayingCount): `montage`, the dash montage or one of a group play, not blending out,
+/// without a track in a DontStopNavMontageSlots slot.
 pub fn is_montage_playing(w: &World, f: FighterId) -> bool {
     let m = &w.fighter(f).montages;
     let playing = |s: &Option<MontageState>, dash: bool| {
@@ -855,7 +859,10 @@ pub fn is_montage_playing(w: &World, f: FighterId) -> bool {
             !crate::fighter::anim::blending_out(w, f, dash) && !montage_keeps_nav(w, f, s.montage.name)
         })
     };
-    playing(&m.montage, false) || playing(&m.dash_montage, true)
+    let grouped = m.grouped.as_ref().is_some_and(|(l, _)| {
+        l.iter().any(|e| crate::fighter::anim::grouped::entry_live(e) && !montage_keeps_nav(w, f, e.m.montage.name))
+    });
+    playing(&m.montage, false) || playing(&m.dash_montage, true) || grouped
 }
 
 fn montage_keeps_nav(w: &World, f: FighterId, m: Name) -> bool {
@@ -1092,10 +1099,18 @@ pub fn unequip_object(w: &mut World, f: FighterId, tag: Name) {
     holding_item(w, f);
 }
 
+/// The lower-case equipment tag that drives the hold pose.
+pub(crate) fn held_tag(_w: &World, _f: FighterId) -> Option<Name> {
+    #[cfg(feature = "custom-fighters")]
+    if crate::package::full::active(_w.char_data(_f)) {
+        return crate::package::full::hooks::equipment(_w, _f);
+    }
+    Some(crate::name!("rockmesh"))
+}
+
 fn holding_item(w: &mut World, f: FighterId) {
     if let Some(h) = w.fighter(f).hooks.char.holding_item {
-        let rock = crate::name!("rockmesh");
-        let on = has_equipped(w, f, rock);
+        let on = held_tag(w, f).is_some_and(|tag| has_equipped(w, f, tag));
         h(w, f, on);
     }
 }

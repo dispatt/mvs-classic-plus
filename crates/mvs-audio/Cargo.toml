@@ -5,6 +5,10 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
+
+[features]
+custom-fighters = []
 
 [dependencies]
 indexmap.workspace = true
@@ -33,3 +37,6 @@ windows = { workspace = true, features = [
   "Win32_System_Threading",
   "Win32_System_Variant",
 ] }
+
+[[test]]
+name = "all"

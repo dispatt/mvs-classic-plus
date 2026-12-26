@@ -38,6 +38,10 @@ These rules hold for anyone changing the code, by hand or with an agent.
   fighter's moves or feel.
 - A player's own mods (`docs/mods.md`) may change what that player sees and hears, never a match: the files that
   decide how a match plays always come from the beta. The game has none unless the player adds them.
+- Custom fighters, a player's own content beside the beta's roster, are opt-in: off by default, played only where
+  the player turns them on. They never replace or change a beta fighter or the files that decide how the beta's
+  fighters play, and a match without them plays exactly as before. Online, the queues and custom lobbies bring
+  together only players who have the same custom fighters enabled; players with none meet only each other.
 - Where the port does not do what the build does, the code says so where it happens: `// Deviation:` says what the
   port does and what the build does; `// Unverified:` says what the port assumes where the build's behaviour is not
   known. A change that makes the port match the build removes its marker.
@@ -66,8 +70,10 @@ These rules hold for anyone changing the code, by hand or with an agent.
 ## Code and commits
 - Code, comments and file names follow `docs/code-style.md`. Keep each file's line endings (`.gitattributes`); a new
   file is LF.
-- Before a change is done: `cargo fmt --check`, `cargo clippy --release --all-targets` with no new warning, and the
-  tests of the crates it touches.
+- The checks fit the change. While you work: the one test or picture that shows it. Before a change is done:
+  `cargo dev check -p <crate>` for each crate it touches (the whole workspace when it changes something other crates
+  use) and the tests that cover it: by name for a small change, the crates' whole suites for a larger one.
+- One build profile, `trace`: `--release` compiles everything a second time and is for timings and what ships.
 - A commit is one change, its message `type(scope): subject` (`feat`, `fix`, `perf`, `refactor`, `test`, `docs`,
   `build`, `ci`, `style`, `chore`, `revert`; the scope a crate without its `mvs-` prefix), with no full stop, and
   subject and body lines within 72 columns.

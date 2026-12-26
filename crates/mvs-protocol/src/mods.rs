@@ -1,4 +1,4 @@
-//! (the fork's own) The cosmetics' taunts and ring-outs online (`mvs_store::cosmetics`, after sycaustik's MVS Classic
+//! (the fork's own) The cosmetics' taunts and ring-outs online (`mvs_store::community`, after sycaustik's MVS Classic
 //! mod installer, <https://github.com/sycaustik/classic-mod-installer>, MIT): one plays only when every game of the
 //! match has the same ones, as a game without its montage would play the match another way.
 //!
@@ -9,7 +9,7 @@
 
 use crate::setup::MatchSetupWire;
 
-/// What an added taunt's or ring-out's asset name starts with (`mvs_store::cosmetics::MOD_NAME`).
+/// What an added taunt's or ring-out's asset name starts with (`mvs_store::community::MOD_NAME`).
 const MOD: &str = "Mod_";
 /// The host's mark: every game of the match has it.
 const ALL_HAVE: &str = "OkMod_";

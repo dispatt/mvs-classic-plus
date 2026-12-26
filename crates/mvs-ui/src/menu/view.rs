@@ -32,9 +32,10 @@ pub const NO_WIDGET: WidgetId = WidgetId::NONE;
 
 /// The screens the build has no class for (the port's own), each drawn on the tree of a build class it looks like:
 /// CreateWidget of the name takes that class's tree and puts the name's controller on its root.
-const TREE_OF: [(&str, &str); 6] = [
+const TREE_OF: [(&str, &str); 7] = [
     ("CustomGameBrowser", "WBP_CustomGame"),
     ("CustomGameSettings", "UI_QuickMatchSettings"),
+    (super::widgets::lobby_fighters::CLASS, "UI_QuickMatchSettings"),
     (super::replays::CLASS, "WBP_CustomGame"),
     (super::leaderboard::CLASS, "WBP_CustomGame"),
     (super::credits::CLASS, "WBP_CustomGame"),
@@ -296,6 +297,11 @@ pub struct MenuView {
     /// Player 0's pointer in device pixels (UI_Cursor's Get Position): the mouse's or the cursor's stick
     /// movement's. None while nothing placed it: no hover then.
     pub mouse: Option<[f64; 2]>,
+    /// Local Play's free pointers use a player's device index even if a bot precedes that player's card.
+    pub(crate) local_input: [super::input::LocalInput; 4],
+    pub(crate) local_editor: bool,
+    pub(crate) local_joined: [bool; 4],
+    pub(crate) local_pad: bool,
     /// The cursor moved the pointer since the screen last looked (the screen carries it to the window's pointer).
     pub pointer_written: bool,
     /// UI_Cursor of player 0 (enable_cursor); None in a view that takes no input of its own.
@@ -316,6 +322,8 @@ pub struct MenuView {
     covering: Vec<WidgetId>,
     /// SetUserFocus: the binding row that sees key and mouse events first while it listens.
     capture: Option<WidgetId>,
+    /// The left mouse button is down.
+    left_down: bool,
     edit: Option<Edit>,
     /// The pictures the view's widgets hold ahead (pictures.rs).
     pub pictures: Pictures,
@@ -327,6 +335,8 @@ pub struct MenuView {
     bar_shape: u64,
     /// The roster and the fighters the port can draw (set_drawable), made once per data.
     roster: Vec<RosterEntry>,
+    #[cfg(feature = "custom-fighters")]
+    local_roster: Vec<RosterEntry>,
     fighters: IndexMap<String, FighterInfo>,
     /// The calls into the level behind the menus, in order, until the program takes them.
     scene_cmds: Vec<super::scene::SceneCmd>,
@@ -369,6 +379,10 @@ impl MenuView {
             time: 0.0,
             last: None,
             mouse: None,
+            local_input: Default::default(),
+            local_editor: false,
+            local_joined: [false; 4],
+            local_pad: false,
             pointer_written: false,
             cursor: None,
             show_mouse_cursor: true,
@@ -381,6 +395,7 @@ impl MenuView {
             hit_layer: -1,
             covering: Vec::new(),
             capture: None,
+            left_down: false,
             edit: None,
             pictures: Pictures::default(),
             bars: Box::new(NoBars),
@@ -388,6 +403,8 @@ impl MenuView {
             bar_roots: None,
             bar_shape: 0,
             roster,
+            #[cfg(feature = "custom-fighters")]
+            local_roster: Vec::new(),
             fighters,
             scene_cmds: Vec::new(),
             backdrop: super::scene::BackdropState::default(),
@@ -476,6 +493,16 @@ impl MenuView {
     /// tile whose fighter it cannot draw is a tile without a fighter, and that fighter is not in the list.
     pub fn set_drawable(&mut self, drawable: &dyn Fn(&str) -> bool) {
         let Some(m) = &self.bundle.menu else { return };
+        #[cfg(feature = "custom-fighters")]
+        let packages = self
+            .local_roster
+            .iter()
+            .skip(self.roster.len())
+            .filter_map(|row| {
+                let info = self.fighters.get(row.fighter.as_deref()?)?;
+                Some((row.clone(), info.clone()))
+            })
+            .collect();
         self.roster = m
             .roster
             .iter()
@@ -488,6 +515,39 @@ impl MenuView {
             })
             .collect();
         self.fighters = m.fighters.iter().filter(|(k, _)| drawable(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        #[cfg(feature = "custom-fighters")]
+        self.set_packages(packages);
+    }
+
+    /// Register the optional catalog after filtering native fighters. The
+    /// stock roster stays separate for matchmaking, solo modes and bots.
+    #[cfg(feature = "custom-fighters")]
+    pub fn set_packages(&mut self, packages: Vec<(RosterEntry, FighterInfo)>) {
+        self.fighters.retain(|k, _| !mvs_data::is_package_key(k));
+        self.local_roster.clear();
+        if packages.is_empty() {
+            return;
+        }
+        self.local_roster.clone_from(&self.roster);
+        for (row, info) in packages {
+            let Some(id) = &row.fighter else { continue };
+            if !mvs_data::is_package_key(id)
+                || self.fighters.contains_key(id)
+                || self.local_roster.iter().any(|r| r.slug == row.slug)
+            {
+                continue;
+            }
+            self.fighters.insert(id.clone(), info);
+            self.local_roster.push(row);
+        }
+    }
+
+    pub fn local_roster(&self) -> &[RosterEntry] {
+        #[cfg(feature = "custom-fighters")]
+        if !self.local_roster.is_empty() {
+            return &self.local_roster;
+        }
+        self.roster()
     }
 
     pub fn roster(&self) -> &[RosterEntry] {
@@ -1254,13 +1314,23 @@ impl MenuView {
     }
 
     /// The listening row (its controller's `as_input_capture` listening), if any.
-    fn listening(&mut self) -> Option<WidgetId> {
+    fn listening(&mut self, player: Option<i32>) -> Option<WidgetId> {
         let c = self.capture?;
         if self.is_destroyed(c) {
             return None;
         }
-        let listening = self.here(c)?.as_input_capture()?.is_listening();
-        listening.then_some(c)
+        let row = self.here(c)?.as_input_capture()?;
+        (row.is_listening() && player.is_none_or(|p| row.accepts_player(p))).then_some(c)
+    }
+
+    /// (the port's own) A control has the pointer and the stick (`InputCapture::holds_pointer`).
+    pub fn pointer_held(&mut self) -> bool {
+        self.listening(None).and_then(|c| self.here(c)?.as_input_capture().map(|r| r.holds_pointer())).unwrap_or(false)
+    }
+
+    /// The left mouse button is down.
+    pub fn left_down(&self) -> bool {
+        self.left_down
     }
 
     /// SetKeyboardFocus on EditableTextBox `edit_box`: typing edits its text child, and the controller of `owner`
@@ -1419,7 +1489,7 @@ impl MenuView {
         if MenuView::edit_key(cx, key) {
             return true;
         }
-        if let Some(c) = cx.view.listening() {
+        if let Some(c) = cx.view.listening(Some(p)) {
             let key = key.to_string();
             let took =
                 cx.visit_dyn(c, move |ctl, cx| ctl.as_input_capture().is_some_and(|r| r.on_preview_key_down(cx, &key)));
@@ -1428,6 +1498,19 @@ impl MenuView {
             }
         }
         Manager::key_down(cx, key, p)
+    }
+
+    /// A key of local player `p` let go: a listening row hears it, then the manager.
+    pub fn key_up(cx: &mut Cx<'_>, key: &str, p: i32) {
+        if let Some(c) = cx.view.listening(Some(p)) {
+            let key = key.to_string();
+            cx.visit_dyn(c, move |ctl, cx| {
+                if let Some(r) = ctl.as_input_capture() {
+                    r.on_key_up(cx, &key);
+                }
+            });
+        }
+        Manager::key_up(cx, key, p);
     }
 
     /// (the port's own) What a Ctrl+V types of the clipboard's `text`: its first line without the spaces around it
@@ -1454,34 +1537,39 @@ impl MenuView {
         }
         if button == 0 {
             let view = &mut *cx.view;
+            view.left_down = true;
             if view.bars.mouse_down(&mut view.tree, view.mouse) {
                 return;
             }
         }
-        if let Some(c) = cx.view.listening()
-            && cx.view.under(c)
+        if let Some(c) = cx.view.listening(Some(p))
+            && (cx.view.pointer_held() || cx.view.under(c))
         {
             let key = super::input::mouse_button_key(button);
-            cx.visit_dyn(c, move |ctl, cx| {
-                if let Some(r) = ctl.as_input_capture() {
-                    r.process_mouse_event(cx, key);
-                }
-            });
-            return;
+            if MenuView::capture_mouse(cx, c, key) {
+                return;
+            }
         }
         Manager::mouse_down(cx, button, p);
     }
 
-    /// A mouse button went up (the release of a scroll bar's thumb).
+    /// The listening row `c` given a mouse button or the wheel as a key: true when it took it.
+    fn capture_mouse(cx: &mut Cx<'_>, c: WidgetId, key: &'static str) -> bool {
+        cx.visit_dyn(c, move |ctl, cx| ctl.as_input_capture().is_some_and(|r| r.process_mouse_event(cx, key)))
+            == Some(true)
+    }
+
+    /// A mouse button went up (the release of a scroll bar's thumb, or of a control's drag: `left_down`).
     pub fn mouse_up(&mut self, button: u8) {
         if button == 0 {
+            self.left_down = false;
             self.bars.mouse_up();
         }
     }
 
     /// An analog stick axis for a listening row (OnAnalogValueChanged).
-    pub fn analog(cx: &mut Cx<'_>, value: f64) {
-        if let Some(c) = cx.view.listening() {
+    pub fn analog(cx: &mut Cx<'_>, value: f64, p: i32) {
+        if let Some(c) = cx.view.listening(Some(p)) {
             cx.visit_dyn(c, move |ctl, cx| {
                 if let Some(r) = ctl.as_input_capture() {
                     r.on_analog_value_changed(cx, value);
@@ -1493,17 +1581,14 @@ impl MenuView {
     /// The mouse wheel: a listening row under the pointer takes it as a key, else walking up from the widget under
     /// the pointer, a controller that takes it (Controller::wheel) or a ScrollBox that has something to scroll.
     /// Unverified: SScrollBox::OnMouseWheel is not decoded.
-    pub fn wheel(cx: &mut Cx<'_>, notches: f64) {
-        if let Some(c) = cx.view.listening()
-            && cx.view.under(c)
+    pub fn wheel(cx: &mut Cx<'_>, notches: f64, p: i32) {
+        if let Some(c) = cx.view.listening(Some(p))
+            && (cx.view.pointer_held() || cx.view.under(c))
         {
             let key = if notches > 0.0 { "MouseScrollUp" } else { "MouseScrollDown" };
-            cx.visit_dyn(c, move |ctl, cx| {
-                if let Some(r) = ctl.as_input_capture() {
-                    r.process_mouse_event(cx, key);
-                }
-            });
-            return;
+            if MenuView::capture_mouse(cx, c, key) {
+                return;
+            }
         }
         let mut w = cx.view.hit();
         while let Some(x) = w {
@@ -1524,6 +1609,9 @@ impl MenuView {
     /// its hitbox Button is one of them. A Button of another user widget tells its owner. The widgets the pointer
     /// left hear it before those it entered.
     fn update_hover(cx: &mut Cx<'_>) {
+        if cx.view.pointer_held() {
+            return;
+        }
         let mut now: Vec<WidgetId> = Vec::new();
         let mut buttons: Vec<WidgetId> = Vec::new();
         if let Some(m) = cx.view.mouse {
@@ -1641,6 +1729,9 @@ impl MenuView {
     /// animations, the widget ticks, the cursor, the scroll bars and the rich texts. The frame's dt is the clock's
     /// step since the last tick, at most 0.1 s (0 at the first).
     pub fn tick(cx: &mut Cx<'_>) {
+        if cx.view.session.stats.unsaved {
+            cx.view.session.stats.retry_if_due(std::time::Instant::now());
+        }
         let t = cx.view.time;
         let dt = cx.view.last.map_or(0.0, |l| (t - l).min(0.1));
         cx.view.last = Some(t);
@@ -1681,7 +1772,9 @@ impl MenuView {
                 cx.run(c, Box::new(move |ctl, cx| ctl.tick(cx, dt)));
             }
         }
-        if let Some(cw) = cx.view.cursor {
+        if let Some(cw) = cx.view.cursor
+            && cx.view.local_slots().is_none()
+        {
             cx.visit::<Cursor, _>(cw, |c, cx| c.tick(cx, dt));
         }
         // the scroll boxes after the user widgets; collected again only when a tree or the layers changed (a page
@@ -1757,8 +1850,47 @@ impl MenuView {
             paint_widget(&self.tree, fonts, out, self.layers[i].w, m, 1.0);
             self.bars.paint(&self.tree, out, i);
         }
+        if self.session.stats.unsaved {
+            self.paint_save_warning(fonts, out);
+        }
         self.paint_fader(out);
         self.paint_cursor(fonts, out);
+    }
+
+    /// The same session reaches both Arcade's podium and the Waves result page. Leave their controls available.
+    fn paint_save_warning(&self, fonts: &mut Fonts, out: &mut ElementList) {
+        use crate::element::TextEl;
+        use crate::text::FontInfo;
+
+        let message = if self.session.stats.read_only() {
+            super::custom_text::PROGRESS_READ_ONLY
+        } else {
+            super::custom_text::PROGRESS_RETRY
+        };
+        let [w, h] = self.size.map(f64::from);
+        let u = (w / 1280.0).min(h / 720.0);
+        let info = FontInfo { typeface: "NormsCond-Medium".into(), size: 14.0 * u, ..FontInfo::default() };
+        let m = fonts.measure(&info, message, 1.0);
+        let center = |width, height, top| PaintGeometry {
+            size: [width, height],
+            transform: [1.0, 0.0, 0.0, 1.0, (w - width) / 2.0, top],
+        };
+        let plate = BoxEl {
+            geometry: center(m.width + 28.0 * u, m.height + 8.0 * u, 0.0),
+            tint: [0.19, 0.025, 0.005, 0.96],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            ..BoxEl::default()
+        };
+        let text = TextEl {
+            geometry: center(m.width, m.height, 4.0 * u),
+            run: fonts.shape(&info, message, 1.0),
+            color: [1.0; 4],
+            outline_color: [0.0; 4],
+            material: None,
+        };
+        let layer = i32::try_from(out.elements.len()).unwrap_or(i32::MAX);
+        out.push(layer, None, DrawEffects::NONE, Element::Box(plate));
+        out.push(layer.saturating_add(1), None, DrawEffects::NONE, Element::Text(text));
     }
 
     /// The `alone` layers among the layers (in the layers' order) and the fader.
@@ -1812,6 +1944,9 @@ impl MenuView {
 
     /// The game's cursor over everything.
     fn paint_cursor(&mut self, fonts: &mut Fonts, out: &mut ElementList) {
+        if self.local_slots().is_some() {
+            return;
+        }
         let Some(cw) = self.cursor else { return };
         let Some(at) = self.mouse else { return };
         let shown = self.show_mouse_cursor || self.over_cursor_widget;

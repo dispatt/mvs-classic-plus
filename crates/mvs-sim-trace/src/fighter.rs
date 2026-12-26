@@ -811,7 +811,7 @@ rec_struct!(KickMix => KickMixRecord { anim: anim, time: time, w: w });
 
 fn char_put(f: &Fighter, x: &Wx) -> CharRecord {
     match &f.cs {
-        CharState::None => CharRecord::None,
+        CharState::None | CharState::Package(_) => CharRecord::None,
         CharState::Shaggy(s) => {
             let mut r = ShaggyRecord {
                 // (ShaggyState.rock: the rock is equipped)
@@ -1205,7 +1205,7 @@ fn char_load(f: &mut Fighter, r: &CharRecord, l: &mut Lx) {
         _ => {}
     }
     match (&mut f.cs, r) {
-        (CharState::None, CharRecord::None) => {}
+        (CharState::None | CharState::Package(_), CharRecord::None) => {}
         (CharState::Shaggy(s), CharRecord::Shaggy(r)) => {
             rec_rows!(load s, r, l;
                 hold_pose: hold_pose, rage_shirt_time: rage_shirt_time, rage_shirt: rage_shirt, kick_w: kick_w,
@@ -1734,7 +1734,8 @@ plain_struct!(mvs_sim::fighter::match_side::TempHealth {
 });
 
 /// The keys `rest_put` writes by hand (the generated list's are its own).
-const HAND_KEYS: [&str; 18] = [
+const HAND_KEYS: [&str; 19] = [
+    "packageSlots",
     "allyJoined",
     "actorScale",
     "chargeUi",
@@ -1762,6 +1763,9 @@ fn big_team(w: &mvs_sim::world::World, f: &Fighter) -> bool {
 
 fn rest_put(f: &Fighter, x: &Wx) -> Value {
     let mut o: Vec<(String, Value)> = Vec::new();
+    if let CharState::Package(values) = &f.cs {
+        o.push(("packageSlots".into(), Value::List(values.iter().map(|&v| Value::Num(f64::from(v))).collect())));
+    }
     plain_keys!(put f, x, o;
         "base" = platforms.base,
         "slot" ~ life.slot,
@@ -1870,6 +1874,7 @@ fn rest_put(f: &Fighter, x: &Wx) -> Value {
         "forceFinish" = moves.force_finish,
         "ally" = team.ally,
         "weightSet" ~ body.weight_set,
+        "sizeSet" ~ body.size_set,
         "bounceTimes" = pose.bounce_times,
     );
     let pair = |a: &str, av: Value, b: &str, bv: Value| obj(vec![(a, av), (b, bv)]);
@@ -1931,6 +1936,21 @@ fn rest_put(f: &Fighter, x: &Wx) -> Value {
 
 fn rest_load(f: &mut Fighter, v: &Value, l: &mut Lx) {
     let Some(ob) = as_obj(v, l) else { return };
+    match (&mut f.cs, ob.get("packageSlots")) {
+        (CharState::Package(values), Some(Value::List(list))) if list.len() == values.len() => {
+            for (dest, v) in values.iter_mut().zip(list) {
+                if let Value::Num(n) = v {
+                    if let Some(i) = crate::conv::int(*n, l) {
+                        *dest = i;
+                    }
+                } else {
+                    l.miss(format_args!("non-numeric package slot"));
+                }
+            }
+        }
+        (CharState::Package(_), _) | (_, Some(_)) => l.miss(format_args!("packageSlots mismatch")),
+        _ => {}
+    }
     plain_keys!(load f, ob, l;
         "base" = platforms.base,
         "slot" ~ life.slot,
@@ -2039,6 +2059,7 @@ fn rest_load(f: &mut Fighter, v: &Value, l: &mut Lx) {
         "forceFinish" = moves.force_finish,
         "ally" = team.ally,
         "weightSet" ~ body.weight_set,
+        "sizeSet" ~ body.size_set,
         "bounceTimes" = pose.bounce_times,
     );
     let pair = |k: &str, a: &str, b: &str, l: &mut Lx| -> Option<(Value, Value)> {
@@ -2231,6 +2252,7 @@ fn rest_load(f: &mut Fighter, v: &Value, l: &mut Lx) {
         "forceFinish" = moves.force_finish,
         "ally" = team.ally,
         "weightSet" ~ body.weight_set,
+        "sizeSet" ~ body.size_set,
         "bounceTimes" = pose.bounce_times,
     )
     .to_vec();

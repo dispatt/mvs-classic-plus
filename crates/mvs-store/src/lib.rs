@@ -20,12 +20,13 @@
 //! The package layer (`package`), under the mod layer: the active packages' entries in `<dir>/packages/`, every kind
 //! the base has, the sim's included, but only added (a base path it gives anew must be one it names as merged).
 //!
-//! The cosmetics (`cosmetics`), between the two: the `.mvsskins` files the launcher lists, only added, never to a kind
+//! The cosmetics (`community`), between the two: the `.mvsskins` files the launcher lists, only added, never to a kind
 //! the sim reads.
 
 pub mod bundle;
 pub mod cache;
-pub mod cosmetics;
+pub mod community;
+mod cosmetics;
 pub mod layer;
 pub mod manage;
 pub mod merge;
@@ -33,8 +34,10 @@ pub mod package;
 pub mod writer;
 
 pub use cache::{Cache, CacheStats};
+pub use cosmetics::Cosmetics;
 pub use manage::write_manifest;
 
+use cosmetics::Asset;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,7 +125,7 @@ struct Inner {
     /// The package layer laid over the base: its folder and manifest.
     packages: Option<(PathBuf, package::PackageManifest)>,
     /// (the fork's own) The cosmetic files on, each where it lies.
-    cosmetics: Vec<(PathBuf, cosmetics::Cosmetics)>,
+    cosmetics: Vec<(PathBuf, community::Cosmetics)>,
     /// The mod layer laid over the base and the packages: its folder and manifest.
     layer: Option<(PathBuf, layer::LayerManifest)>,
     /// The packs opened, by kind (a cache: two threads asking for one kind read its index once, another kind's
@@ -163,7 +166,7 @@ impl Store {
         let packages = package::open_packages(&dir, &manifest, active);
         let ids = packages.as_ref().map(|(_, m)| m.id()).unwrap_or_default();
         let layer = layer::open_layer(&dir, &manifest, &ids);
-        let cosmetics = cosmetics::open(&dir, &manifest);
+        let cosmetics = community::open(&dir, &manifest);
         Ok(Store {
             inner: Arc::new(Inner {
                 dir,
@@ -197,7 +200,7 @@ impl Store {
     }
 
     /// (the fork's own) The cosmetic files on, in the list's order.
-    pub fn cosmetics(&self) -> impl Iterator<Item = &cosmetics::Cosmetics> {
+    pub fn cosmetics(&self) -> impl Iterator<Item = &community::Cosmetics> {
         self.inner.cosmetics.iter().map(|(_, c)| c)
     }
 
@@ -247,7 +250,7 @@ impl Store {
                 m.check_adds(kind, &base, &p)?;
                 base = base.over(p);
             }
-            base = cosmetics::over(base, &self.inner.cosmetics, kind);
+            base = community::over(base, &self.inner.cosmetics, kind);
             let over = self
                 .inner
                 .layer
@@ -308,6 +311,10 @@ pub struct Pack {
     index: IndexMap<String, EntryRecord>,
     /// The layers' packs of the kind laid over this one, lowest first: the last one's entries win.
     layers: Vec<Pack>,
+    // Generated visual assets live only as long as their owning model. These
+    // are not entries in the import and must never shadow a path in it.
+    generated: std::sync::RwLock<IndexMap<String, std::sync::Weak<Vec<u8>>>>,
+    cosmetics: cosmetics::Registry,
 }
 
 impl Pack {
@@ -383,7 +390,16 @@ impl Pack {
         if r.at != raw.len() {
             return Err(bad(format!("{} bytes after the index's last entry", raw.len() - r.at)));
         }
-        Ok(Pack { kind: kind.to_string(), path, file, types, index, layers: Vec::new() })
+        Ok(Pack {
+            kind: kind.to_string(),
+            path,
+            file,
+            types,
+            index,
+            layers: Vec::new(),
+            generated: Default::default(),
+            cosmetics: Default::default(),
+        })
     }
 
     /// This pack with `layer`'s entries over it (and over any layer it has already): a path of both reads the
@@ -437,11 +453,45 @@ impl Pack {
         self.index.is_empty()
     }
 
+    /// Attach an immutable, content-addressed mesh or texture for the renderer.
+    /// No caller can replace imported entries, or use this to add simulation data.
+    pub fn attach_visual(&self, path: &str, bytes: &Arc<Vec<u8>>) -> Result<()> {
+        if !matches!(self.kind.as_str(), "mesh" | "texture")
+            || !path.starts_with("/UserModel/")
+            || path.starts_with(cosmetics::PREFIX)
+            || self.index.contains_key(path)
+        {
+            return Err(StoreError::Format(self.path.clone(), "invalid generated visual path".into()));
+        }
+        let mut visual = self.generated.write().unwrap_or_else(|e| e.into_inner());
+        visual.retain(|_, entry| entry.strong_count() > 0);
+        visual.insert(path.to_owned(), Arc::downgrade(bytes));
+        Ok(())
+    }
+
+    fn visual(&self, path: &str) -> Option<Arc<Vec<u8>>> {
+        if !path.starts_with("/UserModel/") {
+            return None;
+        }
+        self.generated.read().unwrap_or_else(|e| e.into_inner()).get(path)?.upgrade()
+    }
+
     pub fn has(&self, path: &str) -> bool {
-        self.index.contains_key(path)
+        self.index.contains_key(path) || self.cosmetic(path).is_some() || self.visual(path).is_some()
+    }
+
+    /// Decoded entry size for cache accounting, including visual assets with no on-disk record.
+    pub fn byte_size(&self, path: &str) -> Option<usize> {
+        if let Some(Asset::Generated(bytes)) = self.cosmetic(path).as_deref() {
+            return Some(bytes.len());
+        }
+        self.record(path).map(|r| r.size as usize).or_else(|| self.visual(path).map(|v| v.len()))
     }
 
     pub fn record(&self, path: &str) -> Option<&EntryRecord> {
+        if let Some(Asset::Reference(source)) = self.cosmetic(path).as_deref() {
+            return self.record(source);
+        }
         match self.layer_of(path) {
             Some(l) => l.record(path),
             None => self.index.get(path),
@@ -450,6 +500,13 @@ impl Pack {
 
     /// An entry's content type (`application/json`, ...).
     pub fn content_type(&self, path: &str) -> Option<&str> {
+        if let Some(asset) = self.cosmetic(path) {
+            return match asset.as_ref() {
+                Asset::Reference(source) => self.content_type(source),
+                Asset::Generated(_) if matches!(self.kind.as_str(), "fighter" | "skeleton") => Some("application/json"),
+                Asset::Generated(_) => Some("application/octet-stream"),
+            };
+        }
         if let Some(l) = self.layer_of(path) {
             return l.content_type(path);
         }
@@ -458,6 +515,15 @@ impl Pack {
 
     /// An entry's own bytes, whatever its codec.
     pub fn bytes(&self, path: &str) -> Result<Vec<u8>> {
+        if let Some(asset) = self.cosmetic(path) {
+            return match asset.as_ref() {
+                Asset::Reference(source) => self.bytes(source),
+                Asset::Generated(data) => Ok((**data).clone()),
+            };
+        }
+        if let Some(data) = self.visual(path) {
+            return Ok((*data).clone());
+        }
         if let Some(l) = self.layer_of(path) {
             return l.bytes(path);
         }

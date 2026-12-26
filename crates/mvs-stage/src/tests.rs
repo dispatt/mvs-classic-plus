@@ -204,6 +204,8 @@ fn rising_is_a_fixture_only() {
     check(&l).expect("rising");
     assert_eq!(l.key, "rising");
     assert!(layout_of_map("map_custom_rising").is_none());
+    assert!(crate::is_gone_map("map_custom_rising"));
+    assert!(!crate::is_gone_map("map_custom_moonbridge") && !crate::is_gone_map("map_m009"));
 }
 
 /// A new map over a base takes its blast box, starts, waypoints and item area, parks the floor and composes.
@@ -353,11 +355,11 @@ fn solids_are_numbered_by_their_place() {
 }
 
 #[test]
-fn moonbridge_registers_the_deck_outline_only_for_a_real_floor() {
+fn a_real_floor_registers_its_outline() {
     let mut l = read(layout());
     let edges = |l: &Layout| compose_stage(&base(), &[], l, &bounds).unwrap().data.edges.unwrap();
-    l.key = "moonbridge".into();
-    assert_eq!(edges(&l).len(), 1);
+    assert!(l.floor.parked);
+    assert_eq!(edges(&l).len(), 1, "the platform's alone");
     l.floor.parked = false;
     l.floor.center = Some([0.0, 100.0, -900.0]);
     l.floor.half_extent = Some([410.0, 2450.0, 900.0]);
@@ -368,8 +370,30 @@ fn moonbridge_registers_the_deck_outline_only_for_a_real_floor() {
     assert_eq!(e[1].platform, None);
     assert_eq!(e[1].loc, [0.0, 100.0, -900.0]);
     assert_eq!(e[1].points, [[2450.0, 900.0], [-2450.0, 900.0], [-2450.0, -900.0], [2450.0, -900.0]]);
-    l.key = "test".into();
-    assert_eq!(edges(&l).len(), 1);
+}
+
+/// FreeForAll's shrunk box keeps its distance from the blast box on every side.
+#[test]
+fn the_shrunk_box_follows_the_blast_box() {
+    let mut b = base();
+    let from = read(layout()).blast["CollisionComp"].clone();
+    b.blast_boxes.insert("CollisionComp".into(), from.clone());
+    b.blast_shrink = Some(mvs_data::stage::BlastShrink {
+        center: vec![-255.0, 0.0, 780.0],
+        half_extent: vec![1000.0, 3000.0, 1200.0],
+        jump_out_buffer_top: 0.0,
+    });
+    let mut l = read(layout());
+    l.blast["CollisionComp"] = from.clone();
+    let shrunk = |l: &Layout| compose_stage(&b, &[], l, &bounds).unwrap().data.blast_shrink.unwrap();
+    let s = shrunk(&l);
+    assert_eq!((s.center[1], s.half_extent[1], s.center[2], s.half_extent[2]), (0.0, 3000.0, 780.0, 1200.0));
+    let c = &mut l.blast["CollisionComp"];
+    c.y = vec![from.y[0] - 900.0, from.y[1] + 1100.0];
+    c.z = vec![from.z[0], from.z[1] + 200.0];
+    let s = shrunk(&l);
+    assert_eq!((s.center[1], s.half_extent[1]), (100.0, 4000.0));
+    assert_eq!((s.center[2], s.half_extent[2]), (880.0, 1300.0));
 }
 
 #[test]

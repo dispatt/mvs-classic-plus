@@ -1,7 +1,7 @@
 //! (the fork's own) An added character's pick holds in a lobby the game hosts itself: its lock reaches `pm.all`, where a
 //! character the game does not have is ignored and the pick falls back on the last stock one.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,7 @@ fn core() -> Core {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     )

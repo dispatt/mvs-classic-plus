@@ -4,6 +4,15 @@
 use super::*;
 
 impl MatchLoop {
+    /// Motion Smoothing is off: the frame is the latest tick's, as the build draws (one tick a frame, none between).
+    /// Slow motion stays smooth: a slowed Lab or replay, the KO cam and the KO zoom.
+    fn unsmoothed(&self, settings: &mvs_settings::Settings) -> bool {
+        !settings.graphics.motion_smoothing
+            && self.highlight.is_none()
+            && self.world.ko_zoom().is_none()
+            && self.time_scale(settings) >= 1.0
+    }
+
     /// The frame drawn on the back buffer: the views and camera at the step's alpha, the renderer, the HUD or the
     /// results, the fade, the perf line.
     pub(super) fn draw(&mut self, sh: &mut Shell, dt: f64) -> Result<()> {
@@ -21,6 +30,8 @@ impl MatchLoop {
             1.
         } else if self.fixed() {
             (1.0 + self.film_back / STEP) as f32
+        } else if self.unsmoothed(&sh.settings) {
+            1.0
         } else {
             (self.acc / STEP) as f32
         };
@@ -62,7 +73,19 @@ impl MatchLoop {
                     self.cam.free = free;
                     camera
                 }
-                None => self.cam.camera(alpha),
+                None => {
+                    #[cfg(feature = "custom-fighters")]
+                    if (self.lab.is_some() || self.packages.active()) && zoom.is_none() && self.cam.free.is_none() {
+                        self.cam.free = crate::packages::time::camera(&self.world, alpha);
+                        let camera = self.cam.camera(alpha);
+                        self.cam.free = None;
+                        camera
+                    } else {
+                        self.cam.camera(alpha)
+                    }
+                    #[cfg(not(feature = "custom-fighters"))]
+                    self.cam.camera(alpha)
+                }
             },
         };
         if self.recorder.is_some() && (self.keep.is_some() || matches!(self.ticks, Ticks::Online(_))) {
@@ -94,6 +117,8 @@ impl MatchLoop {
         };
         self.poser.set_camera(self.cam.rig.root, self.cam.rig.pov.up);
         self.poser.present(&self.world, alpha, &mut self.fighters, &mut self.actors);
+        #[cfg(feature = "custom-fighters")]
+        self.packages.present_models(&self.world, &self.poser, alpha, &mut self.fighters);
         if let (Some(z), Some([_, _, _, angle])) = (zoom, burst) {
             ko_zoom::pose(&self.world, z, age, angle, &mut self.fighters, &mut self.actors);
         }
@@ -414,11 +439,52 @@ impl MatchLoop {
         if zoom.is_some_and(|z| z.age < mvs_sim::world::KoZoom::CONTACT) {
             s.list.clear();
         }
-        // The Lab Tools: the HUD hidden, the sim's shapes over the match.
-        if self.lab.is_some() && settings.lab.tools_on {
-            if self.lab.as_ref().and_then(|l| l.menu.tools.as_ref()).is_some_and(|t| t.hide_hud) {
-                s.list.clear();
+        let tools_on = self.lab.is_some() && settings.lab.tools_on;
+        let hide_hud = tools_on && self.lab.as_ref().and_then(|l| l.menu.tools.as_ref()).is_some_and(|t| t.hide_hud);
+        if hide_hud {
+            s.list.clear();
+        }
+        #[cfg(feature = "custom-fighters")]
+        if self.lab.is_some() || self.packages.active() {
+            let mut canvas = mvs_ui::canvas::Canvas {
+                camera: &camera,
+                size,
+                list: &mut s.list,
+                fonts: &mut *fonts,
+                layer: TOP_LAYER - 2,
+            };
+            // Stage dimming belongs behind both GPU bodies and the blended overlays.
+            let mut dim = mvs_ui::ElementList::default();
+            crate::packages::time::dim(
+                &self.world,
+                &mut mvs_ui::canvas::Canvas {
+                    camera: &camera,
+                    size,
+                    list: &mut dim,
+                    fonts: &mut *canvas.fonts,
+                    layer: canvas.layer,
+                },
+                alpha,
+            );
+            crate::packages::draw(&self.packages, &self.world, &self.poser, &mut canvas, alpha, !hide_hud);
+            if !dim.elements.is_empty() {
+                s.ui.draw(gpu, assets, canvas.fonts, &dim, back)?;
             }
+            self.pulses.flash(&self.world, &mut canvas, reviewing);
+            if let Some(log) = &self.inspector {
+                log.draw(&mut canvas, &self.world, reviewing);
+            }
+            if !reviewing && let Some(lab) = &self.lab {
+                crate::packages::inspector::notices(
+                    &mut canvas,
+                    &self.world,
+                    self.reload_error.as_deref(),
+                    lab.selection_error.as_deref(),
+                    if lab.show_catalog_errors { self.packages.warnings() } else { &[] },
+                );
+            }
+        }
+        if tools_on {
             let at: Vec<_> = self.world.players.iter().map(|&f| self.poser.hud_point(&self.world, f, alpha)).collect();
             if let Some(t) = self.lab.as_mut().and_then(|l| l.menu.tools.as_mut()) {
                 let mut o = crate::shapes::Overlay {
@@ -473,12 +539,6 @@ impl MatchLoop {
         }
         // PreTravel's fade to black, over everything; (the port's own) the KO cam's in from black and out to it.
         let fade = match &self.highlight {
-            Some(h) if self.next_highlight.is_none() && h.out.is_some() => {
-                // Leave the last highlight through the same seam as the victory card.
-                let elapsed = self.real - h.out.unwrap_or(self.real);
-                mvs_ui::hud::podium_sweep(&mut s.list, size, elapsed / (FADE * 0.9));
-                None
-            }
             Some(h) => {
                 let into = 1.0 - ((self.real - h.began) / FADE).clamp(0.0, 1.0);
                 Some(h.out.map_or(into, |t| ((self.real - t) / FADE).clamp(0.0, 1.0).max(into)))
@@ -516,7 +576,10 @@ impl MatchLoop {
                 &self.world,
                 lab.review_key,
                 lab.review_pad,
-                sh.devices.label_device(0, self.me, false).is_some_and(|d| d.last_interaction == 0),
+                sh.devices.label_device(0, self.me, false).filter(|d| d.last_interaction == 0).map(|_| {
+                    use mvs_ui::hud::lab_review::PadNames;
+                    if sh.devices.sony_pad(0) { PadNames::PlayStation } else { PadNames::Xbox }
+                }),
             )
         {
             if self.menu_list.elements.is_empty() {

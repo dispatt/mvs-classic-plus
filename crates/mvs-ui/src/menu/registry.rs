@@ -242,6 +242,7 @@ pub fn make(class: &str) -> Option<Make> {
         super::credits::CLASS => Some(super::credits::CreditsScreen::make as Make),
         super::relay_window::CLASS => Some(super::relay_window::RelayScreen::make as Make),
         "CustomGameSettings" => Some(super::widgets::custom_settings::CustomGameSettings::make as Make),
+        super::widgets::lobby_fighters::CLASS => Some(super::widgets::lobby_fighters::LobbyFighters::make as Make),
         "UI_ProfileStats" => Some(super::widgets::profile::ProfileStats::make as Make),
         "UI_ProfileStat" => Some(super::widgets::profile::ProfileStat::make as Make),
         "RankedLeaderboard" => Some(super::widgets::profile::RankedLeaderboard::make as Make),

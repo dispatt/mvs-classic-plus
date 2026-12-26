@@ -35,6 +35,9 @@ impl StateHash for Name {
 #[derive(Clone, Debug)]
 pub struct Names {
     set: IndexSet<Box<str>>,
+    /// Match-local portion of the condition table, shared with every rollback copy.
+    #[cfg(feature = "custom-fighters")]
+    pub(crate) conditions: std::collections::BTreeMap<(Name, Name), crate::registry::entries::Condition>,
     /// (the fork's own) The names only the cosmetics brought, numbered from [`COSMETIC_BASE`].
     cosmetic: IndexSet<Box<str>>,
 }
@@ -46,7 +49,12 @@ impl Default for Names {
         for s in CODE {
             set.insert(Box::from(*s));
         }
-        Names { set, cosmetic: IndexSet::new() }
+        Names {
+            set,
+            cosmetic: IndexSet::new(),
+            #[cfg(feature = "custom-fighters")]
+            conditions: Default::default(),
+        }
     }
 }
 

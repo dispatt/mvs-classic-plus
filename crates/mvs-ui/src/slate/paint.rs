@@ -200,9 +200,42 @@ impl Painter<'_> {
         let none = DrawEffects::NONE;
         // SImage: ColorAndOpacity x the brush's TintColor
         let color: Rgba = std::array::from_fn(|i| x.color[i] * x.brush_tint[i]);
+        #[cfg(feature = "custom-fighters")]
+        if let Some(key) =
+            x.tex.as_deref().filter(|k| mvs_data::is_package_key(k) || self.out.lab_portraits.contains_key(*k))
+        {
+            let picture = self.out.lab_portraits.get(key);
+            let template = t.refs.path("M_Shaggy_Base_CharSelectPortrait");
+            if let (Some(mid), Some(atlas)) = (&x.mid, picture)
+                && t.refs.materials.contains(template)
+                && let Some(material) = crate::lab_body::roster_material(template, mid, atlas)
+            {
+                let e = MaterialEl {
+                    geometry,
+                    material,
+                    tint: tint_of(color, a),
+                    margin: None,
+                    image: [x.brush_w, x.brush_h],
+                };
+                self.push(clip, none, Element::Material(e));
+                return;
+            }
+            // The costume picker's Icon sits over its own rectangular ItemBG and rarity stripe.
+            let icon = picture.is_some() && x.name == "Icon";
+            let mut portrait = crate::lab_body::portrait(&geometry, key, a, picture, icon);
+            if !icon && let Some(back) = crate::lab_body::tile_backing(&geometry, a) {
+                self.push(clip, none, back);
+            }
+            // The local picker dims unavailable fighters through the brush.
+            if let Element::Mesh(mesh) = &mut portrait {
+                mesh.tint = tint_of(color, a);
+            }
+            self.push(clip, none, portrait);
+            return;
+        }
         let brush = x.tex.as_deref().map(|p| t.refs.path(p));
         if let Some(quads) = &x.mesh {
-            let e = MeshEl { texture: None, tint: tint_of(color, a), quads: quads.clone() };
+            let e = MeshEl { tint: tint_of(color, a), quads: quads.clone(), ..Default::default() };
             self.push(clip, none, Element::Mesh(e));
             return;
         }
@@ -511,6 +544,9 @@ impl Painter<'_> {
             (0..metrics.lines.len()).map(|i| metrics.line_origin(i, &f, n.w, x.justify, x.line_height)).collect();
         // The glyphs in pixels at the layout scale, each line placed and justified.
         // (a shadow draws its glyphs in its own colour, an emoji as its silhouette in place of its layers)
+        // Deviation: the build disables pixel snapping. Static Local Play labels
+        // opt in so fractional centering doesn't filter a native-size glyph.
+        let snap = x.snap_glyphs && (m[0] - s).abs() < 1e-6 && (m[3] - s).abs() < 1e-6 && m[1] == 0. && m[2] == 0.;
         let placed = |dx: f64, dy: f64, outline: bool, shadow: bool| ShapedRun {
             glyphs: run
                 .glyphs
@@ -522,6 +558,10 @@ impl Painter<'_> {
                     let mut g = *g;
                     g.x += (o[0] + dx) * s;
                     g.y += (o[1] + dy) * s;
+                    if snap {
+                        g.x = (m[4] + g.x).round() - m[4];
+                        g.y = (m[5] + g.y).round() - m[5];
+                    }
                     if shadow {
                         g.part = GlyphPart::Whole;
                     }

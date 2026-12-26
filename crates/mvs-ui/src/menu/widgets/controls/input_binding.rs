@@ -104,6 +104,8 @@ pub struct InputBinding {
     pub is_keyboard: bool,
     pub pause_saving: bool,
     listening_slot: Option<Slot>,
+    /// The player who owns the button. A Local Play keyboard can edit player 0's bindings for another player.
+    capture_player: i32,
     listen_timer: f64,
     revert_set: Slots,
 }
@@ -176,7 +178,10 @@ impl InputBinding {
         }
     }
 
-    fn start_listening(&mut self, cx: &mut Cx<'_>, slot: Slot) {
+    fn start_listening(&mut self, cx: &mut Cx<'_>, index: usize) {
+        let (slot, button, _, _) = BIND_SLOTS[index];
+        let i = ButtonSecondary::interactor(cx, find(cx, button));
+        self.capture_player = cx.view.manager.interactor(i).map_or(self.player_index as i32, |s| s.player_index);
         self.listen_timer = cx.now();
         self.listening_slot = Some(slot);
         cx.view.manager.handle_input = false;
@@ -253,6 +258,8 @@ impl InputBinding {
 
     fn process_input(&mut self, cx: &mut Cx<'_>, key: &str) {
         if let Some(slot) = self.listening_slot
+            // Escape cancels capture without reporting a reserved-key error.
+            && key != "Escape"
             && self.is_key_allowed(cx, key)
         {
             let old = slot_key(&self.slots(cx), slot).map(str::to_string);
@@ -420,7 +427,7 @@ impl Controller for InputBinding {
     fn handle(&mut self, cx: &mut Cx<'_>, id: u32, _arg: &dyn Any) {
         let pair = |i: u32| if i < 2 { ["UI_Gamepad_1", "UI_Gamepad_2"] } else { ["UI_Keyboard_1", "UI_Keyboard_2"] };
         match id {
-            n if (B_CLICK..B_CLICK + 4).contains(&n) => self.start_listening(cx, BIND_SLOTS[(n - B_CLICK) as usize].0),
+            n if (B_CLICK..B_CLICK + 4).contains(&n) => self.start_listening(cx, (n - B_CLICK) as usize),
             n if (B_FOCUS..B_FOCUS + 4).contains(&n) => Self::button_focus(cx, pair(n - B_FOCUS), true),
             n if (B_UNFOCUS..B_UNFOCUS + 4).contains(&n) => Self::button_focus(cx, pair(n - B_UNFOCUS), false),
             B_ROW_FOCUS => Self::row_visuals(cx, true),
@@ -443,6 +450,10 @@ impl InputCapture for InputBinding {
         self.listening_slot.is_some()
     }
 
+    fn accepts_player(&self, player: i32) -> bool {
+        self.capture_player == player
+    }
+
     fn on_preview_key_down(&mut self, cx: &mut Cx<'_>, key: &str) -> bool {
         if STICK_KEYS.contains(&key) || self.listening_slot.is_none() || !self.interval_ready(cx) {
             return false;
@@ -452,10 +463,11 @@ impl InputCapture for InputBinding {
     }
 
     /// OnMouseButtonDown / OnMouseWheel.
-    fn process_mouse_event(&mut self, cx: &mut Cx<'_>, key: &str) {
+    fn process_mouse_event(&mut self, cx: &mut Cx<'_>, key: &str) -> bool {
         if self.listening_slot.is_some() && self.interval_ready(cx) {
             self.process_input(cx, key);
         }
+        true
     }
 
     fn on_analog_value_changed(&mut self, cx: &mut Cx<'_>, value: f64) {
@@ -1188,10 +1200,16 @@ impl PreferencesControls {
     /// Toggle Input Panel(Player Index): the rows stop listening and are built for that player, and Toggles shows
     /// that player's preferences.
     pub fn toggle_input_panel(&mut self, cx: &mut Cx<'_>, player: usize) {
+        self.toggle_input_panel_with(cx, player, player);
+    }
+
+    /// [`Self::toggle_input_panel`] with the rows of another binding set: a Local Play keyboard player plays with
+    /// player 0's keys and with their own preferences.
+    pub fn toggle_input_panel_with(&mut self, cx: &mut Cx<'_>, player: usize, set: usize) {
         self.viewing_player = player;
         Self::set(cx, |s, cx| {
             s.stop_listening(cx);
-            s.build_inputs(cx, player);
+            s.build_inputs(cx, set);
         });
         Self::toggles(cx, |t, cx| t.refresh_player_index(cx, player));
     }
@@ -1298,9 +1316,11 @@ impl Controller for PreferencesControls {
                 Self::toggles(cx, |t, cx| t.refresh_player_index(cx, p));
             }
             // ResetToDefaultsEvent @2217: PreferencesManager Set-Input-AllDefaults(Legacy, Player Index), then
-            // Toggles.RefreshPlayerIndex(Player Index)
+            // Toggles.RefreshPlayerIndex(Player Index). The page's player, not the rows' set, which another keyboard
+            // player shares (`toggle_input_panel_with`).
             C_RESET => {
-                if let Some(&(player, legacy)) = arg.downcast_ref::<(usize, bool)>() {
+                if let Some(&(_, legacy)) = arg.downcast_ref::<(usize, bool)>() {
+                    let player = self.viewing_player;
                     prefs::set_input_all_defaults(&mut cx.prefs.input, legacy, player);
                     Self::toggles(cx, |t, cx| t.refresh_player_index(cx, player));
                 }

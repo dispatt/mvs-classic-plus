@@ -95,8 +95,10 @@ pub struct ReplayRow {
     pub winners: Vec<usize>,
     /// Each slot's team, in slot order (empty: not known; the fighters then show in slot order).
     pub teams: Vec<u32>,
-    /// It plays on this game (its file reads).
+    /// It plays on this game (its file reads and its map is there).
     pub playable: bool,
+    /// Its map is one the game no longer has.
+    pub map_gone: bool,
     /// The version of the game the replay was made on (empty: its file does not read).
     pub version: String,
 }
@@ -104,7 +106,7 @@ pub struct ReplayRow {
 /// What the screens ask of the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayCmd {
-    /// The replay to the Recycle Bin.
+    /// Delete the replay after confirmation.
     Delete { path: String },
     /// The replays folder in the system's file manager (made first when it is not there), `select` (a replay's path)
     /// selected in it.
@@ -140,8 +142,11 @@ pub fn length_text(ticks: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// A row's tag: a file this version does not read.
+/// A row's tag: a file this version does not read, or a match on a map it no longer has.
 fn tag_of(row: &ReplayRow) -> Option<&'static str> {
+    if row.map_gone {
+        return Some(custom_text::REPLAY_MAP_GONE);
+    }
     (!row.playable).then_some(custom_text::REPLAY_OTHER_VERSION)
 }
 
@@ -205,10 +210,20 @@ fn tab_look(cx: &Cx<'_>, r: &ReplayResult) -> Option<TabLook> {
     })
 }
 
+/// The words of a map name with no MapData: a custom map the game no longer has by its layout's key (`Rising`).
+fn bare_map(map: &str) -> String {
+    let Some(key) = map.strip_prefix(mvs_stage::MAP_PREFIX) else { return map.to_owned() };
+    let word = |w: &str| w[..1].to_uppercase() + &w[1..];
+    key.split('_').filter(|w| w.is_ascii() && !w.is_empty()).map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// The map's shown name: its MapData's, else the name the file holds.
 fn map_name(view: &MenuView, row: &ReplayRow) -> String {
     let map = row.map.as_deref().and_then(|m| view.map(m));
-    map.map(|m| m.data.display_name).filter(|n| !n.is_empty()).or_else(|| row.map.clone()).unwrap_or_default()
+    map.map(|m| m.data.display_name)
+        .filter(|n| !n.is_empty())
+        .or_else(|| row.map.as_deref().map(bare_map))
+        .unwrap_or_default()
 }
 
 /// The map's picture (None: no map, or one the bundle lacks).
@@ -825,7 +840,9 @@ impl ReplaysBrowser {
                 x.justify = Justify::Center;
                 x.h_align = HAlign::Center;
                 x.v_align = VAlign::Center;
-                x.pad = Margin { t: STATUS_FONT * 2.6, ..Margin::default() };
+                // The hint is centred. Leave room for the second line about custom fighters.
+                let extra = if x.text.contains('\n') { HINT_FONT * 1.6 } else { 0.0 };
+                x.pad = Margin { t: STATUS_FONT * 2.6 + extra, ..Margin::default() };
             });
             add(cx, parent, h);
             self.hint = Some(h);
@@ -1538,12 +1555,14 @@ impl Controller for ReplaysBrowser {
                 self.plain_words(cx, i);
             }
             id if (H_ROW_CLICK..H_ROW_CLICK + ROW_IDS).contains(&id) => {
-                // a click picks the row; a click on the picked row plays it (WATCH does too)
+                // a click only picks the row: WATCH alone plays it. A key's or a pad's focus has picked it already,
+                // so its confirm goes on to WATCH
                 let i = (id - H_ROW_CLICK) as usize;
-                if self.selected == Some(i) {
-                    self.watch(cx, i);
-                } else {
-                    self.select(cx, i);
+                self.select(cx, i);
+                if !self.pointed(cx, i) && self.rows.get(i).is_some_and(|r| r.data.playable) {
+                    let watch = find(cx, "Btn_StartMatch");
+                    let wi = Self::button_interactor(cx, watch);
+                    set_focused(cx, wi, false);
                 }
             }
             H_SCROLL => {

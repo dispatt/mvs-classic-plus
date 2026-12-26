@@ -1198,3 +1198,64 @@ pub fn region_ping(ms: Option<u64>, checking: bool) -> String {
         None => "—".into(),
     }
 }
+
+#[cfg(feature = "custom-fighters")]
+pub mod fighters {
+    pub const TITLE: &str = "Custom fighters";
+    pub const MASTER: &str = "Use custom fighters";
+    pub const DIRECTORY: &str = "Fighters folder";
+    pub const EMPTY: &str = "No custom fighters installed.";
+    pub const TIP: &str = "Copy the fighter’s folder into mods/fighters/ or drag the ZIP onto the launcher.";
+    pub const MISSING: &str = "Turn off this fighter or reinstall it to play online.";
+    pub fn version(v: u32) -> String {
+        format!("Version {v}")
+    }
+    pub const REPLACE: &str = "Replace";
+    pub const CANCEL: &str = "Cancel";
+    pub const WHERE: &str = "Online players need the same custom fighters enabled with matching gameplay files. \
+        With any enabled, you get no career credit, replays, KO Cam or Play of the Match, even with an original pick.";
+    pub const WRONG_ZIP: &str = "Drop one fighter ZIP at a time onto the launcher.";
+    pub const DELETE: &str = "Delete files";
+    pub const REMOVE_HINT: &str = "This deletes the installed copy, including local edits.";
+    pub const MODS: &str = "Cosmetic mods";
+    pub const UNAVAILABLE: &str = "Unavailable";
+    pub const INSTALLED: &str = "Installed";
+    pub const NEW: &str = "New";
+    pub const DAMAGED: &str =
+        "Your custom fighter settings were damaged and have been reset. Turn your fighters on again.";
+    /// `Installed: Rivet, version 2, by Alex`.
+    pub fn named(label: &str, f: &crate::launcher::FighterName) -> String {
+        let mut out = format!("{label}: {}", f.name);
+        if f.version > 0 {
+            out += &format!(", version {}", f.version);
+        }
+        if !f.creator.is_empty() {
+            out += &format!(", by {}", f.creator);
+        }
+        out
+    }
+}
+
+pub const FIGHTER_CHECK: &str = "Checking the fighter files…";
+
+// Match servers
+pub const MATCH_SERVERS: &str = "Match servers";
+pub const MATCH_SERVERS_HELP: &str = "Each match runs on the option with the lowest ping for everyone in it.";
+pub const SERVER_PLACEHOLDER: &str = "Server address, for example play.example.org";
+pub const SERVERS_FULL: &str = "The list is full. Remove a server to add another.";
+pub const SERVER_LISTED: &str = "This server is already in the list.";
+pub const PING_NO_ANSWER: &str = "No answer";
+pub const PING_OTHER_VERSION: &str = "Different version";
+pub fn server_added(address: &str) -> String {
+    format!("Match server {address} added")
+}
+pub fn server_removed(address: &str) -> String {
+    format!("Match server {address} removed")
+}
+pub fn server_switched(name: &str, on: bool) -> String {
+    format!("Match server {name} {}", if on { "enabled" } else { "disabled" })
+}
+pub fn ping(ms: u64) -> String {
+    format!("{ms} ms")
+}
+pub const ADD_SERVER_SHORT: &str = "Add";

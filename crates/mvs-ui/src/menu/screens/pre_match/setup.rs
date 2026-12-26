@@ -24,10 +24,12 @@ pub const SPECTATOR_TEAM: u8 = u8::MAX;
 /// The scene's fighter points (CheckMark1-4, PerkInfo1-4): the players the build's screen lays out.
 pub const SCENE_PLAYERS: usize = 4;
 
-/// (the port's own big matches) More players than the scene has points, or a match of more than two teams
-/// (`many_teams`): the screen shows its row of cards (`card_row`) and no line-up.
+/// Use the cards when the scene cannot fit the line-up. Its four points in Versus are two per side,
+/// so a three-against-one match needs the cards even with only four players.
 pub fn is_big(setup: &PreMatchSetup) -> bool {
-    setup.players.iter().filter(|p| p.team != SPECTATOR_TEAM).count() > SCENE_PLAYERS || many_teams(setup)
+    let players = setup.players.iter().filter(|p| p.team != SPECTATOR_TEAM);
+    let full = |team| players.clone().filter(|p| p.team == team).count() > SCENE_PLAYERS / 2;
+    players.clone().count() > SCENE_PLAYERS || many_teams(setup) || (setup.team_style == 1 && (full(0) || full(1)))
 }
 
 /// (the port's own) A Versus match of more than two teams (a custom lobby's 3 or 4): the scene's line-up has places
@@ -81,6 +83,8 @@ pub struct PreMatchSetup {
     pub net: Option<crate::menu::online::PreMatchNet>,
     /// (the port's own) A single-player mode's screen: the mode's title (`SoloMode`). None: the build's layouts.
     pub solo: Option<SoloMode>,
+    /// For online lobbies and queues, exactly the enabled gameplay packages. Offline the roster decides.
+    pub fighters: Vec<String>,
 }
 
 /// (the port's own) The solo layout of a single-player mode (Waves): the local player alone with no opposing side,
@@ -176,6 +180,7 @@ impl LocalLobby {
             net: None,
             arcade: None,
             solo: None,
+            fighters: Vec::new(),
         }
     }
 

@@ -24,6 +24,10 @@ use mvs_protocol::relay_wire::Request;
 use mvs_protocol::version::PROTOCOL;
 use serde_json::{Value, json};
 
+#[path = "common/port.rs"]
+mod port;
+use port::free_port;
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -42,10 +46,6 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").expect("a port").local_addr().expect("an address").port()
 }
 
 fn host_options(dir: &Dir, name: &str, port: u16) -> DirectHostOptions {
@@ -150,8 +150,9 @@ fn port_in_use_goes_to_the_next() {
 #[test]
 fn joins_race_and_refuse() {
     let dir = Dir::new("join");
-    let port = free_port();
-    let mut host = open_direct_host(host_options(&dir, "host3", port)).expect("listening");
+    let mut host = open_direct_host(host_options(&dir, "host3", free_port())).expect("listening");
+    // (the next one when another test took it)
+    let port = host.port;
     let lobby = create_lobby(&mut host);
     let fp = key_fingerprint(RelayKey::load(&dir.key("host3")).expect("a key").raw());
     let host_id = host.me.clone();
@@ -265,8 +266,9 @@ fn host_rules_and_limits() {
 #[test]
 fn host_and_guest_talk() {
     let dir = Dir::new("talk");
-    let port = free_port();
-    let mut host = open_direct_host(host_options(&dir, "host7", port)).expect("listening");
+    let mut host = open_direct_host(host_options(&dir, "host7", free_port())).expect("listening");
+    // (the next one when another test took it)
+    let port = host.port;
     let lobby = create_lobby(&mut host);
     let fp = key_fingerprint(RelayKey::load(&dir.key("host7")).expect("a key").raw());
     let mut g =

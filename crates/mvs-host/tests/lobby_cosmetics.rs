@@ -1,7 +1,7 @@
 //! (the fork's own) The cosmetics' taunts and ring-outs in a lobby's match: marked in every game's `match.start` when
 //! every game, a spectator's too, says it has the same ones; left as they came otherwise, for each game to drop.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,7 @@ fn started(ids: [&str; 3]) -> Vec<(Value, Value)> {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     );

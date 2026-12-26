@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use crate::fighters::is_fighter_key;
 use crate::loadout::in_object;
 use crate::online::{PARTY_MAX, QueueMode, QueuePlayer};
 use crate::setup::{MatchPlayerWire, MatchRulesWire, MatchSetupWire};
@@ -55,34 +56,6 @@ pub const PARTY_WAIT_MS: f64 = 10000.0;
 /// (@1300 / @1411), the port keeps it on (the user's choice).
 pub fn ticket_max(mode: QueueMode) -> usize {
     if mode == QueueMode::OneVOne { 1 } else { PARTY_MAX }
-}
-
-// ---------- pairing by distance (the port's own: the build's queue is the backend's) ----------
-
-/// Tickets whose round trips to the relay (queue.join's `rtt`) differ by at most this (ms) are paired at once.
-pub const PAIR_RTT_MS: f64 = 30.0;
-/// The difference allowed grows by this (ms) for each second the group's first ticket has waited.
-pub const PAIR_WIDEN_MS_PER_S: f64 = 10.0;
-/// From this wait of the first ticket on (ms), any round trip pairs with any.
-pub const PAIR_ANY_AFTER_MS: f64 = 20000.0;
-
-/// The largest difference of round trips a group of tickets may hold once its first ticket has waited `waited_ms`
-/// (infinite: any). Unverified: the port's own rule.
-pub fn rtt_band(waited_ms: f64) -> f64 {
-    if waited_ms >= PAIR_ANY_AFTER_MS {
-        return f64::INFINITY;
-    }
-    PAIR_RTT_MS + PAIR_WIDEN_MS_PER_S * waited_ms.max(0.0) / 1000.0
-}
-
-/// Whether a ticket of round trip `rtt` may join a group whose round trips run from lo to hi (`span`; None: no
-/// ticket of it has one yet) under `band` (rtt_band). A ticket with no round trip goes with any group, and any group
-/// with it.
-pub fn rtt_fits(span: Option<(f64, f64)>, rtt: Option<f64>, band: f64) -> bool {
-    match (span, rtt) {
-        (Some((lo, hi)), Some(r)) => hi.max(r) - lo.min(r) <= band,
-        _ => true,
-    }
 }
 
 /// The pre-match after queue.found (UI_PreMatch: Match Found 2.0 s, ShowVS at 1.4667 s, Delay 2.0, the map's
@@ -272,19 +245,34 @@ pub fn queue_setup(mode: QueueMode, players: &[QueuePlayer], duration: u32) -> M
 /// digits and underscores, at most 64, no name every object has (cleanPerks; UI_PreMatch HandlePerkSelected @31031:
 /// each perk with its slot).
 pub fn clean_perks(v: &Value) -> Vec<String> {
+    clean_fighter_perks(v, None)
+}
+
+/// The menu qualifies a custom signature as `fighter#id`. Only slot zero belongs to the package.
+/// The 80 character limit applies to the id alone, as in the manifest.
+fn signature_for(s: &str, fighter: &str) -> bool {
+    let Some((owner, id)) = s.split_once('#') else { return false };
+    owner == fighter
+        && !id.is_empty()
+        && id.len() <= 80
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// [`clean_perks`] with the player's locked pick for the signature slot.
+pub fn clean_fighter_perks(v: &Value, pick: Option<&str>) -> Vec<String> {
     let Some(list) = v.as_array() else { return Vec::new() };
+    let custom = pick.filter(|id| is_fighter_key(id));
     list.iter()
         .take(MAX_PERKS)
-        .map(|p| match p.as_str() {
-            Some(s)
-                if !s.is_empty()
-                    && s.len() <= 64
-                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && !in_object(s) =>
-            {
-                s.to_owned()
-            }
-            _ => String::new(),
+        .enumerate()
+        .map(|(slot, p)| {
+            let Some(s) = p.as_str() else { return String::new() };
+            let valid = if let (0, Some(fighter)) = (slot, custom) {
+                signature_for(s, fighter)
+            } else {
+                s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !in_object(s)
+            };
+            if valid { s.to_owned() } else { String::new() }
         })
         .collect()
 }
@@ -294,19 +282,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rtt_band_widens_with_the_wait() {
-        assert_eq!(rtt_band(0.0), 30.0);
-        assert_eq!(rtt_band(-5.0), 30.0);
-        assert_eq!(rtt_band(1000.0), 40.0);
-        assert_eq!(rtt_band(10000.0), 130.0);
-        assert_eq!(rtt_band(19999.0), 30.0 + 10.0 * 19999.0 / 1000.0);
-        assert_eq!(rtt_band(PAIR_ANY_AFTER_MS), f64::INFINITY);
-        assert!(rtt_fits(Some((20.0, 40.0)), Some(50.0), 30.0));
-        assert!(!rtt_fits(Some((20.0, 40.0)), Some(51.0), 30.0));
-        assert!(!rtt_fits(Some((20.0, 40.0)), Some(9.0), 30.0));
-        assert!(rtt_fits(Some((20.0, 40.0)), None, 0.0));
-        assert!(rtt_fits(None, Some(500.0), 0.0));
-        assert!(rtt_fits(Some((20.0, 400.0)), Some(30.0), f64::INFINITY));
+    fn only_a_picks_own_signature_in_slot_zero_is_qualified() {
+        use serde_json::json;
+
+        let fighter = Some("mod.ann.fox");
+        let signature = format!("mod.ann.fox#{}", "X_-2".repeat(20));
+        let slots = json!([signature, "Perk_A", signature, "Perk_B", "Perk_C"]);
+        assert_eq!(clean_fighter_perks(&slots, fighter), [signature.as_str(), "Perk_A", "", "Perk_B"]);
+        assert_eq!(clean_fighter_perks(&slots, Some("shaggy")), ["", "Perk_A", "", "Perk_B"]);
+        assert_eq!(clean_fighter_perks(&slots, Some("mod.ann.owl")), ["", "Perk_A", "", "Perk_B"]);
+        for bad in ["Perk_A", "mod.ann.fox#", "mod.ann.fox#a.b", "mod.ann.fox#a#b", &format!("{signature}x")] {
+            assert_eq!(clean_fighter_perks(&json!([bad, "Perk_A"]), fighter), ["", "Perk_A"]);
+        }
     }
 
     #[test]

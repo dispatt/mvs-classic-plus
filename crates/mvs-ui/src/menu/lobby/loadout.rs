@@ -162,7 +162,7 @@ impl BotPool {
                 .ringout
                 .iter()
                 .map(|e| asset_name(&e.path).to_string())
-                .filter(|n| !n.starts_with(mvs_store::cosmetics::MOD_NAME))
+                .filter(|n| !n.starts_with(mvs_store::community::MOD_NAME))
                 .collect(),
             banners: cat.banner.iter().map(|e| e.slug.clone()).collect(),
             icons: cat.profile_icon.iter().map(|e| e.slug.clone()).collect(),

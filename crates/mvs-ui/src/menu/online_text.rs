@@ -92,16 +92,16 @@ pub fn browse_why_text(why: &BrowseWhy) -> String {
     match why {
         BrowseWhy::All => String::new(),
         BrowseWhy::Offline { why } => format!("{}{}", t::ONLINE_OFF, status_why_text(why)),
-        BrowseWhy::ListOff { why } => t::LIST_RELAY_OFF.replace("{why}", &off_why_text(BackendKind::Relay, why)),
-        BrowseWhy::NoList => t::LIST_NO_LIST.to_string(),
-        BrowseWhy::ListFailed { text } => format!("{}{}", t::LIST_FAILED, text),
+        BrowseWhy::ListOff { .. } | BrowseWhy::NoList | BrowseWhy::ListFailed { .. } => t::LIST_UNAVAILABLE.to_string(),
         BrowseWhy::Failed { backends } => failed_text(backends),
     }
 }
 
-/// The online list's empty line: '' when it was asked.
+/// The online list's empty line: '' when it was asked. It says what the player can still do, not the backend's
+/// reason: that is on the launcher's Online settings.
 pub fn listed_text(note: &BrowseNote) -> String {
     match note {
+        BrowseNote::Net(BrowseWhy::Offline { .. }) => t::LIST_OFFLINE.to_string(),
         BrowseNote::Net(w) => browse_why_text(w),
         BrowseNote::NoApp => t::ONLINE_LIST_NO_APP.to_string(),
         BrowseNote::NoAnswer => t::ONLINE_LIST_NO_ANSWER.to_string(),
@@ -320,7 +320,11 @@ pub fn kick_text(n: &super::online::KickNote) -> String {
         KickNote::Error => t::PM_ERROR.to_string(),
         KickNote::Left => t::PM_LEFT.to_string(),
         KickNote::LeftNamed(name) => t::PM_LEFT_NAMED.replace("{username}", name),
+        KickNote::Fighters => t::FIGHTER_QUEUE_ERROR.to_string(),
+        KickNote::FighterFiles(why) => t::fighter_problem(why),
         KickNote::CompatMissing => t::COMPAT_MISSING.to_string(),
+        KickNote::NoServer => t::QUEUE_NO_SERVER.to_string(),
+        KickNote::PartyNoServer => t::PARTY_NO_SERVER.to_string(),
         KickNote::PartyRefused => t::PARTY_REFUSED.to_string(),
         KickNote::PartySearchEnded => t::PARTY_SEARCH_ENDED.to_string(),
         KickNote::PartyLeft(name) => t::PARTY_LEFT.replace("{username}", name),
@@ -391,13 +395,14 @@ mod tests {
     fn a_relays_other_key_is_worded() {
         let release = off_why_text(BackendKind::Relay, &OffWhy::RelayKey { release: true, in_ms: 4000 });
         assert!(
-            release.starts_with("the relay did not prove") && release.ends_with("(trying again in 4 s)"),
+            release.starts_with("the MVS Classic server could not be verified")
+                && release.ends_with("(trying again in 4 s)"),
             "{release}"
         );
         let known = off_why_text(BackendKind::Relay, &OffWhy::RelayKey { release: false, in_ms: 500 });
-        assert!(known.contains("when you last played") && known.ends_with("(trying again in 500 ms)"), "{known}");
+        assert!(known.contains("since you last played") && known.ends_with("(trying again in 500 ms)"), "{known}");
         let (q, yes, no) = ask_text(&AskWhat::RelayKeyChanged { address: "relay.example:9000".into() });
-        assert!(q.starts_with("The relay at relay.example:9000 proved another key") && q.ends_with('?'), "{q}");
+        assert!(q.starts_with("The key of the server at relay.example:9000 has changed") && q.ends_with('?'), "{q}");
         assert_eq!((yes, no), (t::ASK_YES, t::ASK_NO));
     }
 }

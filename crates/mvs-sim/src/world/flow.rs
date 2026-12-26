@@ -7,7 +7,7 @@ use crate::State;
 use crate::actors::ActorRef;
 use crate::combat::buffs;
 use crate::combat::pop_text::{self, GraphPopText};
-use crate::events::{Event, PopKind};
+use crate::events::{Event, PopKind, Tiebreak};
 use crate::fighter::match_side::TutorialEvent;
 use crate::fighter::{FighterId, anim, match_side, most_recent_assist_attacker};
 use crate::math;
@@ -1282,9 +1282,10 @@ pub fn winners(w: &World) -> Vec<i32> {
     let damage: Vec<Real> = (0..n).map(|t| sum(t, &|f| f.stats.damage)).collect();
     let falls: Vec<Real> = (0..n).map(|t| sum(t, &|f| crate::real(f.stats.kos))).collect();
     let k = &w.flow.team_knockouts;
-    // Deviation: (the port's own team pools) a team with no player is no candidate: its slot's 0 is no pool.
-    let pools = S::team_pools(&w.setup);
-    let present = |t: usize| !pools || w.players.iter().any(|&f| ti(w.fighter(f).team.team) == t);
+    // Deviation: the port's team pools and small Free For All matches can have empty score slots.
+    // Their zero falls and damage must not win a scoreless timeout.
+    let skip_empty = ffa || S::team_pools(&w.setup);
+    let present = |t: usize| !skip_empty || w.players.iter().any(|&f| ti(w.fighter(f).team.team) == t);
     let mut b = (0..n).find(|&t| present(t)).unwrap_or(0);
     let mut best: Vec<i32> = Vec::new();
     for t in (0..n).filter(|&t| present(t)) {
@@ -1504,9 +1505,15 @@ pub fn match_tick(w: &mut World) {
         }
         // SetTimer with a time of 0 arms nothing (stock UE): the lobby's "Unlimited" (0) has no MatchTimer.
         if rules.duration > 0.0 && t == sec(rules.duration) {
-            let winner = winners(w).first().copied().unwrap_or(NO_WINNER);
-            handle_win_loss(w, winner);
-            w.events.push(Event::TimeUp);
+            let best = winners(w);
+            let tiebreak = match w.flow.team_knockouts.as_slice() {
+                [a, b] if w.setup.team_style == TeamStyle::OneVsOne && a == b => {
+                    Some(if best.len() == 1 { Tiebreak::LowerDamage } else { Tiebreak::TeamOrder })
+                }
+                _ => None,
+            };
+            handle_win_loss(w, best.first().copied().unwrap_or(NO_WINNER));
+            w.events.push(Event::TimeUp { tiebreak });
             announce(w, "announcer_timeout"); // TimeUpImpl: AnnouncerTimeoutVO, and no victory / defeat line
         }
     }
@@ -1536,6 +1543,8 @@ pub fn respawn(w: &mut World, f: FighterId) {
     match_side::spawn(w, f, s.x, s.y, s.facing);
     match_side::reset_for_respawn(w, f);
     crate::world::reset::reset_passives(w, f, &kept);
+    #[cfg(feature = "custom-fighters")]
+    crate::package::effects::fire(w, f, crate::package::effects::RESPAWN);
     mutators::world_mutators_fighter_reset(w, f); // the world mutators' bindings of OnFighterReset (@1106)
     mutators::apply_mutators_to_fighter(w, f); // RespawnCharacter @1560, after BPI_ResetFighter
     crate::world::wheel::wheel_fighter_spawned(w, f); // the port's own Chaos Wheel: the window's mutator

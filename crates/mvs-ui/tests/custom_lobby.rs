@@ -88,8 +88,8 @@ fn the_custom_game_lobby_shows() {
 }
 
 /// A player who is not ready keeps a full-colour portrait (the port's own: the build's dim
-/// SetReady portrait read as a player still joining) and shows NOT READY under the name when the lobby
-/// has a READY button and the row is not the leader's.
+/// SetReady portrait read as a player still joining) and shows NOT READY under the name in an online
+/// lobby when the row is not the leader's.
 #[test]
 fn a_player_who_is_not_ready_keeps_the_portrait_and_shows_a_tag() {
     use mvs_ui::element::Element;
@@ -124,9 +124,9 @@ fn a_player_who_is_not_ready_keeps_the_portrait_and_shows_a_tag() {
         rows.iter().copied().find(|&r| {
             cx.visit::<CustomGamePlayer, _>(r, |c, cx| {
                 let Some(p) = c.player.clone() else { return false };
-                // (another player leads; the lobby has a READY button)
+                // (another player leads an online lobby)
                 let mut f = c.facts.clone();
-                f.ready_button = true;
+                f.ready_tags = true;
                 c.update_data(cx, p, "someone-else", false, false, f);
                 true
             }) == Some(true)
@@ -190,4 +190,26 @@ fn the_quick_match_settings_show() {
 #[test]
 fn the_input_binding_modal_shows() {
     shown("UI_InputBindingModal", "inputSettings");
+}
+
+/// The page Local Play's player 2 opens follows their device: a pad's page has their own set, a keyboard's page the
+/// keys of player 0's set, which every keyboard player plays with.
+#[test]
+fn the_input_binding_modal_opens_on_the_players_device() {
+    use mvs_ui::menu::local_play_match::{Device, set_local_player_devices};
+    use mvs_ui::menu::widgets::controls::input_binding::InputBindingSet;
+    for (device, keyboard, set) in [(Device::Pad(0), false, 1), (Device::Kbm, true, 0), (Device::Keyboard(1), true, 0)]
+    {
+        let Some(mut e) = env() else { return };
+        set_local_player_devices(vec![Some(Device::Pad(3)), Some(device)]);
+        let mut s = e.screen();
+        let got = s.with_cx(&mut e.run(), |cx| {
+            let w = Manager::show_modal(cx, "UI_InputBindingModal", "inputSettings", "1", "").expect("shown");
+            let page = cx.view.tree().find_in(w, "UI_PreferencesControlsRework");
+            let rows = cx.view.tree().find_in(page, "Bindings");
+            cx.visit::<InputBindingSet, _>(rows, |b, _| (b.keyboard_mode, b.player_index))
+        });
+        assert_eq!(got, Some((keyboard, set)), "{device:?}");
+    }
+    set_local_player_devices(vec![Some(Device::KbmPad0)]);
 }

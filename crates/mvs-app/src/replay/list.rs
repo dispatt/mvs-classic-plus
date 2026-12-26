@@ -1,5 +1,5 @@
 //! (the port's own) The replays folder as the Replays screen lists it: each file's header read alone, newest first;
-//! and what the screen asks (a replay deleted to the Recycle Bin, the folder opened in the file manager).
+//! and what the screen asks (a replay deleted, the folder opened in the file manager).
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +74,7 @@ pub fn entries(folder: &Path) -> Vec<ReplayRow> {
 
 /// A header's row.
 pub fn row_of(path: &Path, h: &Header) -> ReplayRow {
+    let map_gone = h.map.as_deref().is_some_and(mvs_stage::is_gone_map);
     ReplayRow {
         path: path.to_string_lossy().into_owned(),
         date: local_date(&h.date),
@@ -85,7 +86,8 @@ pub fn row_of(path: &Path, h: &Header) -> ReplayRow {
         result: result_of(h),
         winners: if h.ended { h.winners.clone() } else { Vec::new() },
         teams: teams_of(h),
-        playable: true,
+        playable: !map_gone,
+        map_gone,
         version: h.version.clone(),
     }
 }
@@ -104,6 +106,7 @@ fn unread_row(path: &Path, date: String) -> ReplayRow {
         winners: Vec::new(),
         teams: Vec::new(),
         playable: false,
+        map_gone: false,
         version: String::new(),
     }
 }
@@ -256,7 +259,7 @@ fn to_local(c: Civil) -> Option<Civil> {
     })
 }
 
-/// The replay at `path` and an earlier version's kept mark to the Recycle Bin.
+/// Delete the replay and its old kept mark. Only Windows sends them to the Recycle Bin.
 pub fn delete(path: &Path) -> std::io::Result<()> {
     delete_with(path, recycle)
 }
@@ -297,8 +300,7 @@ fn recycle(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Elsewhere: the file removed.
-// Unverified: no Recycle Bin outside Windows (the desktop's trash is not used); the file goes for good.
+/// The confirmation warns about permanent deletion on platforms without a trash handler.
 #[cfg(not(windows))]
 fn recycle(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)

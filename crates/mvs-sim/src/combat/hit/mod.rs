@@ -959,6 +959,10 @@ pub fn dealt_hit_pause(
     if crate::chars::jason::motion::no_hit_pause(w, f) {
         return;
     }
+    #[cfg(feature = "custom-fighters")]
+    if crate::package::full::travel::through_hit(w, f) {
+        return;
+    }
     if w.fighter(f).hit.in_hit_pause_pose || !queue_until_pose {
         set_hit_pause(w, f, hitpause_frames, hitpause_sec);
     } else {

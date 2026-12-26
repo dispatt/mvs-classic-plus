@@ -83,6 +83,9 @@ pub trait Tile: GridItem {
     /// The tile's interactors (the context's widget is the tile's).
     fn interactors(&self, cx: &Cx<'_>) -> Vec<WidgetId>;
     fn set_data(&mut self, cx: &mut Cx<'_>, data: Option<TileData>);
+    /// (the port's own) Fits what lies over the tile's picture to its width, at the grid's scale.
+    #[cfg(feature = "custom-fighters")]
+    fn fit(&mut self, _cx: &mut Cx<'_>, _width: f64, _scale: f64) {}
 }
 
 /// A tile's data: the character grid's, the map grid's, the skin grid's.
@@ -225,6 +228,10 @@ pub const LEVEL_PARTS: [&str; 2] = ["MLevelLabel", "ProgressBarOverlay"];
 const TILE_ICON_BG: Rgba = [0.262251, 0.366253, 0.396755, 1.0];
 const TILE_ICON_BG_FOCUS: Rgba = [0.89627, 0.973446, 0.871367, 1.0];
 
+/// The part of a tile's width a custom fighter's name may take (the slanted sides take the rest).
+#[cfg(feature = "custom-fighters")]
+const NAME_ROOM: f64 = 0.75;
+
 /// Not ported: the sale ribbons (SaleContainer, collapsed), the free rotation badge (collapsed for every fighter of
 /// an offline account). attentionNew keeps its hidden state: UpdateAppearance @1879 shows it when the fighter's slug
 /// is in LocalPreferences.UIPreferences.newContentSlugs (default empty), and a fighter's or skin's slug only gets
@@ -319,6 +326,25 @@ impl Tile for CollectionCharacterItem {
         // has no events for: it runs at SetData, as the Profile screen's OnAccountReloaded work does
         self.update_badge(cx);
     }
+
+    #[cfg(feature = "custom-fighters")]
+    fn fit(&mut self, cx: &mut Cx<'_>, width: f64, scale: f64) {
+        let icon = find(cx, "ClassIcon");
+        let t = &mut wd(cx, icon).transform;
+        if scale < 1. {
+            (t.pivot, t.scale) = ([1., 0.], t.scale.map(|s| s * scale));
+        }
+        // A package without a picture shares the dummy with other fighters.
+        // Only that fallback needs its name on the tile.
+        let Some(d) = self.data.as_ref().filter(|d| d.unpictured()) else { return };
+        let label = find(cx, "MLevelLabel");
+        set_vis(cx, "MLevelLabel", Vis::SelfHitTestInvisible);
+        // The label grows rightwards. Keep its left edge pinned as it shrinks.
+        wd(cx, label).transform.pivot[0] = 0.;
+        set_text(cx, "MLevelLabel", &d.display_name);
+        let long = cx.view.desired_size(cx.fonts, label)[0];
+        wd(cx, label).transform.scale = [(width * NAME_ROOM / long.max(1.)).min(scale); 2];
+    }
 }
 
 impl CollectionCharacterItem {
@@ -409,6 +435,26 @@ pub struct GridItemList {
     items: Vec<Rec>,
     guid: String,
     chose_random: [bool; 4],
+    /// (the port's own) With custom fighters: how much taller than the beta's grid this one may grow (0.3: by 30%).
+    pub taller: f64,
+    /// The rows and the tiles' scale `populate` chose for a roster larger than the beta's.
+    larger: Option<(usize, f64)>,
+}
+
+/// How much wider than the beta's a grid with custom fighters may be.
+const WIDER: f64 = 1.25;
+
+/// The rows, at least `min`, that give `n` tiles of the size `cell` the largest scale in `room`, and that scale.
+pub(crate) fn best_rows(n: usize, min: usize, room: [f64; 2], cell: [f64; 2]) -> (usize, f64) {
+    let scale = |rows: usize| (room[0] / (n.div_ceil(rows) as f64 * cell[0])).min(room[1] / (rows as f64 * cell[1]));
+    let mut best = (min, scale(min));
+    for rows in min + 1..=n {
+        let s = scale(rows);
+        if s > best.1 {
+            best = (rows, s);
+        }
+    }
+    best
 }
 
 impl GridItemList {
@@ -418,6 +464,11 @@ impl GridItemList {
 
     fn panel(cx: &Cx<'_>) -> WidgetId {
         find(cx, "gridPanelBase")
+    }
+
+    fn item_padding(cx: &Cx<'_>) -> Margin {
+        let p = prop(cx, "Item Padding");
+        common::margin(p.is_object().then_some(&p), Margin::default())
     }
 
     /// The tiles' widgets in order.
@@ -443,6 +494,26 @@ impl GridItemList {
         for c in cx.view.tree().widget(panel).children.clone() {
             crate::menu::view::MenuView::discard(cx, c);
         }
+        self.larger = None;
+        let pad = Self::item_padding(cx);
+        let regular = cx.view.roster().len();
+        let min = prop_f64(cx, "Force Grid Rows", 0.0) as usize;
+        if min > 0
+            && regular > 0
+            && data.len() > regular
+            && data.iter().any(|d| d.roster().and_then(|r| r.fighter.as_deref()).is_some_and(mvs_data::is_package_key))
+        {
+            // More rows, not ever smaller tiles, in about the room the beta's own roster takes.
+            let extra = usize::from(prop_bool(cx, "Include Random"));
+            let size = prop_size(cx, cx.w);
+            let cell = [size[0] + pad.l + pad.r, size[1] + pad.t + pad.b];
+            let cols = (regular + extra).div_ceil(min);
+            let room = [cols as f64 * cell[0] * WIDER, min as f64 * cell[1] * (1. + self.taller)];
+            let (rows, scale) = best_rows(data.len() + extra, min, room, cell);
+            self.larger = Some((rows, scale.min(1.)));
+        }
+        let k = self.larger.map_or(1., |l| l.1);
+        wd(cx, panel).slot_pad = Margin { l: pad.l * k, t: pad.t * k, r: pad.r * k, b: pad.b * k };
         for (i, d) in data.into_iter().enumerate() {
             self.add_item(cx, Some(d), i);
         }
@@ -460,8 +531,8 @@ impl GridItemList {
     /// index; Vertical: the row), the other axis 0, or with Stacked the index's parity (even 0, odd 1), both times
     /// -1 with Reverse. The class defaults where an instance leaves them out: Stacked true, Orientation Horizontal,
     /// Reverse false. (An Orientation of neither enumerator takes the Select's default, read as 0.)
-    fn row_and_column(cx: &Cx<'_>, index: i32) -> [i32; 2] {
-        let rows = prop_f64(cx, "Force Grid Rows", 0.0) as i32;
+    fn row_and_column(&self, cx: &Cx<'_>, index: i32) -> [i32; 2] {
+        let rows = self.larger.map_or_else(|| prop_f64(cx, "Force Grid Rows", 0.0) as i32, |l| l.0 as i32);
         let cols = prop_f64(cx, "Force Grid Columns", 0.0) as i32;
         if rows > 0 {
             return [index % rows, index / rows];
@@ -496,7 +567,7 @@ impl GridItemList {
         let w = crate::menu::view::MenuView::create(cx, &cls);
         let unlock = self.unlock_all;
         run_tile(cx, w, move |t, _| t.state().force_unlocked = unlock);
-        let [row, col] = Self::row_and_column(cx, index as i32);
+        let [row, col] = self.row_and_column(cx, index as i32);
         // @10469 Ignore Custom Size: the slot fills its cell and the tile keeps its own size
         let own_size = prop_bool(cx, "Ignore Custom Size");
         {
@@ -511,6 +582,7 @@ impl GridItemList {
         let guid = self.guid.clone();
         let me = cx.w;
         let d2 = data.clone();
+        let scale = self.larger.map_or(1., |l| l.1);
         let (interactors, locked) = cx
             .visit_dyn(w, |c, cx| {
                 let t = c.as_grid_item()?;
@@ -522,8 +594,10 @@ impl GridItemList {
                 t.state().index = index as i32;
                 let size = prop_size(cx, me);
                 if !own_size {
-                    t.set_size(cx, size[0], size[1]);
+                    t.set_size(cx, size[0] * scale, size[1] * scale);
                 }
+                #[cfg(feature = "custom-fighters")]
+                t.fit(cx, size[0] * scale, scale);
                 Some((list, t.locked()))
             })
             .flatten()
@@ -650,7 +724,7 @@ impl GridItemList {
         }
         self.items = items;
         for (index, r) in self.items.clone().iter().enumerate() {
-            let [row, col] = Self::row_and_column(cx, index as i32);
+            let [row, col] = self.row_and_column(cx, index as i32);
             let x = wd(cx, r.w);
             x.row = row;
             x.col = col;
@@ -694,10 +768,7 @@ fn interactable(cx: &Cx<'_>, i: WidgetId) -> bool {
 
 impl Controller for GridItemList {
     fn pre_construct(&mut self, cx: &mut Cx<'_>) {
-        let m = common::margin(
-            prop(cx, "Item Padding").as_object().map(|_| ()).and(Some(&prop(cx, "Item Padding"))),
-            Margin::default(),
-        );
+        let m = Self::item_padding(cx);
         let p = Self::panel(cx);
         wd(cx, p).slot_pad = m;
     }
@@ -728,6 +799,13 @@ impl CharacterTypeInfo {
     }
 
     pub fn set_character(&mut self, cx: &mut Cx<'_>, c: &RosterEntry) {
+        // A package can omit its class. As for Random, hide the line but leave
+        // its measured contents in place so the grid stays put.
+        if c.fighter.as_deref().is_some_and(mvs_data::is_package_key) && cx.view.class_info(&c.class).is_none() {
+            let me = cx.w;
+            wd(cx, me).vis = Vis::Hidden;
+            return;
+        }
         set_text(cx, "propertyLabel", &c.property);
         set_text(cx, "typeLabel", &c.kind);
         let Some(info) = cx.view.class_info(&c.class).cloned() else { return };
@@ -768,11 +846,10 @@ impl PMCharacterInfo {
     pub fn set_character(&mut self, cx: &mut Cx<'_>, c: &RosterEntry) {
         self.has_set_character = true;
         let ty = find(cx, "UI_CharacterTypeInfo");
-        let c2 = c.clone();
-        cx.visit::<CharacterTypeInfo, _>(ty, |t, cx| t.set_character(cx, &c2));
+        wd(cx, ty).vis = Vis::Visible;
+        cx.visit::<CharacterTypeInfo, _>(ty, |t, cx| t.set_character(cx, c));
         set_vis(cx, "contentOverlay", if self.has_set_character { Vis::SelfHitTestInvisible } else { Vis::Hidden });
         set_text(cx, "nameLabel", &c.display_name.to_uppercase());
-        wd(cx, ty).vis = Vis::Visible;
         if c.difficulty == "Medium" {
             set_vis(cx, "Difficulty", Vis::Collapsed);
         } else {
@@ -821,6 +898,8 @@ const CS_BG_CLICK: u32 = 6;
 
 #[derive(Debug, Default)]
 pub struct LabCharacterSelector {
+    #[cfg(feature = "custom-fighters")]
+    pub local_human: bool,
     base: ModalBase,
     /// SelectedEvent(Character, ChoseRandom).
     pub selected_event: Event<(RosterEntry, bool)>,
@@ -925,6 +1004,23 @@ impl Controller for LabCharacterSelector {
                     g.selected_event.add(Handler { owner: me, id: CS_SELECTED });
                 });
                 let roster: Vec<TileData> = cx.view.roster().iter().cloned().map(TileData::Roster).collect();
+                #[cfg(feature = "custom-fighters")]
+                let roster = {
+                    let mut list = roster;
+                    if self.local_human
+                        && let Some(lab) = cx.lab.as_ref()
+                        && !lab.is_matchmaking()
+                    {
+                        // Use the Lab's refreshed availability and the same presentation
+                        // data that drives the offline selectors.
+                        list.extend(lab.packages().iter().map(|r| {
+                            TileData::Roster(
+                                cx.view.local_roster().iter().find(|row| row.fighter == r.fighter).unwrap_or(r).clone(),
+                            )
+                        }));
+                    }
+                    list
+                };
                 run_on::<GridItemList>(cx, grid, move |g, cx| g.populate(cx, roster));
             }
             CS_BG_CLICK => self.dismiss(cx, true),

@@ -926,7 +926,8 @@ pub fn conds_ok(w: &mut World, f: FighterId, conds: Option<&[Option<Name>]>, dir
 /// `cond`: a condition object's Check, by its class; a class with variables checks the
 /// fighter's object of the class (BaseFighter.GetCondition @10252 makes one per fighter and class).
 pub fn cond(w: &mut World, f: FighterId, c: Name) -> bool {
-    match w.registry.conditions.get(w.names.str(c)).copied() {
+    match conditions::resolve(w, f, c) {
+        Some(Condition::Shared(rule)) => rule.test(w, f),
         Some(Condition::Fn(check)) => check(w, f),
         Some(Condition::Class(k)) => conditions::check(w, f, c, k),
         None => {
@@ -939,8 +940,8 @@ pub fn cond(w: &mut World, f: FighterId, c: Name) -> bool {
 /// `condReset`: Condition.Reset(owner) on the fighter's object of the class; a class with
 /// no variables has Condition2's empty Reset.
 pub fn cond_reset(w: &mut World, f: FighterId, c: Name) {
-    match w.registry.conditions.get(w.names.str(c)).copied() {
-        Some(Condition::Fn(_)) => {}
+    match conditions::resolve(w, f, c) {
+        Some(Condition::Shared(_) | Condition::Fn(_)) => {}
         Some(Condition::Class(k)) => conditions::reset(w, f, c, k),
         None => warn_text(w, &format!("unknown condition {}", w.names.str(c))),
     }

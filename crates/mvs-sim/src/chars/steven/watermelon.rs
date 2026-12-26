@@ -44,7 +44,8 @@ use crate::actors::{
 use crate::combat::BuffClass;
 use crate::combat::boxes::WorldSphere;
 use crate::combat::buffs::{
-    BuffExt, BuffRef, buff, buff_mut, buff_of, end_buff, inst_view, set_buff_values, set_size_scale_to, spawn_buff,
+    BuffExt, BuffRef, buff, buff_mut, buff_of, end_buff, inst_view, set_actor_scale_outside_manager, set_buff_values,
+    spawn_buff,
 };
 use crate::combat::elem::{charge_kb, instigator_charge};
 use crate::consts::{DELTA_SECONDS, SOLID_NAV};
@@ -690,11 +691,12 @@ fn on_loaded(w: &mut World, f: FighterId, at: PendingSpawn) {
 /// MulticastWatermelonStevenSetUp @4392, past what `spawn_minion` writes (NotPlayerCharacter, the team, IsMinion,
 /// MinionCreator, KeepOnCamera.Unregister): WatermelonSteven = m @4392, isWatermelonSteven @4621, WatermelonVisuals
 /// @4654 (the view's, from isWatermelonSteven), EnableInvulnerability(false, false) @4731, Mesh.SetWorldScale3D(0.85)
-/// @4987, Comp_Actor_Damage.Weight = 0.01 @5054, the OnBFDefeated binding @5448 (`minion_defeated`).
+/// @4987, Comp_Actor_Damage.Weight = 0.01 @5054, SetRTPCValue(mix_duck_off_vo_steven, 1) on its Ak @5287 (Steven's VO
+/// ActorMixer takes it to about -96 dB: the Watermelon says nothing), the OnBFDefeated binding @5448
+/// (`minion_defeated`).
 /// Deviation: the Mesh's world scale 0.85 is taken as the fighter's `scaled.mesh_scale` (what CharDef.meshScale
 /// holds); the run rate and the hit shapes read the character data's, so they keep Steven's.
-/// Not ported: SetRTPCValue(mix_duck_off_vo_steven, 1) on its Ak @5287, SpotDodgeAnim = null @5340, AIControllerClass
-/// @4690 (read by nothing after the spawn).
+/// Not ported: SpotDodgeAnim = null @5340, AIControllerClass @4690 (read by nothing after the spawn).
 fn set_up(w: &mut World, f: FighterId, m: FighterId) {
     steven_w(w, f).pawn.watermelon_steven = Some(m);
     steven_w(w, m).watermelon.is_watermelon_steven = true;
@@ -717,6 +719,8 @@ fn set_up(w: &mut World, f: FighterId, m: FighterId) {
         }
     };
     fm.body.weight_set = Some(0.01);
+    let fighter = w.fighter(m).id;
+    w.events.push(Event::Rtpc { fighter, name: name!("mix_duck_off_vo_steven"), value: 1.0, interp_ms: 0.0 });
 }
 
 /// EarlyDestroyWatermelonSteven @7960 (on the minion): PS_SteveWatermelon_Destroyed at its location with the team
@@ -774,7 +778,8 @@ fn boost(w: &World, b: BuffRef) -> Option<&GreenThumbBoost> {
 
 /// The timeline's update @531: a Weight other than WeightLastFrame -> OriginaWeight += Weight - WeightLastFrame;
 /// DealtDamageMods.DamageMod = Lerp(1, MaxDamageBoost 3, alpha) @939; the owner's SetActorScale3D(VLerp(1, MaxScale
-/// 1.5, alpha)) @1054; Weight = OriginaWeight + alpha x WeightAddition 10 @1258; then WeightLastFrame = Weight @477.
+/// 1.5, alpha)) @1054, past its Comp_SizeManager (a later ApplySizeBuffs keeps it); Weight = OriginaWeight + alpha x
+/// WeightAddition 10 @1258; then WeightLastFrame = Weight @477.
 fn boost_update(w: &mut World, f: FighterId, b: BuffRef, alpha: Real) {
     let Some(e) = boost(w, b) else { return };
     let (mut orig, last) = (e.orig, e.last);
@@ -791,7 +796,7 @@ fn boost_update(w: &mut World, f: FighterId, b: BuffRef, alpha: Real) {
     let mut values = Props::new();
     values.insert("DealtDamageMods".into(), Value::Obj(mods));
     set_buff_values(w, b, &values);
-    set_size_scale_to(w, f, 1.0 + (alpha * (scale - 1.0)));
+    set_actor_scale_outside_manager(w, f, 1.0 + (alpha * (scale - 1.0)));
     w.fighter_mut(f).body.weight_set = Some(orig + (alpha * add));
     let now = crate::fighter::weight(w, f);
     if let Some(x) = buff_mut(w, b)

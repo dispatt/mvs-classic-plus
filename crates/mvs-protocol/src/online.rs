@@ -224,6 +224,10 @@ pub struct QueueFoundMsg {
     pub map_pick: u32,
     pub players: Vec<QueuePlayer>,
     pub me: u32,
+    /// The receiving game's own queue.join `draw`: which of its joins the match answers. One of an earlier search is
+    /// dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +271,9 @@ pub struct PmBegin {
     /// and is not waited for. Absent: a player's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watcher: Option<u32>,
+    /// The enabled fighters pinned at admission for everyone in a lobby or queue match and its rematches.
+    #[serde(default, deserialize_with = "crate::fighters::read_rows", skip_serializing_if = "Vec::is_empty")]
+    pub fighters: Vec<crate::fighters::FighterRow>,
 }
 
 /// match.start of a pre-match (`match_id` its id). A bot's slot in `setup` has no ring-out or banner and its `perks`
@@ -364,6 +371,7 @@ mod tests {
             me: 0,
             rematch: None,
             watcher: None,
+            fighters: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&b).unwrap(),

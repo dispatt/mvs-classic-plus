@@ -170,7 +170,7 @@ pub struct MixArg {
 /// relative transforms (right facing; and the left attach under its flip group), shown while `on`.
 #[derive(Debug)]
 pub struct Prop {
-    pub tag: &'static str,
+    pub tag: Box<str>,
     pub bone: usize,
     pub right: Mat4,
     pub left: Option<Mat4>,
@@ -360,6 +360,8 @@ pub struct CharView {
     /// What the last present() drew.
     pub drawn: Pose,
     posed: bool,
+    /// The latest tick switched to another state or montage with no blend time: present() blends nothing into it.
+    snapped: bool,
     blend_t: f64,
     blend_dur: f64,
     blend_hermite: bool,
@@ -457,6 +459,7 @@ impl CharView {
             drawn: rest.clone(),
             rest,
             posed: false,
+            snapped: false,
             blend_t: 1.0,
             blend_dur: 0.0,
             blend_hermite: false,
@@ -601,7 +604,7 @@ impl CharView {
 
     /// `addProp`: a static mesh component on a socket of the bone `at.bone`, hidden until set_prop shows it. A mesh
     /// without the bone (a mod's) gets no prop, with a warning. Whether the prop was added.
-    pub fn add_prop(&mut self, tag: &'static str, at: &PropAttach<'_>) -> bool {
+    pub fn add_prop(&mut self, tag: &str, at: &PropAttach<'_>) -> bool {
         let Some(bone) = self.rig.index(at.bone) else {
             // Unverified: where the build attaches a component to a socket its mesh lacks is not read; the port
             // draws no prop. Only a mod's mesh lacks one.
@@ -628,13 +631,13 @@ impl CharView {
             let flip = math::compose([0.0; 3], [0.0, 0.0, 0.0, 1.0], f);
             math::mul(&flip, &build(sl, Some(sr), l, r))
         });
-        self.props.push(Prop { tag, bone, right, left, on: false });
+        self.props.push(Prop { tag: tag.into(), bone, right, left, on: false });
         true
     }
 
     /// `setProp`.
     pub fn set_prop(&mut self, tag: &str, visible: bool) {
-        if let Some(p) = self.props.iter_mut().find(|p| p.tag == tag) {
+        if let Some(p) = self.props.iter_mut().find(|p| &*p.tag == tag) {
             p.on = visible;
         }
     }
@@ -874,6 +877,7 @@ impl CharView {
             }
             self.src_on = false;
         }
+        self.snapped = false;
         if key != self.last_key {
             let mut dur = loco.dur;
             // a crossfade between two of the machines' states (no montage either side)
@@ -907,6 +911,8 @@ impl CharView {
             } else {
                 self.blend_t = 1.0;
                 self.outs_clear();
+                // (a segment's change inside a montage plays on: still drawn between its two ticks)
+                self.snapped = self.last_key != ViewKey::Empty && (montage.is_none() || montage != self.last_montage);
             }
             self.blend_hermite = machines && loco.hermite;
             self.last_key = key;
@@ -1018,13 +1024,19 @@ impl CharView {
     }
 
     /// `present`: the pose drawn between the previous tick's (a = 0) and the latest tick's (a = 1), into `drawn`. A
-    /// scale goes geometrically between the two (a x (b / a)^t, both positive).
+    /// scale goes geometrically between the two (a x (b / a)^t, both positive). A switch with no blend time (into the
+    /// fast fall, a landing, an evade) is drawn as the build has it, from one pose to the next with none between: the
+    /// last pose is held until the drawn place reaches the tick of the switch.
     pub fn present(&mut self, a: f64) {
         if !self.posed {
             return;
         }
         if a >= 1.0 {
             self.drawn.copy(&self.shown);
+            return;
+        }
+        if self.snapped {
+            self.drawn.copy(&self.before);
             return;
         }
         blend_pose(&self.before, &self.shown, a, &mut self.drawn);
@@ -1228,6 +1240,83 @@ mod tests {
             abs_scale: false,
             left: None,
         }
+    }
+
+    /// Every clip's pose: the hand at the clip's number along X.
+    struct ByClip;
+    impl PoseRules for ByClip {
+        fn sample(
+            &mut self,
+            cx: &mut PoseCx<'_>,
+            clip: usize,
+            _time: f64,
+            _montage: Option<Name>,
+            _dt: f64,
+            out: &mut Pose,
+            _again: bool,
+        ) -> bool {
+            out.copy(cx.rest);
+            out.t[3] = clip as f32;
+            true
+        }
+    }
+
+    /// One tick of `clip` in the state entered as `gen` with a crossfade of `dur` s.
+    fn state_tick(v: &mut CharView, clip: usize, gen_: i32, dur: f64) {
+        let loco = Loco { dur, hermite: false, key: ViewKey::Gen(gen_), live: None, via: [None; 2] };
+        let mut r = ByClip;
+        v.pose(
+            &mut Clips::default(),
+            Some(clip),
+            0.0,
+            None,
+            0.0,
+            0.0,
+            1.0 / 60.0,
+            false,
+            &loco,
+            None,
+            &[],
+            Some(&mut r),
+        );
+    }
+
+    fn hand_at(v: &mut CharView, a: f64) -> f32 {
+        v.present(a);
+        v.drawn.t[3]
+    }
+
+    #[test]
+    fn a_switch_with_no_blend_time_draws_no_pose_between() {
+        let mut v = view();
+        state_tick(&mut v, 0, 1, 0.0);
+        state_tick(&mut v, 0, 1, 0.0);
+        state_tick(&mut v, 8, 2, 0.0);
+        assert_eq!([0.0, 0.5, 0.9, 1.0].map(|a| hand_at(&mut v, a)), [0.0, 0.0, 0.0, 8.0]);
+        // the ticks after it are drawn between again
+        state_tick(&mut v, 6, 2, 0.0);
+        assert_eq!(hand_at(&mut v, 0.5), 7.0);
+    }
+
+    #[test]
+    fn a_switch_with_a_blend_time_is_drawn_between_its_ticks() {
+        let mut v = view();
+        state_tick(&mut v, 0, 1, 0.0);
+        state_tick(&mut v, 8, 2, 2.0 / 60.0);
+        assert!((hand_at(&mut v, 0.5) - 2.0).abs() < 1e-3);
+        assert!((hand_at(&mut v, 1.0) - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_prop_keeps_its_authored_name_after_binding() {
+        let mut v = view();
+        let tag = String::from("gauntlet");
+        assert!(v.add_prop(&tag, &attach("hand_r")));
+        drop(tag);
+        v.set_prop("gauntlet", true);
+        assert!(v.props[0].on);
+        v.set_prop("gauntlet", false);
+        assert!(!v.props[0].on);
     }
 
     #[test]

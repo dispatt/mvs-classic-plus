@@ -13,14 +13,27 @@ use serde::ser;
 ///
 /// (the fork's own) What the cosmetics added is not among them ([`intern_cosmetics`]).
 pub fn intern_all(names: &mut Names, data: &GameData) {
-    let mut c = Collect { put: &mut |s| intern(names, s) };
     let (chars, ring_outs) = data.plain.as_ref().map_or((&data.chars, &data.ring_outs), |p| (&p.chars, &p.ring_outs));
+    let mut put = |s: &str| intern(names, s);
+    let mut c = Collect { put: &mut put };
     walk(&mut c, &data.stage, "stage");
     walk(&mut c, &data.stage_key, "stage_key");
     walk(&mut c, &data.default_character, "default_character");
     for (k, ch) in chars {
-        (c.put)(k);
-        walk(&mut c, &**ch, k);
+        {
+            let mut put = |s: &str| intern(names, s);
+            let mut c = Collect { put: &mut put };
+            (c.put)(k);
+            walk(&mut c, &**ch, k);
+        }
+        #[cfg(feature = "custom-fighters")]
+        crate::package::bind(names, ch);
+    }
+    let mut put = |s: &str| intern(names, s);
+    let mut c = Collect { put: &mut put };
+    #[cfg(feature = "custom-fighters")]
+    if let Some(table) = &data.buff_defaults {
+        walk(&mut c, &**table, "buff_defaults");
     }
     walk(&mut c, &data.items, "items");
     walk(&mut c, &data.stage_manifest, "stage_manifest");

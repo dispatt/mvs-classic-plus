@@ -34,7 +34,7 @@ use mvs_ui::launcher::mods::{Applied, GameplayMod, ModFile, ModKind, ModsView, o
 use mvs_ui::launcher::notes::{self, NoteAge, PatchNote};
 use mvs_ui::launcher::{
     Art, Build, CrashNotice, HomeState, LauncherUi, LogLine, Mode, Model, Note, OnlineSettingsView, OnlineSummary,
-    Phase, PhaseState, SavedRelay, Screen, Shortcuts, Source, Tone, Way, words as w,
+    Phase, PhaseState, Ping, SavedRelay, Screen, ServerRow, Shortcuts, Source, Tone, Way, words as w,
 };
 
 struct Args {
@@ -878,6 +878,18 @@ fn online_default(o: &mut OnlineSettingsView) {
     o.relay_far = w::relay_region("Europe");
     o.eos = true;
     o.lan_port = "7777".into();
+    let row = |address: &str, name: &str, added, ping| ServerRow {
+        address: address.into(),
+        name: name.into(),
+        on: true,
+        added,
+        ping,
+    };
+    o.servers = vec![
+        row("mvsclassic.online", "Europe", false, Ping::Ms(34)),
+        row("prod.openversus.org", "North America", false, Ping::Ms(128)),
+        row("play.example.org", "", true, Ping::NoAnswer),
+    ];
     o.epic_now = Note::default();
     o.lan_now = Note::new(w::LAN_OFF, Tone::Plain);
     o.direct_now = Note::new(w::DIRECT_OFF, Tone::Plain);

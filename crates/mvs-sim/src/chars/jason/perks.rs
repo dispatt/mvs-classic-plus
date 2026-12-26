@@ -6,7 +6,7 @@
 //! - Monstrous Sidestep (`Buff_Jason_MonstrousSidestep_C`): Mist Step's Mvs_JasonBehindYou window
 //!   (AnimNotify_JasonBehindYou) puts him behind the nearest enemy in front of him within Reach (and Height up or
 //!   down), Gap past its capsule, turned to face it; the rest of the step's move (its commands and its ground walk
-//!   window) is dropped. He stands on the enemy's floor, or falls when the enemy is in the air. An enemy whose spot
+//!   window) and its strike are dropped. He stands on the enemy's floor, or falls when the enemy is in the air. An enemy whose spot
 //!   behind is outside the blast box's margin (`motion::inside_blast`) is passed over.
 //! - Resurrectionist (`Buff_Jason_Resurrectionist_C`): the first ring-out of Jason or a teammate (once in each of
 //!   Jason's lives: his respawn gives the save back; Deviation: the fork's) is a pull back toward the stage's middle
@@ -30,6 +30,7 @@ use crate::combat::BuffRef;
 use crate::combat::buffs::{buff_of, spawn_buff};
 use crate::combat::holds::{pull_launch, pull_start, pull_time};
 use crate::events::{NotifyRef, UiStateOp, UiStateParams};
+use crate::fighter::anim::montages::{hit_boxes_off_tags, hit_tags_of};
 use crate::fighter::common::{buff_def, sound_at_for};
 use crate::fighter::moves::{complete_remove_move, teleport_move};
 use crate::fighter::{FighterId, actor_y, cap_radius, capsule_half, set_facing, set_grounded};
@@ -94,6 +95,10 @@ fn behind_you_begin(w: &mut World, f: FighterId, _n: NotifyRef, _idx: i32) {
         complete_remove_move(w, f, idx);
     }
     super::walk::cancel(w, f);
+    // Deviation: the fork's; the step's strike ends with it, so nobody is hit where he comes out
+    let open: Vec<String> = w.fighter(f).montages.active_hits.values().flat_map(|h| hit_tags_of(w, f, h)).collect();
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    hit_boxes_off_tags(w, f, &open, None, false);
     let b = &mut w.fighter_mut(f).body;
     b.vx = 0.0;
     b.vy = 0.0;

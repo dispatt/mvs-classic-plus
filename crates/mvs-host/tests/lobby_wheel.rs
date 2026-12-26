@@ -1,7 +1,7 @@
 //! A custom lobby's Chaos Wheel option on the core: the leader's `lobby.setOption` reaches the lobby's state, and the
 //! started match's set-up carries the rule to its players.
 
-mod common;
+use crate::common;
 
 use common::{ManualClock, MemoryPeer};
 use mvs_host::{Core, HOST_TIMES, HostOptions, HostRand, SessionKind, SystemRand};
@@ -38,6 +38,7 @@ fn the_option_reaches_the_state_and_the_set_up() {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     );

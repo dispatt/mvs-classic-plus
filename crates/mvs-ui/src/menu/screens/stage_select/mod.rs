@@ -47,6 +47,9 @@ const CLEAR_ALL_KEY: &str = "6CF8199144F2FECED13E0EB0AFE73F81";
 const RAVE_PICKS: usize = 3;
 const RAVE_CLICKS: f64 = 1.0;
 const RAVE_STEPS: f64 = 1.5;
+/// While the Rave is not found, a click on the sun steps the time only once no other has followed for this long (s):
+/// at once, the second click would be on the next time's icon.
+const SUN_WAIT: f64 = 0.4;
 /// The menu sound of the reveal.
 const RAVE_SOUND: &str = "ui_tutorial_task_complete";
 
@@ -106,6 +109,8 @@ const H_POST_SHOW: u32 = 10;
 const H_SCROLL_H: u32 = 11;
 const H_SELECT_ALL: u32 = 12;
 const H_SWITCH_ITEM: u32 = 13;
+const H_PICK: u32 = 14;
+const H_STEP: u32 = 15;
 const H_CARD_FOCUS: u32 = 0x100;
 const H_CARD_CLICK: u32 = 0x200;
 const H_WEATHER: u32 = 0x300;
@@ -121,6 +126,8 @@ pub struct StageSelect {
     board: Option<Board>,
     ui: Option<Ui>,
     motion: Option<Motion>,
+    /// Cards sliding past this stationary pointer must not steal the highlight.
+    pan_pointer: Option<[f64; 2]>,
     /// The device whose glyphs show (true: a pad).
     pad: Option<bool>,
     /// The backdrop asked for.
@@ -135,6 +142,8 @@ pub struct StageSelect {
     /// When the sun was picked by its cell and landed on by the shoulders lately (`clock`), toward the Rave's reveal.
     sun_clicks: Vec<f64>,
     sun_steps: Vec<f64>,
+    /// The clicks on the sun that have not stepped the time yet, and when the last came (`clock`).
+    sun_held: (i32, f64),
 }
 
 impl StageSelect {
@@ -188,6 +197,7 @@ impl StageSelect {
         }
         held.extend(TimePick::ALL.iter().map(|&p| crate::menu::weather::time_icon(p).to_string()));
         held.extend(SkyPick::ALL.iter().map(|&p| crate::menu::weather::sky_icon(p).to_string()));
+        held.push("halftone_jagged".to_string());
         held.push(crate::menu::weather::RAMP.to_string());
         cx.view.hold_pictures(PICTURES, held.iter().map(String::as_str));
         let tabs = board.places.iter().map(|p| p.variants.len()).max().unwrap_or(1);
@@ -223,12 +233,17 @@ impl StageSelect {
         for (k, t) in ui.tabs.iter().enumerate() {
             bind(cx, t.interactor, |s| &mut s.on_click, H_TAB + k as u32);
         }
+        for (k, i) in ui.steps.iter().enumerate() {
+            bind(cx, *i, |s| &mut s.on_click, H_STEP + k as u32);
+        }
+        bind(cx, ui.footer_back, |s| &mut s.on_click, H_BACK);
+        bind(cx, ui.pick, |s| &mut s.on_click, H_PICK);
         bind(cx, ui.back, |s| &mut s.on_click, H_BACK);
         bind(cx, ui.select_all, |s| &mut s.on_click, H_SELECT_ALL);
         bind(cx, ui.start, |s| &mut s.on_click, H_START);
         // (the screen covers the layers under it: the opener's and the menus' screens are neither drawn nor hit)
         cx.view.set_covering(me, true);
-        self.motion = Some(Motion::new(ui.cards.len(), ui.cells.len()));
+        self.motion = Some(Motion::new());
         self.spec = spec;
         self.board = Some(board);
         self.ui = Some(ui);
@@ -359,10 +374,22 @@ impl StageSelect {
         }
     }
 
+    /// The time steps on for each click held on the sun (`SUN_WAIT`), which then counts no more toward the reveal.
+    fn settle_sun(&mut self, cx: &mut Cx<'_>) {
+        if self.sun_held.0 == 0 {
+            return;
+        }
+        self.sun_clicks.clear();
+        for _ in 0..std::mem::take(&mut self.sun_held).0 {
+            self.step_pick(cx, Part::Time, 1);
+        }
+    }
+
     /// The Rave found: kept found in the settings (the program saves the settings it holds), a sound, the screen's
     /// banner (under the pick rows, so the cell's pop shows), its cell popping in, and Rave picked for the focused
     /// stage's layouts (the backdrop follows the pick).
     fn reveal(&mut self, cx: &mut Cx<'_>) {
+        self.sun_held = (0, 0.0);
         cx.prefs.weather.rave_found = true;
         cx.post(RAVE_SOUND);
         let now = cx.now();
@@ -374,10 +401,11 @@ impl StageSelect {
     }
 
     fn on_card_focus(&mut self, cx: &mut Cx<'_>, k: usize) {
-        let Some(b) = self.board.as_mut() else { return };
-        if b.focus == k {
+        if self.board.as_ref().is_none_or(|b| b.focus == k) {
             return;
         }
+        self.settle_sun(cx);
+        let Some(b) = self.board.as_mut() else { return };
         b.focus = k;
         if let Some(m) = self.motion.as_mut() {
             m.unpan();
@@ -389,6 +417,7 @@ impl StageSelect {
 
     /// A pick on the focused card.
     fn pick(&mut self, cx: &mut Cx<'_>) {
+        self.settle_sun(cx);
         let draw = cx.view.manager.random();
         let Some(b) = self.board.as_mut() else { return };
         match b.pick(draw) {
@@ -422,6 +451,7 @@ impl StageSelect {
     /// Back: the screen closes; a rotation's picks are given back (none ticked: the rotation stays as it was, a
     /// cancel). Where the accept button gives them back, Back is a cancel with picks too.
     fn back(&mut self, cx: &mut Cx<'_>) {
+        self.settle_sun(cx);
         let picks = if self.spec.accept.is_some() { Vec::new() } else { self.picks(cx) };
         if picks.is_empty() {
             self.dismiss(cx, true);
@@ -436,6 +466,7 @@ impl StageSelect {
         if self.spec.accept.is_none() || cx.view.manager.is_transitioning() {
             return;
         }
+        self.settle_sun(cx);
         let picks = self.picks(cx);
         if picks.is_empty() {
             return;
@@ -484,7 +515,8 @@ impl StageSelect {
                 x.text = p.name.clone();
                 x.font_size = tree::pt(if long { tree::NAME_LONG } else { tree::NAME });
                 t.widget_mut(ui.meta).vis = Vis::Collapsed;
-                let custom = p.variant().map.data.custom;
+                let shown = &p.variant().map.data;
+                let custom = shown.custom && shown.variant.is_none();
                 t.widget_mut(ui.custom_mark).vis = if custom { Vis::HitTestInvisible } else { Vis::Collapsed };
             }
             None => {
@@ -519,67 +551,45 @@ impl StageSelect {
             };
             let current = place.as_ref().is_some_and(|p| p.current == j);
             t.widget_mut(tab.root).vis = Vis::SelfHitTestInvisible;
-            t.widget_mut(tab.text).text = v.word.clone();
+            let label = t.widget_mut(tab.text);
+            label.text = v.word.clone();
+            label.font_size = tree::pt(tree::EM * if v.word.len() > 12 { 0.68 } else { 0.84 });
             t.widget_mut(tab.picture).tex = Some(v.map.data.texture.clone());
             t.widget_mut(tab.frame).color =
                 if current { tree::col(tree::ORANGE) } else { tree::alpha(tree::col(tree::WHITE), 0.28) };
-            t.widget_mut(tab.root).opacity = if !v.open {
+            t.widget_mut(tab.lock).vis = if v.open { Vis::Collapsed } else { Vis::HitTestInvisible };
+            t.widget_mut(tab.picture).opacity = if !v.open {
                 0.25
             } else if current {
                 1.0
             } else {
-                0.62
+                0.76
             };
+            t.widget_mut(tab.text).opacity = if v.open { 1.0 } else { 0.6 };
             let ticked = if b.multi { b.picked.contains(&v.map.name) } else { current };
             t.widget_mut(tab.tick).vis = if ticked { Vis::HitTestInvisible } else { Vis::Collapsed };
-            tab_open.push((tab.interactor, v.open && (b.multi || !current)));
+            // (the one on show takes a click too, to no effect: a second press of a pad's A over it must not fall
+            // to the card and load the map)
+            tab_open.push((tab.interactor, true));
         }
         for (i, on) in tab_open {
             set_interactable(cx, i, on);
         }
-        // the time and weather rows: the focused stage's pick; the parts it does not take dimmer and not picked. A
-        // map of no sky of its own shows its Default as Clear (one icon); the Time row makes room for the Weather
-        // row's Default where it shows
+        // Only the active icon sits between the two step keys.
         let stage = place.as_ref().map(|p| p.variant().stage.clone());
         let pick = stage.as_deref().map_or(Weather::DEFAULT, |s| self.weather_of(cx, s));
-        let own_sky = self.own_sky();
-        let rave = self.rave_shown(cx, stage.as_deref());
         let sky = self.shown_sky(pick.sky);
         let time_k = TimePick::ALL.iter().position(|&t| t == pick.time).unwrap_or(0);
         let sky_k = SkyPick::ALL.iter().position(|&s| s == sky).unwrap_or(0);
         let t = cx.view.tree_mut();
-        if !self.spec.weather {
-            t.widget_mut(ui.weather_row).vis = Vis::Collapsed;
-        }
+        let show = self.spec.weather && stage.is_some();
+        t.widget_mut(ui.weather_row).vis = if show { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
         t.widget_mut(ui.time_name).text = words::TIMES[time_k].to_string();
         t.widget_mut(ui.sky_name).text = words::SKIES[sky_k].to_string();
-        let room = |more: bool| if more { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
-        t.widget_mut(ui.time_room).vis = room(own_sky && !rave);
-        t.widget_mut(ui.sky_room).vis = room(rave && !own_sky);
-        for (k, c) in ui.cells.iter().enumerate() {
-            let (open, on) = match c.part {
-                Part::Time => (stage.as_deref().is_some_and(|s| takes_time(s, TimePick::ALL[c.k])), c.k == time_k),
-                Part::Sky => (stage.as_deref().is_some_and(|s| self.takes_sky(s, SkyPick::ALL[c.k])), c.k == sky_k),
-            };
-            let on = stage.is_some() && on;
-            let hidden = match c.part {
-                Part::Time => TimePick::ALL[c.k] == TimePick::Rave && !rave,
-                Part::Sky => SkyPick::ALL[c.k] == SkyPick::Default && !own_sky,
-            };
-            // (the sun's cell stays clickable picked: a pick again counts toward the Rave's reveal)
-            let again = c.part == Part::Time && TimePick::ALL[c.k] == TimePick::Day;
-            cx.view.tree_mut().widget_mut(c.root).vis = if hidden { Vis::Collapsed } else { Vis::SelfHitTestInvisible };
-            cx.view.tree_mut().widget_mut(c.icon).opacity = if on {
-                1.0
-            } else if open {
-                0.42
-            } else {
-                0.16
-            };
-            set_interactable(cx, c.interactor, open && (!on || again) && !hidden);
-            if let Some(m) = self.motion.as_mut() {
-                m.mark(k, on, now);
-            }
+        for c in &ui.cells {
+            let on = show && c.k == if c.part == Part::Time { time_k } else { sky_k };
+            cx.view.tree_mut().widget_mut(c.root).vis = if on { Vis::SelfHitTestInvisible } else { Vis::Collapsed };
+            set_interactable(cx, c.interactor, on);
         }
         // a rotation's Select All (Clear All once every stage is picked)
         let key = if b.all_picked() { CLEAR_ALL_KEY } else { SELECT_ALL_KEY };
@@ -650,7 +660,8 @@ impl StageSelect {
         let mut list: Vec<WidgetId> = ui.cards.iter().map(|c| c.interactor).collect();
         list.extend(ui.cells.iter().map(|c| c.interactor));
         list.extend(ui.tabs.iter().map(|t| t.interactor));
-        list.extend([ui.back, ui.select_all, ui.start]);
+        list.extend(ui.steps);
+        list.extend([ui.back, ui.footer_back, ui.pick, ui.select_all, ui.start]);
         batch_set_context(cx, &list, ctx);
         let me = cx.w;
         cx.view.manager.navigation_start.insert(ctx.to_string(), Handler { owner: me, id: H_NAV });
@@ -718,8 +729,9 @@ impl Controller for StageSelect {
     }
 
     /// The wheel pans the strip like the right stick, one notch a step; up goes back along the strip.
-    fn wheel(&mut self, _cx: &mut Cx<'_>, notches: f64) -> bool {
+    fn wheel(&mut self, cx: &mut Cx<'_>, notches: f64) -> bool {
         let Some(m) = self.motion.as_mut() else { return false };
+        self.pan_pointer = cx.view.pointer();
         m.pan(-notches * PAN_STEP);
         true
     }
@@ -750,6 +762,9 @@ impl Controller for StageSelect {
 
     fn tick(&mut self, cx: &mut Cx<'_>, dt: f64) {
         self.clock += dt;
+        if self.sun_held.0 > 0 && self.clock - self.sun_held.1 > SUN_WAIT {
+            self.settle_sun(cx);
+        }
         self.frame(cx);
     }
 
@@ -795,27 +810,39 @@ impl Controller for StageSelect {
             H_KEY => {
                 let Some((p, key)) = arg.downcast_ref::<(i32, String)>() else { return };
                 match key.as_str() {
-                    "F" => return self.select_all(cx),
-                    "V" | "Gamepad_Special_Right" => return self.start(cx),
-                    _ => {}
-                }
-                // a step from the mouse's mode: the manager's first key only lands the focus on the navigation's
-                // start, so the strip steps here and that start is the next card (no key spent on a card already
-                // grown into focus)
-                let dir = match key.as_str() {
-                    "A" | "Left" | "Gamepad_DPad_Left" => -1,
-                    "D" | "Right" | "Gamepad_DPad_Right" => 1,
-                    _ => 0,
-                };
-                let held = cx.view.manager.get_currently_focused(*p);
-                let on_card = self.ui.as_ref().is_some_and(|u| u.cards.iter().any(|c| Some(c.interactor) == held));
-                if dir != 0 && !on_card && !cx.view.manager.is_transitioning() {
-                    let Some(b) = self.board.as_mut() else { return };
-                    b.step(dir);
-                    if let Some(m) = self.motion.as_mut() {
-                        m.unpan();
+                    "F" => self.select_all(cx),
+                    "V" | "Gamepad_Special_Right" => self.start(cx),
+                    // The manager navigates or submits after this event. Start from the
+                    // highlighted card even if the pointer last hovered another control.
+                    "SpaceBar"
+                    | "Enter"
+                    | "C"
+                    | "Gamepad_FaceButton_Bottom"
+                    | "A"
+                    | "Left"
+                    | "Gamepad_DPad_Left"
+                    | "D"
+                    | "Right"
+                    | "Gamepad_DPad_Right"
+                        if *p == 0 =>
+                    {
+                        self.pan_pointer = None;
+                        if let Some(m) = self.motion.as_mut() {
+                            m.unpan();
+                        }
+                        // (what the stick points at takes its own click: a layout's tile, a step key)
+                        let clicks = matches!(key.as_str(), "SpaceBar" | "Enter" | "C" | "Gamepad_FaceButton_Bottom");
+                        if clicks && cx.view.manager.stick_target().is_some() {
+                            return;
+                        }
+                        if let Some(i) = self.navigation_start(cx, H_NAV)
+                            && Manager::is_in_current_context(cx, i, false, 0)
+                            && cx.view.manager.get_currently_focused(0) != Some(i)
+                        {
+                            Manager::set_focused(cx, i);
+                        }
                     }
-                    self.refresh(cx);
+                    _ => {}
                 }
             }
             // the right stick (and Page Up / Down) pans the strip; the focus stays (the left stick and the D-pad move
@@ -825,15 +852,21 @@ impl Controller for StageSelect {
                     && let Some(m) = self.motion.as_mut()
                 {
                     let by = if id == H_SCROLL { -amount } else { amount };
+                    self.pan_pointer = cx.view.pointer();
                     m.pan(by * PAN_STEP);
                 }
             }
+            H_PICK => self.pick(cx),
             H_BACK => self.back(cx),
             H_START => self.start(cx),
             _ if (H_CARD_FOCUS..H_CARD_FOCUS + 0x100).contains(&id) => {
-                self.on_card_focus(cx, (id - H_CARD_FOCUS) as usize);
+                if self.pan_pointer.is_none() || self.pan_pointer != cx.view.pointer() {
+                    self.pan_pointer = None;
+                    self.on_card_focus(cx, (id - H_CARD_FOCUS) as usize);
+                }
             }
             _ if (H_CARD_CLICK..H_CARD_CLICK + 0x100).contains(&id) => {
+                self.pan_pointer = None;
                 let k = (id - H_CARD_CLICK) as usize;
                 self.on_card_focus(cx, k);
                 self.pick(cx);
@@ -841,11 +874,24 @@ impl Controller for StageSelect {
             _ if (H_WEATHER..H_WEATHER + 0x100).contains(&id) => {
                 let cell = self.ui.as_ref().and_then(|u| u.cells.get((id - H_WEATHER) as usize)).map(|c| (c.part, c.k));
                 if let Some((part, k)) = cell {
-                    self.set_pick(cx, part, k);
-                    let sun = part == Part::Time && TimePick::ALL[k] == TimePick::Day;
-                    if sun && self.focused_stage().is_some_and(|s| self.weather_of(cx, &s).time == TimePick::Day) {
+                    if part == Part::Time
+                        && TimePick::ALL[k] == TimePick::Day
+                        && mvs_protocol::weather::RAVE_OPEN
+                        && !cx.prefs.weather.rave_found
+                    {
+                        self.sun_held = (self.sun_held.0 + 1, self.clock);
                         self.count_sun(cx, true);
+                    } else {
+                        self.step_pick(cx, part, 1);
                     }
+                }
+            }
+            _ if (H_STEP..H_STEP + 4).contains(&id) => {
+                let part = if id < H_STEP + 2 { Part::Time } else { Part::Sky };
+                let dir = if id == H_STEP || id == H_STEP + 2 { -1 } else { 1 };
+                let to = self.step_pick(cx, part, dir);
+                if part == Part::Time && to.is_some_and(|j| TimePick::ALL[j] == TimePick::Day) {
+                    self.count_sun(cx, true);
                 }
             }
             _ if (H_TAB..H_TAB + 0x100).contains(&id) => {

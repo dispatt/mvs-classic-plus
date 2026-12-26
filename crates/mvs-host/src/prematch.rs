@@ -5,28 +5,35 @@
 //! A panic of the core in a record's step is a bug and is not caught.
 
 use indexmap::IndexSet;
+use mvs_protocol::fighters::FighterRow;
 use mvs_protocol::loadout::{cosmetics_of, read_loadout, with_cosmetics};
 use mvs_protocol::messages::{PmAll, PmEndWhy, QueueWhy, ServerMessage};
 use mvs_protocol::online::{PlayerCosmetics, PmBegin, PmKind, PmPick, PmRematch, QueueMode, QueuePlayer, SEED_MAX};
 use mvs_protocol::profile::HistoryMode;
 use mvs_protocol::queue_rules::{
-    PM_BOT_LOCK_MS, PM_BOT_RELOCK_MS, VOTE_BOT_GAP_MS, VOTE_BOT_MS, clean_perks, queue_teams, set_games, set_wins,
+    PM_BOT_LOCK_MS, PM_BOT_RELOCK_MS, VOTE_BOT_GAP_MS, VOTE_BOT_MS, clean_fighter_perks, queue_teams, set_games,
+    set_wins,
 };
 use mvs_protocol::record::{FactPlayer, RecordFacts, ReportRules, agree, build_record, match_trackers, read_report};
 use mvs_protocol::roster::{DEFAULT_CHARACTER, is_character};
-use mvs_protocol::setup::{MatchPlayerWire, MatchSetupWire};
+use mvs_protocol::setup::{MatchPlayerWire, MatchSetupWire, TWO_VS_TWO};
 use serde_json::{Map, Value};
 
 use crate::core::{Core, MatchId, Played, PlayedId, PmDue, PmId, PmPhase, PreMatch, SlotLoadout, asset_name, map_name};
 use crate::draws::CombinedDraws;
 use crate::link::ConnKey;
 use crate::lobby::{base36, js_len};
+use crate::ways::At;
 
 /// A pick as a game sends it (pm.preview, pm.lock): a character of the port (`is_character`: the beta roster's
-/// or a custom one; '' the default one) and a skin's
-/// name; None: not one (pickOf).
-fn pick_of(m: &Map<String, Value>) -> Option<PmPick> {
+/// or a custom one; '' the default one) and a skin's name; None: not one (pickOf). (the port's own) Or one of the
+/// pre-match's custom fighters, whose costumes' ids are up to 80 characters.
+fn pick_of(m: &Map<String, Value>, fighters: &[FighterRow]) -> Option<PmPick> {
     let (c, s) = (m.get("character")?.as_str()?, m.get("skin")?.as_str()?);
+    if fighters.iter().any(|r| r.id == c) {
+        let skin = crate::core::package_skin(m.get("skin"))?;
+        return Some(PmPick { character: c.to_string(), skin });
+    }
     if js_len(c) > 64 || js_len(s) > 64 {
         return None;
     }
@@ -126,6 +133,7 @@ impl Core {
             picks: vec![None; n],
             previews: vec![None; n],
             perks: vec![None; n],
+            perk_previews: vec![None; n],
             loadouts: vec![None; n],
             timers: IndexSet::new(),
             alive: true,
@@ -141,6 +149,7 @@ impl Core {
             rotation: false,
             quit: IndexSet::new(),
             desync: false,
+            fighters: Vec::new(),
         };
         let key = self.new_pm_id();
         self.pms.insert(key, pm);
@@ -161,6 +170,10 @@ impl Core {
 
     /// The record is over: no timer, no player and no lobby holds it.
     pub(crate) fn drop_pre_match(&mut self, pm: PmId) {
+        let opened = self.pm_mut(pm).path.as_mut().and_then(|p| p.way.as_mut()).and_then(|w| w.opened.take());
+        let to: Vec<ConnKey> =
+            self.pm(pm).humans.iter().copied().chain(self.pm(pm).watchers.iter().flatten().copied()).collect();
+        self.close_way(opened, &to);
         self.pm_mut(pm).alive = false;
         self.clear_timers(pm);
         for k in self.pm(pm).humans.clone() {
@@ -298,6 +311,7 @@ impl Core {
                 }
             }
             _ => {
+                self.leave_way(k, At::Pm(pm));
                 let name = self.c(k).name.clone();
                 self.end_pre_match(pm, PmEndWhy::Left, &name);
             }
@@ -307,6 +321,7 @@ impl Core {
     /// A spectator leaves the lobby's pre-match it waits in (a lobby left, a lost link): it goes on without them.
     pub(crate) fn leave_watch_pm(&mut self, k: ConnKey) {
         let Some(pm) = self.c(k).watch_pm else { return };
+        self.leave_way(k, At::Pm(pm));
         self.cm(k).watch_pm = None;
         if let Some(p) = self.pms.get_mut(&pm) {
             p.watchers.iter_mut().filter(|w| **w == Some(k)).for_each(|w| *w = None);
@@ -338,6 +353,7 @@ impl Core {
         p.picks = vec![None; n];
         p.previews = vec![None; n];
         p.perks = vec![None; n];
+        p.perk_previews = vec![None; n];
         // (a queue's every pm.begin, its first pre-match being queue.found's; a lobby's from its second match)
         let rematch = (p.kind == PmKind::Queue || p.game > 1).then(|| PmRematch { game: p.game, wins: p.wins.clone() });
         if rematch.is_some() {
@@ -364,6 +380,7 @@ impl Core {
             })
             .collect();
         let (pid, kind, mode, team_style) = (p.id.clone(), p.kind, p.mode, p.team_style);
+        let fighters = p.fighters.clone();
         for k in p.humans.clone() {
             let begin = PmBegin {
                 id: pid.clone(),
@@ -375,6 +392,7 @@ impl Core {
                 me: slot_u32(self.c(k).slot),
                 rematch: rematch.clone(),
                 watcher: None,
+                fighters: fighters.clone(),
             };
             self.send(k, &ServerMessage::PmBegin(begin));
         }
@@ -395,6 +413,7 @@ impl Core {
                 me: no_slot,
                 rematch: None,
                 watcher: Some(u32::try_from(i).expect("a watcher index")),
+                fighters: fighters.clone(),
             };
             self.send(k, &ServerMessage::PmBegin(begin));
         }
@@ -558,8 +577,8 @@ impl Core {
     }
 
     /// Every human's perks are in, or the perk time is over: match.start, as a lobby's, with the match's id and the
-    /// perks by slot (a bot's [], each game takes its own for its pick; a queue match's map by its pick). The
-    /// set-up's fighters are the picks.
+    /// perks by slot (a bot's [], each game takes its own for its pick; a queue match's map by its pick; a human's
+    /// whose pm.perks is late, the ones its page last showed). The set-up's fighters are the picks.
     fn start_pre_match(&mut self, pm: PmId) {
         if self.pm(pm).phase != PmPhase::Perks {
             return;
@@ -582,7 +601,13 @@ impl Core {
             .players
             .iter()
             .enumerate()
-            .map(|(s, x)| if x.bot { Vec::new() } else { p.perks[s].clone().unwrap_or_default() })
+            .map(|(s, x)| {
+                if x.bot {
+                    Vec::new()
+                } else {
+                    p.perks[s].clone().or_else(|| p.perk_previews[s].clone()).unwrap_or_default()
+                }
+            })
             .collect();
         let peers = p.humans.clone();
         let watchers = p.watchers.clone();
@@ -613,7 +638,7 @@ impl Core {
             weather,
         );
         let played = self.new_played(pm, &setup, &peers);
-        let chosen = self.path_chosen(pm);
+        let way = self.pm_mut(pm).path.as_mut().and_then(|p| p.way.take());
         // (the port's own) a lobby's pm.begin as its spectators had it, for one who joins the match under way
         // (watch_late; its watcher index set there)
         let p = self.pm(pm);
@@ -637,10 +662,11 @@ impl Core {
             me: u32::try_from(mvs_protocol::match_wire::MAX_SLOTS).expect("a slot count"),
             rematch: None,
             watcher: None,
+            fighters: p.fighters.clone(),
         });
         if let Some(m) = self.matches.get_mut(&m) {
             m.played = Some(played);
-            m.chosen = chosen;
+            m.way = way;
             m.watch_begin = watch_begin;
         }
         // a lobby's record ends here (no set); a queue's waits for its match's result, as a lobby's with a vote
@@ -717,12 +743,23 @@ impl Core {
                 }
             })
             .collect();
+        let modded = !p.fighters.is_empty();
         let (team_style, lobby, map, game) = (p.team_style, p.kind == PmKind::Lobby, p.map.clone(), p.game);
         let mut id = [0u8; 12];
         self.rand.bytes(&mut id);
         let rules = ReportRules {
             slot_teams: players.iter().map(|x| x.team).collect(),
             teams: setup.team_count(),
+            // The host can check only whether a swap was possible. The first draw can take effect at
+            // the end of the opening window, before the blast and time-up checks that tick.
+            body_swap: lobby
+                && setup.team_style == TWO_VS_TWO
+                && matches!(setup.teams, Some(3 | 4))
+                && matches!((&setup.rules, &setup.wheel), (Some(r), Some(w))
+                    if r.stocks != Some(true) && r.knockouts_to_win > 0
+                        && (r.duration == 0 || r.duration >= w.seconds)
+                        && matches!(w.chaos.as_deref(), None | Some("rare" | "normal" | "often"))
+                        && w.pool.iter().any(|key| key == "Chaos_BodySwap")),
             knockouts_to_win: match &setup.rules {
                 Some(r) if r.stocks == Some(true) => 0,
                 Some(r) => r.knockouts_to_win,
@@ -738,6 +775,7 @@ impl Core {
         };
         let pending = peers.iter().map(|&k| self.c(k).slot).collect();
         let pl = Played {
+            modded,
             facts,
             game: if lobby { 1 } else { game },
             rules,
@@ -812,7 +850,10 @@ impl Core {
         let ended_at = self.rand.wall_ms();
         let p = &self.played[&pl];
         let record = build_record(&p.facts, &agreed, ended_at);
-        let trackers = match_trackers(&record, agreed.report.as_ref(), &p.left);
+        // A modded session reports its provenance and awards no career credit, even for beta picks.
+        let modded = p.modded;
+        let trackers =
+            if modded { Default::default() } else { match_trackers(&record, agreed.report.as_ref(), &p.left) };
         let (game, left_slots) = (p.game, p.left.clone());
         let names: Vec<&str> = record.players.iter().map(|x| x.name.as_str()).collect();
         let line = format!(
@@ -842,7 +883,8 @@ impl Core {
             let msg = ServerMessage::MatchRecord {
                 record: record.clone(),
                 game,
-                totals: !record.custom && !left,
+                modded,
+                totals: !modded && !record.custom && !left,
                 trackers: trackers.get(&x.id).cloned(),
                 left: left.then_some(true),
             };
@@ -1029,9 +1071,9 @@ impl Core {
     /// debounce): kept as its latest (the pick time's lock) and passed to its human team-mates only.
     pub(crate) fn on_pm_preview(&mut self, k: ConnKey, m: &Map<String, Value>) {
         let Some(pm) = self.c(k).pm else { return };
-        let pick = pick_of(m);
         let slot = slot_index(self.c(k).slot);
         let p = self.pm(pm);
+        let pick = pick_of(m, &p.fighters);
         let Some(pick) = pick else { return };
         if p.phase != PmPhase::Pick || p.picks[slot].is_some() {
             return;
@@ -1053,13 +1095,19 @@ impl Core {
     /// nothing).
     pub(crate) fn on_pm_lock(&mut self, k: ConnKey, m: &Map<String, Value>) {
         let Some(pm) = self.c(k).pm else { return };
-        let Some(pick) = pick_of(m) else { return };
         let slot = slot_index(self.c(k).slot);
         let p = self.pm(pm);
+        let Some(pick) = pick_of(m, &p.fighters) else { return };
         if p.phase == PmPhase::Pick && p.picks[slot].is_none() {
             self.keep_loadout(pm, slot, &pick, m.get("loadout"));
         }
         self.lock_slot(pm, slot, pick);
+    }
+
+    /// A perk list as the slot's game sent it, cleaned by its pick: a custom fighter has perks of its own.
+    fn slot_perks(&self, pm: PmId, slot: usize, v: &Value) -> Vec<String> {
+        let pick = self.pm(pm).picks[slot].as_ref().map(|p| p.character.as_str());
+        clean_fighter_perks(v, pick)
     }
 
     /// pm.perks { perks }: a human's perks in the perk phase, once (a second message changes nothing): pm.ready to
@@ -1071,7 +1119,8 @@ impl Core {
         if p.phase != PmPhase::Perks || p.perks[slot].is_some() {
             return;
         }
-        self.pm_mut(pm).perks[slot] = Some(clean_perks(m.get("perks").unwrap_or(&Value::Null)));
+        let perks = self.slot_perks(pm, slot, m.get("perks").unwrap_or(&Value::Null));
+        self.pm_mut(pm).perks[slot] = Some(perks);
         self.tell_humans(pm, &ServerMessage::PmReady { slot: u32::try_from(slot).expect("a slot") });
         self.tell_watchers(pm, &ServerMessage::PmReady { slot: u32::try_from(slot).expect("a slot") });
         let p = self.pm(pm);
@@ -1081,9 +1130,9 @@ impl Core {
     }
 
     /// pm.perkPreview { perks } (the port's own): a human's perk slots while it picks, in the perk phase before its
-    /// pm.perks, under its budget (PERK_PREVIEW_PER_SEC), to its human team-mates only (the ally preview: the beta shows an ally's picks, never an
-    /// opponent's), not to the watchers. The slots are checked as pm.perks' are (at most four names of letters,
-    /// digits and '_', '' for any other); nothing is kept.
+    /// pm.perks, under its budget (PERK_PREVIEW_PER_SEC), to its human team-mates only (the beta shows an ally's
+    /// picks, never an opponent's). Watchers get no preview. The slots are checked against the pick as for pm.perks.
+    /// The latest is kept even past the budget so a page slower than the perk time plays with the perks it shows.
     pub(crate) fn on_pm_perk_preview(&mut self, k: ConnKey, m: &Map<String, Value>) {
         let Some(pm) = self.c(k).pm else { return };
         let slot = slot_index(self.c(k).slot);
@@ -1092,13 +1141,14 @@ impl Core {
             return;
         }
         let Some(perks) = m.get("perks").filter(|v| v.is_array()) else { return };
-        // (past its budget a preview is dropped: the next one carries the slots as they are by then)
+        let perks = self.slot_perks(pm, slot, perks);
+        self.pm_mut(pm).perk_previews[slot] = Some(perks.clone());
+        // (past its budget a preview is not passed on: the next one carries the slots as they are by then)
         let now = self.now;
         if !self.cm(k).perk_preview.take(1.0, now) {
             return;
         }
-        let msg =
-            ServerMessage::PmPerkPreview { slot: u32::try_from(slot).expect("a slot"), perks: clean_perks(perks) };
+        let msg = ServerMessage::PmPerkPreview { slot: u32::try_from(slot).expect("a slot"), perks };
         for x in self.team_mates(pm, slot) {
             self.send(x, &msg);
         }

@@ -50,6 +50,9 @@ pub(crate) use shaggy::SANDWICH;
 pub(crate) struct CharRender {
     /// Its main mesh AnimBP's ModifyBone nodes fed from HeadScale; [] for none.
     pub(crate) head_scale: &'static [HeadScaleNode],
+    /// Its pawn has a Comp_Pawn_Rage, whose BeginPlay writes Emissive_Mult 0 on every material of the pawn (Pawn_Shaggy
+    /// alone among the fighters); any other pawn's materials keep the glow of their own.
+    pub(crate) rage_comp: bool,
     /// The rage shirt's additive clip (PawnFx.shirtAdd).
     pub(crate) rage_shirt: Option<&'static str>,
     /// Its mirror table leaves the body alone; the VisMesh scale reflects it.
@@ -137,6 +140,7 @@ impl CharRender {
     /// A character with no rule of its own: the shared view's drawing.
     pub(crate) const GENERIC: CharRender = CharRender {
         head_scale: &[],
+        rage_comp: false,
         rage_shirt: None,
         turns: false,
         copied_props: false,
@@ -361,6 +365,10 @@ pub(crate) fn render_of(key: &str) -> &'static CharRender {
 
 /// A character's render entry: an added character (`custom`) with no module of its own takes its parts' curves.
 pub(crate) fn render_of_data(key: &str, custom: Option<&mvs_data::CustomCharMeta>) -> &'static CharRender {
+    #[cfg(feature = "custom-fighters")]
+    if mvs_data::is_package_key(key) {
+        return &CharRender::GENERIC;
+    }
     match ENTRIES.iter().find(|(k, _)| *k == key) {
         Some((_, r)) => r,
         None if custom.is_some() => &custom::CUSTOM_GENERIC,

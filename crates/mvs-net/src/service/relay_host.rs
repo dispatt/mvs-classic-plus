@@ -145,7 +145,7 @@ impl RelayHosted {
     }
 
     /// The path's texts for the core, on the link to it (`path::said`).
-    fn path_said(&mut self, svc: &mut NetService, now: f64) {
+    pub(crate) fn path_said(&mut self, svc: &mut NetService, now: f64) {
         if !path::said(&mut self.path, svc, &self.base, self.g.as_ref()) {
             self.end(svc, ClosedWhy::SendFailed, now);
         }
@@ -723,7 +723,7 @@ mod tests {
     use crate::service::page::PageId;
     use crate::service::path::hello_text;
     use crate::service::session::SessionBase;
-    use crate::service::{NetService, ServiceOptions};
+    use crate::service::{NetService, ServiceConfig, ServiceOptions};
 
     #[test]
     fn a_join_carries_its_round_trip_last() {
@@ -743,15 +743,32 @@ mod tests {
         let base = SessionBase::new(PageId(0), Some(BackendKind::Relay), true, false);
         let hello = r#"{"t":"hello","proto":26,"name":"n","app":"a"}"#;
         assert_eq!(
-            hello_text(&svc, &base, hello),
+            hello_text(&mut svc, &base, hello),
             r#"{"t":"hello","proto":26,"name":"n","app":"a","direct":true}"#,
             "no Epic, no relay round trip"
         );
         svc.start_backend(BackendKind::Epic, Box::new(net.player(Some("e\"1"), BackendKind::Epic)), 0.0);
-        let t = hello_text(&svc, &base, hello);
+        let t = hello_text(&mut svc, &base, hello);
         assert_eq!(t, r#"{"t":"hello","proto":26,"name":"n","app":"a","epic":"e\"1","direct":true}"#);
         let own = r#"{"t":"hello","epic":"x","direct":false}"#;
-        assert_eq!(hello_text(&svc, &base, own), own, "the page's keys stay");
-        assert_eq!(hello_text(&svc, &base, r#"{"t":"ping"}"#), r#"{"t":"ping"}"#);
+        assert_eq!(hello_text(&mut svc, &base, own), own, "the page's keys stay");
+        assert_eq!(hello_text(&mut svc, &base, r#"{"t":"ping"}"#), r#"{"t":"ping"}"#);
+    }
+
+    #[test]
+    fn a_player_with_every_server_off_says_so() {
+        let net = MemoryNet::new(MemoryNetOptions::default(), 0.0);
+        let mut svc = NetService::new(ServiceOptions::default(), 0.0);
+        let base = SessionBase::new(PageId(0), Some(BackendKind::Relay), true, false);
+        svc.start_backend(BackendKind::Relay, Box::new(net.player(Some("r1"), BackendKind::Relay)), 0.0);
+        let hello = r#"{"t":"hello"}"#;
+        assert!(!hello_text(&mut svc, &base, hello).contains("servers"), "nothing is said of them");
+        svc.configure(ServiceConfig { match_servers: Some(Vec::new()), ..ServiceConfig::default() }, 0.0);
+        let t = hello_text(&mut svc, &base, hello);
+        assert!(t.ends_with(r#","servers":[]}"#), "{t}");
+        // (signed in to Epic since: the core is told)
+        svc.start_backend(BackendKind::Epic, Box::new(net.player(Some("e1"), BackendKind::Epic)), 0.0);
+        svc.servers_poll(1.0);
+        assert_eq!(svc.servers_take_said(PageId(0)), [r#"{"t":"srv.list","servers":[],"epic":"e1"}"#]);
     }
 }

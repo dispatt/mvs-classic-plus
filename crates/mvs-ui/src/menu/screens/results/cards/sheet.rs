@@ -8,12 +8,19 @@ const LABEL: f64 = 262.;
 const END: f64 = 948.;
 const GAP: f64 = 12.;
 const SECTION_GAP: f64 = 5.;
-const SHADOW: f64 = 0.45;
 const LABEL_X: f64 = 960. - LABEL / 2.;
-// Section colors over the navy backing, from scoring through movement.
-// Use the composite colors so the tint stays consistent across the stage.
-const BLOCKS: [(u32, u32); 5] =
-    [(0x123b6c, 0x0f2c56), (0x432244, 0x2d1c37), (0x0b3e4e, 0x0a2e42), (0x31255f, 0x241d4a), (0x18305b, 0x122345)];
+// A straight portrait looks wider than a leaning card. Keep it narrower, on the same centre.
+const DUEL_WIDTH: f64 = 432.;
+
+// Each category has two flat shades. Keep the stripe continuous across
+// the label and both teams so a value can be traced back to its stat.
+const BANDS: [[u32; 2]; 5] = [
+    [0x13305a, 0x1c406e], // Score
+    [0x322341, 0x463052], // Offense
+    [0x103044, 0x184254], // Defense
+    [0x26234a, 0x36315f], // Special
+    [0x182849, 0x24395b], // Movement
+];
 
 #[derive(Debug, Clone, Copy)]
 struct Column {
@@ -32,7 +39,7 @@ impl Layout {
     fn new(d: &EndOfGame, order: &[usize]) -> Self {
         let n = order.len();
         let left = if d.duel() {
-            548.
+            606.
         } else {
             match n {
                 2 | 3 => 322.,
@@ -190,7 +197,7 @@ fn fighter(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, i: usize, [x, y, w, h
     let fill = [0., 0., w, h];
     image(cx, clip, fill, None, team(cx, d, i));
     if let Some(t) = banner(cx.view, d, i) {
-        image(cx, clip, [-1.1 * w, -0.13 * w, 3.2 * w, 2.4 * w], Some(&t), WHITE);
+        image(cx, clip, [-1.06 * w, -0.13 * w, 3.2 * w, 2.4 * w], Some(&t), WHITE);
     }
     image(cx, clip, fill, Some(crate::menu::weather::RAMP), alpha(col(0x101833), 0.78));
     let key = &d.info(i).character;
@@ -207,7 +214,6 @@ fn fighter(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, i: usize, [x, y, w, h
         image(cx, clip, [(w - size) / 2., (h - size) / 2., size, size], Some(&c.portrait), WHITE);
     }
     ramp(cx, clip, [0., h * 0.68, w, h * 0.32], alpha(col(0x04142e), if d.duel() { 0.57 } else { 0.87 }));
-    image(cx, clip, [0., 0., w, 3.], None, alpha(WHITE, 0.26));
 }
 
 #[derive(Debug)]
@@ -323,9 +329,7 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
     let start = top + head + prizes;
     let span = 1920. - left * 2.;
     let cyan = col(0x84e6f4);
-    stage(cx, root, top - 5.);
     if !duel {
-        shadow(cx, root, [left, top, span, head + prizes], SHADOW);
         image(cx, root, [left, top, span, head + prizes], None, col(0x071128));
         image(cx, root, [left, start, span, END - start], None, alpha(col(0x061127), 0.75));
     }
@@ -335,7 +339,7 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
         layout.groups.iter().map(|g| g.len().to_string()).collect::<Vec<_>>().join("v")
     };
     if !duel {
-        surface(cx, root, [labels, top, LABEL, head + prizes], 0x172e52, 0x09142a);
+        image(cx, root, [labels, top, LABEL, head + prizes], None, col(PANEL));
         if let Some(tex) = cx.view.bundle.result_art.get("ui_icons_fighters").cloned() {
             image(cx, root, [labels + 104., top + 12., 54., 54.], Some(&tex), WHITE);
         }
@@ -359,7 +363,7 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
     }
     let bar = if duel { 60. } else { 43. };
     let places = places(d, order);
-    let local = order.iter().position(|&i| !d.spectator && i == d.me);
+    let local = order.iter().position(|&i| d.marked(i));
     let highlighted = local.filter(|_| !duel);
     for (j, &i) in order.iter().enumerate() {
         let Column { x, width: w } = layout.columns[j];
@@ -372,13 +376,10 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
         let ink = if highlighted == Some(j) { cyan } else { WHITE };
         let edge = team(cx, d, i);
         let (px, py, pw, ph) = if duel {
-            (if j == 0 { 50. } else { 1920. - left + 25. }, top, left - 75., END - top - 107.)
+            (duel::LEFT[j] + (duel::WIDTH - DUEL_WIDTH) / 2., top, DUEL_WIDTH, END - top - 107.)
         } else {
             (x + 1., top + strip, w - 2., head - strip)
         };
-        if duel {
-            shadow(cx, root, [px, top, pw, END - top], SHADOW);
-        }
         fighter(cx, root, d, i, [px, py, pw, if duel { ph - bar } else { ph }]);
 
         let y = py + ph - bar;
@@ -398,7 +399,7 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
         }
         let ah = if duel { 107. } else { prizes };
         let slot = [px, py + ph, pw, ah];
-        award_surface(cx, root, slot);
+        image(cx, root, slot, None, col(0x101f40));
         if let Some(award) = awards[i] {
             highlights::draw(cx, root, award, slot);
         }
@@ -415,17 +416,11 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
             stripe = false;
         }
         lines.push(y);
-        if k == 0 || rows[k - 1].block != row.block {
-            let count = rows[k..].iter().take_while(|r| r.block == row.block).count();
-            let (light, dark) = BLOCKS[row.block];
-            surface(cx, root, [left, y, span, step * count as f64], light, dark);
-        }
-        image(cx, root, [labels, y, LABEL, step + 0.2], None, alpha(col(0x050f24), 0.37));
-        if stripe {
-            image(cx, root, [left, y, span, step], None, alpha(WHITE, 0.018));
-        }
+        let fill = col(BANDS[row.block][usize::from(stripe)]);
+        image(cx, root, [left, y, span, step + 0.2], None, fill);
+        image(cx, root, [labels, y, LABEL, step + 0.2], None, alpha(col(0x050f24), 0.20));
         stripe = !stripe;
-        label(cx, root, [labels + 6., y, LABEL - 12., step], &row.title, 24., col(0xc5d6e9));
+        label(cx, root, [labels + 6., y, LABEL - 12., step], &row.title, 24., WHITE);
         let leader = row.leader();
         for (j, &Column { x, width: w }) in layout.columns.iter().enumerate() {
             if d.many_teams() && x != LABEL_X + LABEL && layout.groups.iter().skip(1).any(|g| g.start == j) {
@@ -446,13 +441,10 @@ pub(super) fn draw(cx: &mut Cx<'_>, root: WidgetId, d: &EndOfGame, order: &[usiz
         }
         y += step;
     }
-    // Only the overhead award strip casts a shadow onto the first row.
+    // Separate the award strip from the table without shading the first row.
     if !duel {
-        let height = step * 0.56;
-        let tint = alpha(col(0x010617), 0.66 * SHADOW);
-        let id = picture(cx, "StatsInset", Some(crate::menu::weather::RAMP), [span, height], tint);
-        wd(cx, id).transform.angle = 180.;
-        place(cx, root, id, [left, start, span, height]);
+        let rule = picture(cx, "StatsInset", None, [span, 3.], col(0x0b1936));
+        place(cx, root, rule, [left, start - 3., span, 3.]);
     }
     // Carry the tint from the nameplate through the gaps between stat groups.
     if let Some(j) = highlighted {

@@ -79,6 +79,12 @@ fn lerp(a: Rgba, b: Rgba, t: f64) -> Rgba {
 
 fn display_name(cx: &Cx<'_>, character: Option<&str>) -> String {
     match character {
+        #[cfg(feature = "custom-fighters")]
+        Some(c) if mvs_data::is_package_key(c) => cx
+            .lab
+            .as_ref()
+            .and_then(|l| l.packages().iter().find(|r| r.fighter.as_deref() == Some(c)))
+            .map_or_else(|| c.to_string(), |r| r.display_name.clone()),
         Some(c) => cx.view.fighters().get(c).map_or_else(|| c.to_string(), |f| f.display_name.clone()),
         None => String::new(),
     }
@@ -194,6 +200,8 @@ const CD_SKIN_CANCEL: u32 = 6;
 /// Filtered Skins for the invalid Character) draws from no skins.
 #[derive(Debug, Default)]
 pub struct LabPlayerPanelCharacter {
+    #[cfg(feature = "custom-fighters")]
+    local_human: bool,
     /// CharacterSelectedEvent(Character, Skin, bRandom).
     pub character_selected: Event<(Option<String>, String, bool)>,
     character: Option<String>,
@@ -217,7 +225,13 @@ impl LabPlayerPanelCharacter {
         let Some(m) = Manager::show_modal(cx, "UI_LAB_CharacterSelector", "labCharacterSelector", "lab", &extra) else {
             return;
         };
-        cx.visit::<LabCharacterSelector, _>(m, |s, _| s.selected_event.add(Handler { owner: me, id: CD_CHARACTER }));
+        cx.visit::<LabCharacterSelector, _>(m, |s, _| {
+            #[cfg(feature = "custom-fighters")]
+            {
+                s.local_human = self.local_human;
+            }
+            s.selected_event.add(Handler { owner: me, id: CD_CHARACTER });
+        });
     }
 
     /// OnCharacterSelected @4289.
@@ -225,6 +239,15 @@ impl LabPlayerPanelCharacter {
         if random {
             self.set_character(cx, None, "", true);
             cx.emit(self, |c| &c.character_selected, &(None, String::new(), true));
+            return;
+        }
+        #[cfg(feature = "custom-fighters")]
+        if self.local_human
+            && c.fighter.as_deref().is_some_and(|id| {
+                mvs_data::is_package_key(id) && cx.view.fighters().get(id).is_none_or(|f| f.skins.len() < 2)
+            })
+        {
+            cx.emit(self, |p| &p.character_selected, &(c.fighter.clone(), String::new(), false));
             return;
         }
         // @4343: the skin selector of the picked fighter; a cancel there shows the character selector again
@@ -275,6 +298,13 @@ impl LabPlayerPanelCharacter {
             }
             None => "MI_Quad_RandomChar_Lab".to_string(),
         };
+        #[cfg(feature = "custom-fighters")]
+        let tex = self
+            .character
+            .as_ref()
+            .filter(|k| mvs_data::is_package_key(k) && (tex.is_empty() || !cx.view.fighters().contains_key(*k)))
+            .cloned()
+            .unwrap_or(tex);
         let p = find(cx, "characterPortrait");
         wd(cx, p).tex = Some(tex);
     }
@@ -679,6 +709,12 @@ impl LabPlayerPanel {
     pub fn populate_panel_from_config(&mut self, cx: &mut Cx<'_>, c: &LabPlayerConfig, leader: &str) {
         self.account_id = c.account_id.clone();
         self.is_leader = c.account_id == leader;
+        #[cfg(feature = "custom-fighters")]
+        {
+            let mine = c.bot_difficulty == 0 && cx.lab.as_ref().is_some_and(|s| s.me() == c.account_id);
+            let card = find(cx, "UI_LAB_PlayerPanel_Character");
+            run_on::<LabPlayerPanelCharacter>(cx, card, move |p, _| p.local_human = mine);
+        }
         self.is_occupied = !c.account_id.is_empty();
         self.toggle_invite_menu(cx, c.account_id.is_empty());
         set_text(cx, "nameLabel", &c.player_name); // SetUsername @883
@@ -1154,6 +1190,20 @@ impl LabPanel {
         cx.visit::<ToggleSwitch, _>(t, move |t, cx| t.set_on(cx, on));
     }
 
+    /// (the port's own) Analysis Mode's switch says why the match its menu goes back to cannot run it.
+    fn label_analysis(cx: &mut Cx<'_>) {
+        let Some(s) = cx.lab.as_ref() else { return };
+        let label = if s.is_matchmaking() {
+            custom_text::ANALYSIS_QUEUE
+        } else if s.config().players.iter().filter(|p| !p.account_id.is_empty()).count() != 2 {
+            custom_text::ANALYSIS_TWO
+        } else {
+            custom_text::ANALYSIS_MODE
+        };
+        let t = find(cx, "toggleAnalysis");
+        cx.visit::<ToggleSwitch, _>(t, |t, cx| t.set_label(cx, label));
+    }
+
     fn panels(cx: &Cx<'_>) -> Vec<WidgetId> {
         PLAYER_PANELS.iter().map(|n| find(cx, n)).collect()
     }
@@ -1181,6 +1231,7 @@ impl LabPanel {
         let analysis = cx.lab.as_ref().is_some_and(|s| s.analysis_on());
         Self::set_toggle(cx, "toggleAnalysis", analysis);
         self.poll_config(cx);
+        Self::label_analysis(cx);
     }
 
     /// TrainingGameState.OnTrainingConfigUpdateFromServer -> HandleServerUpdateConfig.
@@ -1221,9 +1272,7 @@ impl LabPanel {
             cx.visit::<CustomGameSettings, _>(m, |s, cx| s.refresh(cx, Some(view)));
         }
         // @12543-12640: the active match config's AllowHazards
-        if let Some(h) = cx.lab.as_mut().map(|s| s.toggles().hazards) {
-            Self::set_toggle(cx, "toggleHazardsEnabled", h);
-        }
+        Self::set_toggle(cx, "toggleHazardsEnabled", c.allow_hazards);
     }
 
     /// (the port's own) What the Experimental Settings and Chaos Wheel pages read of the Lab: its KO Zoom, Parry,
@@ -1539,10 +1588,11 @@ impl Controller for LabPanel {
         });
         let Some(s) = cx.lab.as_mut() else { return };
         // @8985-9350
+        let hazards = s.config().allow_hazards;
         let tg = *s.toggles();
         Self::set_toggle(cx, "toggleHitstunCombo", tg.hitstun_combo);
         Self::set_toggle(cx, "toggleJuggleCombo", tg.juggle_combo);
-        Self::set_toggle(cx, "toggleHazardsEnabled", tg.hazards);
+        Self::set_toggle(cx, "toggleHazardsEnabled", hazards);
         for (n, id) in [
             ("toggleHitstunCombo", LP_HITSTUN),
             ("toggleJuggleCombo", LP_JUGGLE),
@@ -1565,6 +1615,7 @@ impl Controller for LabPanel {
 
     fn tick(&mut self, cx: &mut Cx<'_>, _dt: f64) {
         self.poll_config(cx);
+        Self::label_analysis(cx);
     }
 
     fn handle(&mut self, cx: &mut Cx<'_>, id: u32, arg: &dyn Any) {
@@ -1638,11 +1689,14 @@ impl Controller for LabPanel {
             LP_HITSTUN | LP_JUGGLE | LP_HAZARDS => {
                 let Some(&on) = arg.downcast_ref::<bool>() else { return };
                 if let Some(s) = cx.lab.as_mut() {
-                    let t = s.toggles();
                     match id {
-                        LP_HITSTUN => t.hitstun_combo = on,
-                        LP_JUGGLE => t.juggle_combo = on,
-                        _ => t.hazards = on,
+                        LP_HITSTUN => s.toggles().hitstun_combo = on,
+                        LP_JUGGLE => s.toggles().juggle_combo = on,
+                        _ => {
+                            let mut c = s.config().clone();
+                            c.allow_hazards = on;
+                            s.request_config_update(c);
+                        }
                     }
                 }
             }

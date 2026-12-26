@@ -2,7 +2,7 @@
 //! and the public listing as its `title`; a member's is refused, a name with a word of the bad-words list is not
 //! taken, and an empty one clears it.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +39,7 @@ fn core() -> Core {
             rand,
             log: Some(Box::new(|_| {})),
             paths: false,
+            server: String::new(),
         },
         0.0,
     )

@@ -4,11 +4,14 @@
 //! made of. Synchronous and sans-IO: the server owns it, calls it with the clock, and carries what it gives its players
 //! ([`CorePlayer`]).
 
+mod tickets;
+
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ed25519_dalek::SigningKey;
 use indexmap::{IndexMap, IndexSet};
 use mvs_host::{HostEvent, HostOptions, HostWhy, RefereeStart, SessionKind};
 use mvs_protocol::match_wire::{MAX_SLOTS, RESUME_MS};
@@ -412,6 +415,10 @@ pub struct Core {
     /// (the fork's own) The leaderboard (`board`), None: this relay keeps none (a direct host's, or its config's
     /// `leaderboard` false): a 'leaderboard' is answered as a bad request.
     board: Option<crate::board::Board>,
+    /// The relay's key ([`Core::with_key`]): what its news of other servers' matches are signed with.
+    key: Option<SigningKey>,
+    /// The matches of other servers' cores, by ticket (tickets.rs).
+    tickets: IndexMap<String, tickets::Ticketed>,
 }
 
 impl std::fmt::Debug for Core {
@@ -501,6 +508,8 @@ impl Core {
             hosted,
             hosts: IndexMap::new(),
             running: Arc::new(AtomicUsize::new(0)),
+            key: None,
+            tickets: IndexMap::new(),
             board: None,
         }
     }
@@ -723,6 +732,7 @@ impl Core {
                 self.leave_lobby(me, &id);
             }
         }
+        self.ticket_gone(me);
         let links: Vec<String> = self.players.get(me).map(|p| p.links.iter().cloned().collect()).unwrap_or_default();
         for to in links {
             if self.hosts.contains_key(&to) {
@@ -744,8 +754,12 @@ impl Core {
         }
     }
 
-    /// A referee's news of a slot of its owner's match: the owner is a host core in this process, told at once.
+    /// A referee's news of a slot of its owner's match: the owner is a host core in this process, told at once, or
+    /// another server's (tickets.rs).
     fn host_news(&mut self, owner: &str, r#match: u32, slot: u32, news: SlotNews) {
+        if self.ticket_news(owner, slot, news) {
+            return;
+        }
         self.with_host(owner, |c, now| match news {
             SlotNews::Away => c.away(r#match, slot, now),
             SlotNews::Back => c.back(r#match, slot, now),
@@ -759,6 +773,7 @@ impl Core {
         let id = referee_id(owner, r#match);
         let Some(mut r) = self.refereed.shift_remove(&id) else { return };
         self.running.fetch_sub(1, Ordering::Relaxed);
+        self.tickets.shift_remove(owner);
         r.live = false;
         for h in r.ids.values().chain(r.watchers.keys()) {
             self.unmatched(h, &id);
@@ -1206,6 +1221,7 @@ impl Core {
         if self.hosts.contains_key(QUEUE_HOST) {
             return;
         }
+        let server = self.own_id();
         let Some(o) = self.hosted.as_mut().filter(|o| o.queue) else { return };
         let o = HostOptions {
             kind: SessionKind::OpenQueue,
@@ -1217,6 +1233,7 @@ impl Core {
             rand: (o.rand)(),
             log: None,
             paths: o.paths,
+            server,
         };
         self.start_host(QUEUE_HOST, None, o, self.now);
     }
@@ -1440,6 +1457,7 @@ impl Core {
                     return Ok(json!({ "lobby": id }));
                 }
                 let hid = host_id(&id);
+                let server = self.own_id();
                 let o = self.hosted.as_mut().expect("hosted");
                 let o = HostOptions {
                     kind: SessionKind::Custom,
@@ -1451,6 +1469,7 @@ impl Core {
                     rand: (o.rand)(),
                     log: None,
                     paths: o.paths,
+                    server,
                 };
                 self.start_host(&hid, Some(id.clone()), o, now);
                 if !self.give_shorts {
@@ -1696,6 +1715,9 @@ impl Core {
                 all.truncate((limit as usize).min(WHO_LIMIT as usize));
                 Ok(json!({ "players": all }))
             }
+            "match.join" => self.ticket_join(me, r),
+            "match.begin" => self.ticket_begin(me, r),
+            "match.quit" => self.ticket_quit(me, r),
             _ => Err(BAD),
         }
     }
@@ -1703,11 +1725,22 @@ impl Core {
     /// `toReferee`: a packet to a live referee: taken on channel 1 from a human of its match (the slot the sender's id
     /// has, never the packet's), then a pump; else dropped (a channel 0 one answered as a packet to no one).
     fn packet_to_referee(&mut self, me: &str, channel: u8, rid: &str, bytes: &[u8]) {
-        let slot = self.refereed.get(rid).and_then(|r| r.slots.get(me).copied());
+        let r = self.refereed.get(rid);
+        let slot = r.and_then(|r| r.slots.get(me).copied());
         // (a watcher's acknowledgements: taken, no pump after them; the referee's beat sends it what it lacks)
-        let watcher = self.refereed.get(rid).and_then(|r| r.watchers.get(me).copied());
-        if let Some(w) = watcher.filter(|_| channel == 1 && slot.is_none()) {
-            self.in_referee(rid, |referee, now, out| referee.receive_watcher(w, bytes, now, out));
+        if channel == 1
+            && slot.is_none()
+            && let Some(r) = r
+            && let Some(&w) = r.watchers.get(me)
+        {
+            let ticketed = self.tickets.contains_key(&r.owner);
+            self.in_referee(rid, |referee, now, out| {
+                if ticketed {
+                    referee.receive_ticket_watcher(w, bytes, now);
+                } else {
+                    referee.receive_watcher(w, bytes, now, out);
+                }
+            });
             return;
         }
         let Some(slot) = slot.filter(|_| channel == 1) else {
@@ -1884,6 +1917,7 @@ impl Core {
             let m = ServerMessage::Lobby { lobby: l, members: Some(x.members.clone()), closed: None };
             self.tell(&id, &m);
         }
+        self.tickets_tell(&id);
     }
 
     /// An owed message sent at a resume (not owed again: a closing stays owed for its time, an invite is owed no more
@@ -2075,7 +2109,7 @@ impl Core {
             return;
         }
         // (a seat with nothing to resume, in no lobby, link or match, is no seat to keep: it leaves at once)
-        let idle = q.lobbies.is_empty() && q.links.is_empty() && !self.human_of.contains_key(id);
+        let idle = q.lobbies.is_empty() && q.links.is_empty() && !self.human_of.contains_key(id) && !self.ticketed(id);
         let line = format!("{} {id} {}", q.address, if idle { "left: nothing to resume" } else { "parked" });
         self.log(&line);
         if idle {
@@ -2105,6 +2139,7 @@ impl Core {
     /// its sweep.
     pub fn expire(&mut self, now: f64) {
         self.now = now;
+        self.tickets_expire();
         let out: Vec<String> = (self.players.values())
             .filter(|q| matches!(q.seat, Seat::Parked { since } if now - since >= RESUME_MS))
             .map(|q| q.id.clone())

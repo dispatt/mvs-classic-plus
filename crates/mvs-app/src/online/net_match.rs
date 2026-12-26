@@ -412,13 +412,19 @@ impl NetMatch {
         let mut go = None;
         for m in inbox.messages {
             match m {
-                ServerMessage::MatchGo { in_ms, peers, referee } => go = Some((f64::from(in_ms), peers, referee)),
+                ServerMessage::MatchGo { in_ms, peers, referee, .. } => go = Some((f64::from(in_ms), peers, referee)),
                 // A peer leaves: the host core tells who and why, and the referee ends that slot's stream at its
                 // ruled line. The match runs on until the confirmed line has reached the end of the leaver's stream.
                 // Deviation: PandaGameMode ProcessPlayerConnectionEnded puts an easy bot in a queue match leaver's
                 // place; the port ends every online match for everyone at a leaver.
                 ServerMessage::MatchLeft { slot, why, .. } => {
                     if why == LeftWhy::Rematch {
+                        continue;
+                    }
+                    // There will be no session to settle this leave if the host cancelled the start.
+                    // A go earlier in this same inbox already counts for a watcher finishing the match.
+                    if slot < 0 && !self.linked && go.is_none() {
+                        self.stop(mvs_ui::menu::custom_text::MATCH_START_CANCELLED.to_owned());
                         continue;
                     }
                     // A watcher's match.left -1 (the host's end_watch: no player is left): the ruled line is complete
@@ -589,7 +595,13 @@ impl NetMatch {
     }
 
     /// One 60 Hz tick of the match.
-    pub fn tick(&mut self, w: &mut World, bots: &mut [Option<BtBot>], device: InputState) -> OnlineTick {
+    pub(crate) fn tick(
+        &mut self,
+        w: &mut World,
+        bots: &mut [Option<BtBot>],
+        device: InputState,
+        #[cfg(feature = "custom-fighters")] pulses: Option<&mut crate::packages::time::Pulses>,
+    ) -> OnlineTick {
         let now = self.hub.borrow().clock();
         let _ = self.inbox(now);
         let Some(session) = &mut self.session else { return OnlineTick::default() };
@@ -604,7 +616,22 @@ impl NetMatch {
             }
             None => device,
         };
+        #[cfg(feature = "custom-fighters")]
+        let adv = match pulses {
+            Some(p) => p.advance(session, w, bots, input, now),
+            None => session.advance(w, bots, input, now),
+        };
+        #[cfg(not(feature = "custom-fighters"))]
         let adv = session.advance(w, bots, input, now);
+        // A local runtime failure survives a rollback even if the failed tick was speculative.
+        // Leave before sending packets or a result from a line that another PC may never reproduce.
+        #[cfg(feature = "custom-fighters")]
+        if w.script_failed() {
+            let why = mvs_ui::menu::custom_text::FIGHTER_FAILED;
+            self.hub.borrow_mut().notice(OnlineNotice::Host(why.to_owned()));
+            self.stop_quiet(why.to_owned());
+            return OnlineTick { waited: true, ..Default::default() };
+        }
         let catching_up = adv.catching_up.then(|| session.catching_up()).flatten();
         let packets: Vec<Vec<u8>> = session.packets().collect();
         {
@@ -832,6 +859,77 @@ mod tests {
     use mvs_sim::setup::{MatchPlayer, MatchSetup};
 
     use super::*;
+
+    fn open_match(watcher: Option<u32>) -> (NetMatch, Rc<RefCell<crate::online::port::fake::Wire>>) {
+        use mvs_net::service::api::{NetEvent, SessionOn, SessionTarget};
+        use mvs_protocol::version::PROTOCOL;
+
+        let (port, wire) = crate::online::port::fake::port();
+        let mut h = OnlineHub::new(port, None, "test".into(), Default::default(), 0.0);
+        h.open(SessionTarget::Host, 0.0);
+        let msg = |m: ServerMessage| NetEvent::Msg(m.text());
+        wire.borrow_mut().events = vec![
+            NetEvent::Opened { code: "r-1".into(), me: "a".into(), chosen: true, on: SessionOn::Relay },
+            msg(ServerMessage::Server { proto: PROTOCOL, name: "core".into() }),
+        ];
+        h.poll(1.0);
+        let start = NetMatchStart {
+            start: PreMatchStarted {
+                seed: 1,
+                setup: MatchSetupWire::default(),
+                slot: 0,
+                usernames: vec!["A".into(), "B".into()],
+                map: String::new(),
+                local: false,
+                perks: Vec::new(),
+                weather: mvs_protocol::weather::Weather::DEFAULT,
+                watcher,
+                highlights: mvs_protocol::online::Highlights::default(),
+                vote: false,
+            },
+            queue: None,
+        };
+        let game = NetMatch::new(Rc::new(RefCell::new(h)), &start, &[false, false], None);
+        (game, wire)
+    }
+
+    #[test]
+    fn a_peers_away_indicator_clears_on_return() {
+        use mvs_net::service::api::NetEvent;
+
+        let (mut game, wire) = open_match(None);
+        game.gate = Gate::Play;
+        let away = |slot, away| NetEvent::Msg(ServerMessage::MatchAway { slot, away }.text());
+        wire.borrow_mut().events = vec![away(0, true), away(1, true), away(1, true)];
+        assert!(game.inbox(2.0).is_none());
+        assert_eq!(game.away(), (vec![1], None), "only the peer, once");
+        wire.borrow_mut().events.push(away(1, false));
+        assert!(game.inbox(3.0).is_none());
+        assert_eq!(game.away(), (Vec::new(), None));
+    }
+
+    #[test]
+    fn a_cancelled_start_needs_no_session_to_finish() {
+        let msg = |m: ServerMessage| mvs_net::service::api::NetEvent::Msg(m.text());
+        for (watcher, go_first) in [(None, false), (Some(0), false), (Some(0), true)] {
+            let (mut game, wire) = open_match(watcher);
+            game.gate = Gate::Go;
+            if go_first {
+                wire.borrow_mut().events.push(msg(ServerMessage::MatchGo {
+                    in_ms: 0,
+                    peers: vec!["a".into(), "b".into()],
+                    referee: "a".into(),
+                    secret: None,
+                }));
+            }
+            wire.borrow_mut().events.push(msg(ServerMessage::MatchLeft { slot: -1, why: LeftWhy::Error, tick: 0 }));
+            assert_eq!(game.inbox(2.0).is_some(), go_first);
+            assert_eq!(game.watch_over.is_some(), go_first);
+            assert_eq!(game.stopped, !go_first);
+            assert_eq!(game.note().is_some(), !go_first);
+            assert!(game.left.is_empty());
+        }
+    }
 
     /// A device that moves and attacks, the same for a slot each run.
     fn device(slot: usize, frame: u32) -> InputState {

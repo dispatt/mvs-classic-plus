@@ -8,8 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::fighters::{FighterRow, LobbyFighter};
 use crate::loadout::NetLoadout;
 use crate::lobby_rules::{LobbyData, LobbyPlayer, LobbyStyle};
+use crate::match_server::{ServerMs, SignedNews, TicketMatch};
 use crate::names::{clean_lobby_name, clean_name};
 use crate::online::{MatchStartMsg, PlayerCosmetics, PmBegin, PmPick, QueueFoundMsg, QueueMode, QueueParty};
 use crate::profile::{MatchRecord, MatchReportPlayer, ProfileWire, TrackerCounts};
@@ -36,6 +38,8 @@ pub enum ClientMessage {
     /// trip to the relay (ms), `direct` the player's Direct connections setting (a match's path, `crate::path`).
     /// (the port's own) `rematch`: the game takes a custom lobby match's rematch vote (`MatchStartMsg::vote`);
     /// absent, an older game's (its lobby matches end with none).
+    /// `servers`: every match server the player allows that answered, the relay itself among them when it is allowed,
+    /// with the round trip to each (`crate::match_server`); absent, an older game's: the relay alone.
     #[serde(rename = "hello")]
     Hello {
         proto: u32,
@@ -51,7 +55,28 @@ pub enum ClientMessage {
         direct: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rematch: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        servers: Option<Vec<ServerMs>>,
     },
+    /// The hello's `servers` and `epic` again, when either changed after it ('': signed out there).
+    #[serde(rename = "srv.list")]
+    SrvList {
+        servers: Vec<ServerMs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epic: Option<String>,
+    },
+    /// The game has its seat on the match server of a srv.open.
+    #[serde(rename = "srv.ready")]
+    SrvReady { ticket: String },
+    /// The match server of a srv.open cannot be reached or refused: the core takes the next way.
+    #[serde(rename = "srv.failed")]
+    SrvFailed { ticket: String, why: String },
+    /// The game has lost the match server of the match it plays.
+    #[serde(rename = "srv.lost")]
+    SrvLost { ticket: String },
+    /// The match server's news of a slot, passed on as it signed them.
+    #[serde(rename = "srv.news")]
+    SrvNews { news: SignedNews },
     #[serde(rename = "profile.icon")]
     ProfileIcon { icon: String },
     #[serde(rename = "ping")]
@@ -59,6 +84,8 @@ pub enum ClientMessage {
     #[serde(rename = "lobby.enter")]
     LobbyEnter {
         compat: String,
+        #[serde(default, deserialize_with = "crate::fighters::read_rows", skip_serializing_if = "Vec::is_empty")]
+        fighters: Vec<FighterRow>,
         /// (the fork's own) The id of the cosmetics' taunts and ring-outs this game has (`crate::mods`; '' none), here and
         /// in the other joins.
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -68,6 +95,8 @@ pub enum ClientMessage {
     LobbyJoin {
         lobby: String,
         compat: String,
+        #[serde(default, deserialize_with = "crate::fighters::read_rows", skip_serializing_if = "Vec::is_empty")]
+        fighters: Vec<FighterRow>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         cosmetics: String,
     },
@@ -133,7 +162,7 @@ pub enum ClientMessage {
     },
     /// `draw`: a random whole number in [0, 2^32) the game draws for each join; the core combines every human's into
     /// the found match's draws. `party`: the sender queues with its party. `rtt`: the game's smallest round trip to the relay (ms),
-    /// which the relay's queue core pairs by (queue_rules::rtt_band); None: matched with anyone.
+    /// one of those the relay's queue core pairs by (`crate::pairing`); None: not known.
     #[serde(rename = "queue.join")]
     QueueJoin {
         modes: Vec<QueueMode>,
@@ -142,6 +171,8 @@ pub enum ClientMessage {
         compat: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         cosmetics: String,
+        #[serde(default, deserialize_with = "crate::fighters::read_rows", skip_serializing_if = "Vec::is_empty")]
+        fighters: Vec<FighterRow>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loadout: Option<NetLoadout>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,6 +412,8 @@ pub enum LobbyErrorWhy {
     CompatMineOlder,
     /// The other player's game is the older release: they update.
     CompatTheirsOlder,
+    /// The enabled fighters are invalid or differ from the lobby's.
+    Fighters,
 }
 
 /// Why a queue.state is off. The values are the codes.
@@ -389,10 +422,15 @@ pub enum LobbyErrorWhy {
 pub enum QueueWhy {
     /// A queue.join without a usable compatibility id.
     Compat,
+    /// The enabled fighters are invalid or differ from the party's.
+    Fighters,
     /// The party's join is not one (its list, or a mode it cannot play).
     Party,
     /// The party's members did not all join within PARTY_WAIT_MS.
     PartyLate,
+    /// The ticket's players share no way of playing a match: no match server all of them have on, and not all on Epic
+    /// (`crate::pairing`). Said only to a game whose hello named its servers; an older one is told Party.
+    NoServer,
     /// A player of the found match left it before its pre-match began (`name` the leaver's).
     Left,
     Error,
@@ -462,6 +500,9 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// The lobby's enabled fighters, also sent to explain a refused join.
+    #[serde(rename = "lobby.fighterList")]
+    LobbyFighterList { fighters: Vec<LobbyFighter> },
     #[serde(rename = "lobby.startFailed")]
     LobbyStartFailed,
     #[serde(rename = "queue.state")]
@@ -499,13 +540,16 @@ pub enum ServerMessage {
     #[serde(rename = "match.start")]
     MatchStart(MatchStartMsg<MatchSetupWire>),
     /// The match starts `in` ms from now; `peers` each slot's player id ('' or past its end: a bot); `referee` the id
-    /// of the player whose app referees the match: every human's game sends its packets there.
+    /// of the player whose app referees the match: every human's game sends its packets there. `secret`, on a match
+    /// server's match: what starts it there (`crate::match_server`), to its players alone.
     #[serde(rename = "match.go")]
     MatchGo {
         #[serde(rename = "in")]
         in_ms: u32,
         peers: Vec<String>,
         referee: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
     },
     /// A peer left (`slot`, -1: the match is ended for all); `tick` is 0 (the referee's streams say where the
     /// leaver's inputs end).
@@ -537,6 +581,10 @@ pub enum ServerMessage {
         record: MatchRecord,
         game: u32,
         totals: bool,
+        /// Pinned when the match was made. A reconnect may have different fighters enabled.
+        /// Modded results never enter the career, including history, trackers and toast.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        modded: bool,
         trackers: Option<TrackerCounts>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<bool>,
@@ -550,14 +598,39 @@ pub enum ServerMessage {
     /// A path's measure starts (`crate::path`), with pm.begin or queue.found: the other humans to ping over Epic;
     /// `direct` a custom lobby whose humans all have Direct connections on. To a spectator of a match that a human's
     /// app referees, just before its match.go: the referee alone, never `direct`, and its pm.path at once after it
-    /// (nothing is measured).
+    /// (nothing is measured). `wait`: how long the core waits for the reports (ms); None from a core that does not say
+    /// (`path::PATH_WAIT_UNSAID_MS`), and to a spectator.
     #[serde(rename = "path.peers")]
-    PathPeers { peers: Vec<PathPeer>, direct: bool },
+    PathPeers {
+        peers: Vec<PathPeer>,
+        direct: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<u32>,
+    },
     /// The path chosen, to every human: `referee` its slot (-1: the relay), `ms` by slot the round trip to the
     /// referee (0 the referee's own, None a bot or not known), `far` by slot past `path::FAR_ONE_WAY_MS` on every way.
-    /// A spectator's (after its path.peers): `ms` and `far` empty.
+    /// A spectator's (after its path.peers): `ms` and `far` empty. `server`: the match server that referees it, when it
+    /// is not the relay itself (`referee` -1). Sent again when a way failed and another was taken.
     #[serde(rename = "pm.path")]
-    PmPath { referee: i32, ms: Vec<Option<u32>>, far: Vec<bool> },
+    PmPath {
+        referee: i32,
+        ms: Vec<Option<u32>>,
+        far: Vec<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
+    /// The match is on the match server with this id: take a seat there (`crate::match_server`), a spectator's with
+    /// `watcher`, and say srv.ready or srv.failed.
+    #[serde(rename = "srv.open")]
+    SrvOpen {
+        server: String,
+        r#match: TicketMatch,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        watcher: bool,
+    },
+    /// The core has done with a srv.open's match: it is over, or another way was taken.
+    #[serde(rename = "srv.end")]
+    SrvEnd { ticket: String },
     /// To the game whose app referees the match: it goes `in` ms from now, with these humans, in a match of `slots`
     /// slots (its bots' among them: the length of its input headers, `crate::match_wire::input_header`, which the
     /// humans alone do not tell).
@@ -626,7 +699,11 @@ impl ServerMessage {
                 rows.for_each(|p| clean(&mut p.username));
             }
             ServerMessage::QueueFound(f) => f.players.iter_mut().for_each(|p| clean(&mut p.name)),
-            ServerMessage::PmBegin(b) => b.players.iter_mut().for_each(|p| clean(&mut p.name)),
+            ServerMessage::PmBegin(b) => {
+                b.players.iter_mut().for_each(|p| clean(&mut p.name));
+            }
+            // (another player's names and links: a row the core should not have passed on is dropped)
+            ServerMessage::LobbyFighterList { fighters } => fighters.retain(|x| x.fighter.valid()),
             ServerMessage::MatchStart(s) => {
                 s.usernames.iter_mut().for_each(clean);
                 s.setup.spectators.iter_mut().for_each(|p| clean(&mut p.username));
@@ -684,11 +761,48 @@ mod tests {
             r#"{"t":"lobby.error","why":"compat_mine_older","name":"Ann"}"#
         );
         assert_eq!(
-            ServerMessage::MatchGo { in_ms: 3000, peers: vec!["a".into()], referee: "a".into() }.text(),
+            ServerMessage::MatchGo { in_ms: 3000, peers: vec!["a".into()], referee: "a".into(), secret: None }.text(),
             r#"{"t":"match.go","in":3000,"peers":["a"],"referee":"a"}"#
         );
         let back: ServerMessage = serde_json::from_str(r#"{"t":"profile","id":"x","profile":null}"#).unwrap();
         assert_eq!(back, ServerMessage::Profile { id: "x".into(), profile: None });
+    }
+
+    #[test]
+    fn custom_fighter_messages() {
+        let row = |page: &str| FighterRow {
+            id: "mod.ann.fox".into(),
+            name: "Fox".into(),
+            version: 2,
+            page: page.into(),
+            play: "a".repeat(64),
+        };
+        let vanilla = ClientMessage::LobbyEnter { compat: "a".into(), fighters: Vec::new(), cosmetics: String::new() };
+        assert_eq!(vanilla.text(), r#"{"t":"lobby.enter","compat":"a"}"#);
+        assert_eq!(serde_json::from_str::<ClientMessage>(&vanilla.text()).unwrap(), vanilla);
+        assert_eq!(
+            ServerMessage::LobbyError { why: LobbyErrorWhy::Fighters, name: None }.text(),
+            r#"{"t":"lobby.error","why":"fighters"}"#
+        );
+        assert_eq!(
+            ServerMessage::QueueState { on: false, why: Some(QueueWhy::Fighters), name: None }.text(),
+            r#"{"t":"queue.state","on":false,"why":"fighters"}"#
+        );
+        let play = "a".repeat(64);
+        let up = ClientMessage::LobbyEnter { compat: "a".into(), fighters: vec![row("")], cosmetics: String::new() };
+        let json = format!(r#"{{"id":"mod.ann.fox","name":"Fox","version":2,"play":"{play}"}}"#);
+        assert_eq!(up.text(), format!(r#"{{"t":"lobby.enter","compat":"a","fighters":[{json}]}}"#));
+        assert_eq!(serde_json::from_str::<ClientMessage>(&up.text()).unwrap(), up);
+        let of = |page: &str, lacks: Vec<String>| LobbyFighter { fighter: row(page), lacks, differs: Vec::new() };
+        let mut down = ServerMessage::LobbyFighterList { fighters: vec![of("", vec!["b".into()])] };
+        let t = down.text();
+        assert_eq!(t, format!(r#"{{"t":"lobby.fighterList","fighters":[{{"fighter":{json},"lacks":["b"]}}]}}"#));
+        assert_eq!(serde_json::from_str::<ServerMessage>(&t).unwrap(), down);
+        // a row with an unsafe link is dropped as it is received
+        let ServerMessage::LobbyFighterList { fighters } = &mut down else { unreachable!() };
+        fighters.push(of("file:///c", Vec::new()));
+        down.clean_names();
+        assert_eq!(down.text(), t);
     }
 
     #[test]
@@ -702,13 +816,17 @@ mod tests {
             rtt: Some(80),
             direct: Some(false),
             rematch: None,
+            servers: None,
         };
         assert_eq!(
             hello.text(),
             r#"{"t":"hello","proto":26,"name":"A","app":"1","epic":"e1","rtt":80,"direct":false}"#
         );
         let old: ClientMessage = serde_json::from_str(r#"{"t":"hello","proto":26,"name":"A","app":"1"}"#).unwrap();
-        assert!(matches!(old, ClientMessage::Hello { epic: None, rtt: None, direct: None, rematch: None, .. }));
+        assert!(matches!(
+            old,
+            ClientMessage::Hello { epic: None, rtt: None, direct: None, rematch: None, servers: None, .. }
+        ));
         let report = ClientMessage::PathReport {
             relay: Some(90),
             peers: vec![
@@ -726,10 +844,13 @@ mod tests {
         assert_eq!(ClientMessage::RefLost { r#match: 3 }.text(), r#"{"t":"ref.lost","match":3}"#);
         let peers = vec![PathPeer { slot: 0, epic: "e0".into() }];
         assert_eq!(
-            ServerMessage::PathPeers { peers: peers.clone(), direct: true }.text(),
-            r#"{"t":"path.peers","peers":[{"slot":0,"epic":"e0"}],"direct":true}"#
+            ServerMessage::PathPeers { peers: peers.clone(), direct: true, wait: Some(10000) }.text(),
+            r#"{"t":"path.peers","peers":[{"slot":0,"epic":"e0"}],"direct":true,"wait":10000}"#
         );
-        let path = ServerMessage::PmPath { referee: -1, ms: vec![Some(0), None], far: vec![false, true] };
+        let unsaid = ServerMessage::PathPeers { peers: peers.clone(), direct: true, wait: None };
+        assert_eq!(unsaid.text(), r#"{"t":"path.peers","peers":[{"slot":0,"epic":"e0"}],"direct":true}"#);
+        assert_eq!(serde_json::from_str::<ServerMessage>(&unsaid.text()).unwrap(), unsaid);
+        let path = ServerMessage::PmPath { referee: -1, ms: vec![Some(0), None], far: vec![false, true], server: None };
         assert_eq!(path.text(), r#"{"t":"pm.path","referee":-1,"ms":[0,null],"far":[false,true]}"#);
         let go = ServerMessage::RefGo {
             r#match: 2,
