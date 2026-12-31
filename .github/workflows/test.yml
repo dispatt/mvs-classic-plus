@@ -144,6 +144,8 @@ jobs:
         run: >-
           tools/linux-build.sh cargo clippy --release --locked --all-targets --message-format=json-render-diagnostics
           -- -D warnings > "$RUNNER_TEMP/units/clippy.json"
+      # The workspace's own crates at opt-level 1 (dependencies stay at 3): compiling them is most of the job. Both
+      # steps need the same --config, or the second builds everything again.
       # Without incremental data and debug info, which a run that starts cold never uses: the test build is about
       # 6 GB, not 40. Built in a step of its own, so the cache is saved only when every build in it succeeded (below);
       # the next step's build is then up to date, and builds nothing.
@@ -151,13 +153,15 @@ jobs:
         id: test-build
         run: >-
           tools/linux-build.sh cargo test --locked --profile trace --config profile.trace.incremental=false
-          --config profile.trace.debug=false --workspace --no-fail-fast --no-run
+          --config profile.trace.debug=false --config profile.trace.opt-level=1
+          --config 'profile.trace.package."*".opt-level=3' --workspace --no-fail-fast --no-run
           --message-format=json-render-diagnostics > "$RUNNER_TEMP/units/test-build.json"
       - name: Tests
         id: tests
         run: >-
           tools/linux-build.sh cargo test --locked --profile trace --config profile.trace.incremental=false
-          --config profile.trace.debug=false --workspace --no-fail-fast
+          --config profile.trace.debug=false --config profile.trace.opt-level=1
+          --config 'profile.trace.package."*".opt-level=3' --workspace --no-fail-fast
 
       # Saved when both builds (Clippy's and the tests') succeeded, failing tests or not: a build that failed or was
       # cancelled can leave a crate built from an older commit than the one recorded, which tools/ci-mtimes.sh would
